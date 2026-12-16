@@ -251,11 +251,11 @@
 				};
 			};
 			buildConfigurationList = 659C0BF7CB8E9894A52FD29E /* Build configuration list for PBXProject "Righty" */;
-			developmentRegion = en;
+			developmentRegion = "zh-Hans";
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				Base,
-				en,
+				"zh-Hans",
 			);
 			mainGroup = D6B2B68BE7E574B43D97664C;
 			minimizedProjectReferenceProxies = 1;

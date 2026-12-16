@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 final class AppModel: ObservableObject {
     @Published var config: RightyConfig {
@@ -9,6 +10,7 @@ final class AppModel: ObservableObject {
     @Published var lastMessage: String = ""
 
     let extensionBundleID = "com.dzwin.righty.finder"
+    private let savePanelDelegate = SavePanelDelegate()
     private var observers: [NSObjectProtocol] = []
     private var commandTimer: Timer?
 
@@ -127,6 +129,15 @@ final class AppModel: ObservableObject {
             }
             createFile(in: directory, ext: ext, templatePath: command.templatePath, autoOpen: autoOpenCreatedFile)
 
+        case .createFileViaPanel:
+            guard let directory = resolveWorkDirectory(command) else {
+                AppLog.write("新建文件失败: 无法确定目录 selected=\(command.selectedPaths ?? []) targeted=\(command.targetedPath ?? "nil")")
+                return
+            }
+            DispatchQueue.main.async {
+                self.createFileViaPanel(in: directory, autoOpen: autoOpenCreatedFile)
+            }
+
         case .copyPath:
             copyPath(command)
 
@@ -202,6 +213,58 @@ final class AppModel: ObservableObject {
             }
         } catch {
             AppLog.write("新建文件失败: \(destination.path) \(error.localizedDescription)")
+        }
+    }
+
+    // 弹出系统存储面板，在当前目录新建文件
+    private func createFileViaPanel(in directory: URL, autoOpen: Bool) {
+        let panel = NSSavePanel()
+        panel.title = "新建文件"
+        panel.prompt = "存储"
+        panel.directoryURL = directory
+        panel.nameFieldStringValue = "未命名"
+        panel.canCreateDirectories = true
+        panel.delegate = savePanelDelegate
+        if #available(macOS 15.0, *) {
+            panel.showsContentTypes = true
+        }
+
+        var contentTypes: [UTType] = []
+        var seen = Set<String>()
+        for type in config.newFileTypes where type.enabled {
+            let ext = type.ext.trimmingCharacters(in: .whitespaces)
+            guard !ext.isEmpty, let ut = UTType(filenameExtension: ext), !seen.contains(ut.identifier) else { continue }
+            seen.insert(ut.identifier)
+            contentTypes.append(ut)
+        }
+        panel.allowedContentTypes = contentTypes.isEmpty ? [.plainText] : contentTypes
+
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else {
+            AppLog.write("窗口新建文件: 取消")
+            return
+        }
+
+        let matched = config.newFileTypes.first {
+            $0.ext.caseInsensitiveCompare(url.pathExtension) == .orderedSame
+        }
+        let fileManager = FileManager.default
+        do {
+            if fileManager.fileExists(atPath: url.path) {
+                try fileManager.removeItem(at: url)
+            }
+            if let templateURL = resolveTemplateURL(matched?.templatePath), fileManager.fileExists(atPath: templateURL.path) {
+                try fileManager.copyItem(at: templateURL, to: url)
+            } else if !fileManager.createFile(atPath: url.path, contents: Data(), attributes: nil) {
+                AppLog.write("新建文件失败: 无法创建 \(url.path)")
+                return
+            }
+            AppLog.write("新建文件(窗口): \(url.path)")
+            if autoOpen {
+                _ = Shell.run("/usr/bin/open", [url.path])
+            }
+        } catch {
+            AppLog.write("新建文件失败: \(url.path) \(error.localizedDescription)")
         }
     }
 
@@ -365,6 +428,13 @@ final class AppModel: ObservableObject {
 
     func resetDefaults() {
         config = .default
+    }
+}
+
+// 格式下拉里直接显示后缀名
+final class SavePanelDelegate: NSObject, NSOpenSavePanelDelegate {
+    func panel(_ sender: Any, displayNameFor type: UTType) -> String? {
+        type.preferredFilenameExtension
     }
 }
 

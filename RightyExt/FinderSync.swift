@@ -71,6 +71,12 @@ final class FinderSync: FIFinderSync {
         newFileItem.image = icon("new_file")
         let newFileMenu = NSMenu(title: "新建文件")
         newFileMenu.autoenablesItems = false
+        let viaPanelItem = NSMenuItem(title: "通过窗口创建新文件", action: #selector(createNewFileViaPanel(_:)), keyEquivalent: "")
+        viaPanelItem.target = self
+        viaPanelItem.image = showIcons ? genericDocumentIcon() : nil
+        viaPanelItem.tag = register(context: context)
+        newFileMenu.addItem(viaPanelItem)
+
         let enabledTypes = config.newFileTypes.filter {
             $0.enabled && !$0.ext.trimmingCharacters(in: .whitespaces).isEmpty
         }
@@ -151,6 +157,15 @@ final class FinderSync: FIFinderSync {
     }
 
     // MARK: - Actions
+
+    @objc private func createNewFileViaPanel(_ sender: NSMenuItem) {
+        guard let payload = payloads[sender.tag] else {
+            AppLog.write("窗口新建文件: 菜单参数丢失 tag=\(sender.tag)")
+            NSSound.beep()
+            return
+        }
+        send(makeCommand(.createFileViaPanel, payload: payload.context))
+    }
 
     @objc private func createNewFile(_ sender: NSMenuItem) {
         guard let payload = payloads[sender.tag], let ext = payload.ext else {
@@ -263,6 +278,13 @@ final class FinderSync: FIFinderSync {
                 AppLog.write("已拉起主 App")
             }
         }
+    }
+
+    // 空白文档的通用图标
+    private func genericDocumentIcon() -> NSImage? {
+        let image = NSWorkspace.shared.icon(for: .data)
+        image.size = NSSize(width: 16, height: 16)
+        return image
     }
 
     // 后缀对应的系统默认文稿图标

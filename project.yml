@@ -1,6 +1,7 @@
 name: Righty
 options:
   bundleIdPrefix: com.dzwin
+  developmentLanguage: zh-Hans
   deploymentTarget:
     macOS: "14.0"
   createIntermediateGroups: true
@@ -34,6 +35,8 @@ targets:
         CFBundleShortVersionString: "1.0.0"
         CFBundleVersion: "1"
         LSMinimumSystemVersion: "14.0"
+        CFBundleLocalizations:
+          - zh-Hans
         NSPrincipalClass: NSApplication
         NSHumanReadableCopyright: 小右键 Righty
         LSApplicationCategoryType: public.app-category.utilities

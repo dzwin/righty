@@ -17,7 +17,7 @@ struct NewFileType: Codable, Identifiable, Hashable {
 
 struct RightyConfig: Codable, Equatable {
     // 内置类型列表的版本，升级时拿它判断要不要给旧配置补类型
-    static let currentBuiltinTypesVersion = 2
+    static let currentBuiltinTypesVersion = 3
 
     var commonDirs: [CommonDir]
     var newFileTypes: [NewFileType]
@@ -67,15 +67,32 @@ struct RightyConfig: Codable, Equatable {
         try container.encode(builtinTypesVersion, forKey: .builtinTypesVersion)
     }
 
-    // 升级内置类型：只追加配置里还没有的后缀，已有的条目和顺序都不动
+    // 升级内置类型：按新版默认值调整内置项的勾选，补上缺少的类型，再把内置项排到前面
     func mergingNewBuiltinTypes() -> RightyConfig {
         guard builtinTypesVersion < RightyConfig.currentBuiltinTypesVersion else { return self }
         var merged = self
-        var existing = Set(newFileTypes.map { $0.ext.lowercased() })
-        for type in RightyConfig.default.newFileTypes where !existing.contains(type.ext.lowercased()) {
+        let defaults = RightyConfig.default.newFileTypes
+        let defaultByExt = Dictionary(uniqueKeysWithValues: defaults.map { ($0.ext.lowercased(), $0) })
+
+        for index in merged.newFileTypes.indices {
+            if let type = defaultByExt[merged.newFileTypes[index].ext.lowercased()] {
+                merged.newFileTypes[index].enabled = type.enabled
+            }
+        }
+
+        var existing = Set(merged.newFileTypes.map { $0.ext.lowercased() })
+        for type in defaults where !existing.contains(type.ext.lowercased()) {
             merged.newFileTypes.append(type)
             existing.insert(type.ext.lowercased())
         }
+
+        let order = Dictionary(uniqueKeysWithValues: defaults.enumerated().map { ($1.ext.lowercased(), $0) })
+        merged.newFileTypes = merged.newFileTypes.enumerated().sorted { lhs, rhs in
+            let l = order[lhs.element.ext.lowercased()] ?? Int.max
+            let r = order[rhs.element.ext.lowercased()] ?? Int.max
+            return l == r ? lhs.offset < rhs.offset : l < r
+        }.map(\.element)
+
         merged.builtinTypesVersion = RightyConfig.currentBuiltinTypesVersion
         return merged
     }
@@ -89,31 +106,30 @@ struct RightyConfig: Codable, Equatable {
                 CommonDir(name: "文稿", path: home + "/Documents"),
             ],
             newFileTypes: [
-                // 文本、数据
+                // 默认只勾常用的几个
                 NewFileType(name: "文本文件 (.txt)", ext: "txt"),
-                NewFileType(name: "Markdown (.md)", ext: "md"),
                 NewFileType(name: "RTF 文档 (.rtf)", ext: "rtf"),
-                NewFileType(name: "CSV 表格 (.csv)", ext: "csv"),
-                NewFileType(name: "JSON (.json)", ext: "json"),
-                NewFileType(name: "YAML (.yaml)", ext: "yaml"),
                 NewFileType(name: "XML (.xml)", ext: "xml"),
-                NewFileType(name: "HTML (.html)", ext: "html"),
-                NewFileType(name: "CSS 样式表 (.css)", ext: "css"),
-                NewFileType(name: "JavaScript (.js)", ext: "js"),
-                NewFileType(name: "TypeScript (.ts)", ext: "ts"),
-                // Office 带空白模板，空文件打不开
                 NewFileType(name: "Word 文档 (.docx)", ext: "docx", templatePath: "builtin:Blank.docx"),
                 NewFileType(name: "Excel 表格 (.xlsx)", ext: "xlsx", templatePath: "builtin:Blank.xlsx"),
                 NewFileType(name: "PPT 演示文稿 (.pptx)", ext: "pptx", templatePath: "builtin:Blank.pptx"),
-                // 脚本、代码
-                NewFileType(name: "Shell 脚本 (.sh)", ext: "sh"),
-                NewFileType(name: "Python (.py)", ext: "py"),
-                NewFileType(name: "Java (.java)", ext: "java"),
-                NewFileType(name: "C 源文件 (.c)", ext: "c"),
-                NewFileType(name: "C++ 源文件 (.cpp)", ext: "cpp"),
-                NewFileType(name: "Swift (.swift)", ext: "swift"),
-                NewFileType(name: "Go (.go)", ext: "go"),
-                NewFileType(name: "SQL (.sql)", ext: "sql"),
+                // 其余的在设置里自己勾
+                NewFileType(name: "Markdown (.md)", ext: "md", enabled: false),
+                NewFileType(name: "CSV 表格 (.csv)", ext: "csv", enabled: false),
+                NewFileType(name: "JSON (.json)", ext: "json", enabled: false),
+                NewFileType(name: "YAML (.yaml)", ext: "yaml", enabled: false),
+                NewFileType(name: "HTML (.html)", ext: "html", enabled: false),
+                NewFileType(name: "CSS 样式表 (.css)", ext: "css", enabled: false),
+                NewFileType(name: "JavaScript (.js)", ext: "js", enabled: false),
+                NewFileType(name: "TypeScript (.ts)", ext: "ts", enabled: false),
+                NewFileType(name: "Shell 脚本 (.sh)", ext: "sh", enabled: false),
+                NewFileType(name: "Python (.py)", ext: "py", enabled: false),
+                NewFileType(name: "Java (.java)", ext: "java", enabled: false),
+                NewFileType(name: "C 源文件 (.c)", ext: "c", enabled: false),
+                NewFileType(name: "C++ 源文件 (.cpp)", ext: "cpp", enabled: false),
+                NewFileType(name: "Swift (.swift)", ext: "swift", enabled: false),
+                NewFileType(name: "Go (.go)", ext: "go", enabled: false),
+                NewFileType(name: "SQL (.sql)", ext: "sql", enabled: false),
             ]
         )
     }
@@ -125,6 +141,7 @@ enum CommandAction: String, Codable {
     case openTerminal
     case openDirectory
     case createFile
+    case createFileViaPanel
     case copyPath
     case addCommonDirectory
 }
