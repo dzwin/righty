@@ -1,0 +1,35 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Xcode
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+*.pbxuser
+*.mode1v3
+*.mode2v3
+*.perspectivev3
+project.xcworkspace/xcshareddata/swiftpm/
+.swiftpm/
+
+# Swift Package Manager / 构建产物
+.build/
+*.dSYM.zip
+*.dSYM
+
+# 本地构建和原始素材
+out/
+artwork_src/
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+*~

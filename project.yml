@@ -1,0 +1,85 @@
+name: Righty
+options:
+  bundleIdPrefix: com.dzwin
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    DEVELOPMENT_TEAM: ""
+    ENABLE_HARDENED_RUNTIME: "NO"
+targets:
+  Righty:
+    type: application
+    platform: macOS
+    sources:
+      - path: Righty
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.dzwin.righty
+        # 中文名做 PRODUCT_NAME，模块名保持英文
+        PRODUCT_NAME: 小右键
+        PRODUCT_MODULE_NAME: Righty
+    info:
+      path: Righty/Info.plist
+      properties:
+        CFBundleDisplayName: 小右键
+        CFBundleName: 小右键
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        LSMinimumSystemVersion: "14.0"
+        NSPrincipalClass: NSApplication
+        NSHumanReadableCopyright: 小右键 Righty
+        LSApplicationCategoryType: public.app-category.utilities
+        CFBundleIconFile: AppIcon
+        # 菜单栏应用，不显示 Dock 图标
+        LSUIElement: true
+        NSAppleEventsUsageDescription: 小右键需要通过访达获取当前窗口所在目录，用于在右键位置执行新建文件、进入终端等操作。
+    dependencies:
+      - target: RightyExt
+        embed: true
+  RightyExt:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: RightyExt
+        excludes:
+          - "MenuIcons"
+      - path: Shared
+      # 用文件夹引用，免得 PNG 被压成单分辨率 TIFF 丢掉 @2x
+      - path: RightyExt/MenuIcons
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.dzwin.righty.finder
+        PRODUCT_NAME: RightyExt
+        SKIP_INSTALL: "YES"
+    # FinderSync 必须带 app-sandbox，不然不会被注册。
+    # 临时例外用来读写用户目录（以后上 App Store 得去掉）。
+    entitlements:
+      path: RightyExt/RightyExt.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.files.user-selected.read-write: true
+        com.apple.security.temporary-exception.files.absolute-path.read-write:
+          - "/"
+    info:
+      path: RightyExt/Info.plist
+      properties:
+        CFBundleDisplayName: 小右键 访达扩展
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        LSMinimumSystemVersion: "14.0"
+        LSUIElement: true
+        NSPrincipalClass: NSApplication
+        NSExtension:
+          NSExtensionAttributes: {}
+          NSExtensionPointIdentifier: com.apple.FinderSync
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).FinderSync"
