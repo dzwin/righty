@@ -11,15 +11,22 @@ final class FinderSync: FIFinderSync {
         var path: String?
         var ext: String?
         var templatePath: String?
+        var toolboxKey: String?
     }
 
     private var payloads: [Int: ActionPayload] = [:]
     private var nextTag = 1
 
-    private func register(context: [String: Any], path: String? = nil, ext: String? = nil, templatePath: String? = nil) -> Int {
+    private func register(
+        context: [String: Any],
+        path: String? = nil,
+        ext: String? = nil,
+        templatePath: String? = nil,
+        toolboxKey: String? = nil
+    ) -> Int {
         let tag = nextTag
         nextTag += 1
-        payloads[tag] = ActionPayload(context: context, path: path, ext: ext, templatePath: templatePath)
+        payloads[tag] = ActionPayload(context: context, path: path, ext: ext, templatePath: templatePath, toolboxKey: toolboxKey)
         return tag
     }
 
@@ -118,40 +125,20 @@ final class FinderSync: FIFinderSync {
             menu.addItem(commonItem)
         }
 
-        // 拷贝路径
-        let copyItem = NSMenuItem(title: "拷贝路径", action: #selector(copyPath(_:)), keyEquivalent: "")
-        copyItem.target = self
-        copyItem.image = icon("copy_path")
-        copyItem.tag = register(context: context)
-        menu.addItem(copyItem)
-
-        // 添加到常用目录
-        if config.showCommonDirectoryMenu {
-            let addItem = NSMenuItem(title: "添加到常用目录", action: #selector(addToCommonDirectories(_:)), keyEquivalent: "")
-            addItem.target = self
-            addItem.image = icon("add_common")
-            addItem.tag = register(context: context)
-            menu.addItem(addItem)
+        // 工具箱项目，按选中内容决定哪些出现
+        let isItemContext = menuKind == .contextualMenuForItems && !selected.isEmpty
+        let hasImage = selected.contains { ToolboxCatalog.isImageURL($0) }
+        let hasArchive = selected.contains { ToolboxCatalog.isArchiveURL($0) }
+        for entry in config.toolboxItems where entry.enabled {
+            guard let descriptor = ToolboxCatalog.descriptor(for: entry.key) else { continue }
+            if entry.key == "addCommonDir" && !config.showCommonDirectoryMenu { continue }
+            if !isToolboxAvailable(descriptor, isItemContext: isItemContext, hasImage: hasImage, hasArchive: hasArchive) { continue }
+            let item = NSMenuItem(title: entry.name, action: #selector(runToolboxAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.image = showIcons ? toolboxMenuIcon(descriptor) : nil
+            item.tag = register(context: context, toolboxKey: entry.key)
+            menu.addItem(item)
         }
-
-        // 取消隐藏所有文件
-        let showItem = NSMenuItem(title: "取消隐藏所有文件", action: #selector(showAllFiles(_:)), keyEquivalent: "")
-        showItem.target = self
-        showItem.image = icon("show_hidden")
-        menu.addItem(showItem)
-
-        // 隐藏所有文件
-        let hideItem = NSMenuItem(title: "隐藏所有文件", action: #selector(hideAllFiles(_:)), keyEquivalent: "")
-        hideItem.target = self
-        hideItem.image = icon("hide_hidden")
-        menu.addItem(hideItem)
-
-        // 进入终端
-        let terminalItem = NSMenuItem(title: "进入终端", action: #selector(openTerminal(_:)), keyEquivalent: "")
-        terminalItem.target = self
-        terminalItem.image = icon("terminal")
-        terminalItem.tag = register(context: context)
-        menu.addItem(terminalItem)
 
         return menu
     }
@@ -192,47 +179,47 @@ final class FinderSync: FIFinderSync {
         send(command)
     }
 
-    @objc private func copyPath(_ sender: NSMenuItem) {
-        guard let payload = payloads[sender.tag] else {
-            AppLog.write("拷贝路径: 菜单参数丢失 tag=\(sender.tag)")
+    @objc private func runToolboxAction(_ sender: NSMenuItem) {
+        guard let payload = payloads[sender.tag], let key = payload.toolboxKey else {
+            AppLog.write("工具箱: 菜单参数丢失 tag=\(sender.tag)")
             NSSound.beep()
             return
         }
-        send(makeCommand(.copyPath, payload: payload.context))
-    }
-
-    @objc private func addToCommonDirectories(_ sender: NSMenuItem) {
-        guard let payload = payloads[sender.tag] else {
-            AppLog.write("添加到常用目录: 菜单参数丢失 tag=\(sender.tag)")
-            NSSound.beep()
-            return
-        }
-        send(makeCommand(.addCommonDirectory, payload: payload.context))
-    }
-
-    @objc private func showAllFiles(_ sender: NSMenuItem) {
-        sendHiddenCommand(true)
-    }
-
-    @objc private func hideAllFiles(_ sender: NSMenuItem) {
-        sendHiddenCommand(false)
-    }
-
-    @objc private func openTerminal(_ sender: NSMenuItem) {
-        guard let payload = payloads[sender.tag] else {
-            AppLog.write("进入终端: 菜单参数丢失 tag=\(sender.tag)")
-            NSSound.beep()
-            return
-        }
-        send(makeCommand(.openTerminal, payload: payload.context))
+        var command = makeCommand(.toolbox, payload: payload.context)
+        command.toolboxKey = key
+        send(command)
     }
 
     // MARK: - Helpers
 
-    private func sendHiddenCommand(_ visible: Bool) {
-        var command = PendingCommand(action: .setHiddenFiles)
-        command.visible = visible
-        send(command)
+    private func isToolboxAvailable(_ descriptor: ToolboxDescriptor, isItemContext: Bool, hasImage: Bool, hasArchive: Bool) -> Bool {
+        if descriptor.appBundleID != nil || descriptor.appName != nil {
+            if ToolboxCatalog.appURL(for: descriptor) == nil { return false }
+        }
+        switch descriptor.context {
+        case .any: return true
+        case .items: return isItemContext
+        case .images: return isItemContext && hasImage
+        case .archives: return isItemContext && hasArchive
+        }
+    }
+
+    private func toolboxMenuIcon(_ descriptor: ToolboxDescriptor) -> NSImage? {
+        if let custom = descriptor.customMenuIcon {
+            return menuIcon(custom)
+        }
+        if let appURL = ToolboxCatalog.appURL(for: descriptor) {
+            let image = NSWorkspace.shared.icon(forFile: appURL.path)
+            image.size = NSSize(width: 16, height: 16)
+            return image
+        }
+        let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+        guard let image = NSImage(systemSymbolName: descriptor.symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(config) else {
+            return genericDocumentIcon()
+        }
+        image.isTemplate = true
+        return image
     }
 
     private func makeCommand(_ action: CommandAction, payload: [String: Any]) -> PendingCommand {

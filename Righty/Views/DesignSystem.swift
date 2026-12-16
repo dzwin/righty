@@ -24,7 +24,7 @@ enum UI {
 }
 
 enum SidebarSection: String, CaseIterable, Identifiable {
-    case newFiles, commonDirs, guide
+    case newFiles, commonDirs, toolbox, guide
 
     var id: String { rawValue }
 
@@ -32,6 +32,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         switch self {
         case .newFiles: return "新建文件"
         case .commonDirs: return "常用目录"
+        case .toolbox: return "工具箱"
         case .guide: return "使用说明"
         }
     }

@@ -71,7 +71,7 @@ struct SidebarNavRow: View {
     }
 }
 
-// 新菜单图标本身带白底，直接铺上；使用说明暂时还用系统问号，补一个同尺寸的白底
+// 新菜单图标本身带白底，直接铺上；工具箱、使用说明补同尺寸的白底
 struct NavIcon: View {
     let section: SidebarSection
 
@@ -88,16 +88,22 @@ struct NavIcon: View {
                     .resizable()
                     .interpolation(.high)
                     .scaledToFit()
+            case .toolbox:
+                ZStack {
+                    tile
+                    Image(systemName: "square.grid.2x2.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [Color(red: 1.0, green: 0.72, blue: 0.36), Color(red: 0.92, green: 0.48, blue: 0.16)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                }
             case .guide:
                 ZStack {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(LinearGradient(colors: [Color.white, Color(white: 0.91)], startPoint: .top, endPoint: .bottom))
-                        .frame(width: 28, height: 28)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(Color.black.opacity(0.10), lineWidth: 0.5)
-                        )
-                        .shadow(color: .black.opacity(0.28), radius: 1.5, x: 0, y: 1)
+                    tile
                     Image(systemName: "questionmark")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(
@@ -111,5 +117,16 @@ struct NavIcon: View {
             }
         }
         .frame(width: 30, height: 30)
+    }
+
+    private var tile: some View {
+        RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(LinearGradient(colors: [Color.white, Color(white: 0.91)], startPoint: .top, endPoint: .bottom))
+            .frame(width: 28, height: 28)
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(Color.black.opacity(0.10), lineWidth: 0.5)
+            )
+            .shadow(color: .black.opacity(0.28), radius: 1.5, x: 0, y: 1)
     }
 }

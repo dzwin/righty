@@ -23,6 +23,7 @@ struct ContentView: View {
         switch section {
         case .newFiles: NewFilesPage()
         case .commonDirs: CommonDirsPage()
+        case .toolbox: ToolboxPage()
         case .guide: GuidePage()
         }
     }

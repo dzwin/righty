@@ -21,39 +21,48 @@ struct RightyConfig: Codable, Equatable {
 
     var commonDirs: [CommonDir]
     var newFileTypes: [NewFileType]
+    var toolboxItems: [ToolboxItem]
     var showMenuIcons: Bool
     var autoOpenCreatedFile: Bool
     var showCommonDirectoryMenu: Bool
+    var confirmPermanentDelete: Bool
     var builtinTypesVersion: Int
 
     init(
         commonDirs: [CommonDir],
         newFileTypes: [NewFileType],
+        toolboxItems: [ToolboxItem] = ToolboxCatalog.defaultItems,
         showMenuIcons: Bool = true,
         autoOpenCreatedFile: Bool = false,
         showCommonDirectoryMenu: Bool = true,
+        confirmPermanentDelete: Bool = true,
         builtinTypesVersion: Int = RightyConfig.currentBuiltinTypesVersion
     ) {
         self.commonDirs = commonDirs
         self.newFileTypes = newFileTypes
+        self.toolboxItems = toolboxItems
         self.showMenuIcons = showMenuIcons
         self.autoOpenCreatedFile = autoOpenCreatedFile
         self.showCommonDirectoryMenu = showCommonDirectoryMenu
+        self.confirmPermanentDelete = confirmPermanentDelete
         self.builtinTypesVersion = builtinTypesVersion
     }
 
     // 旧版本的 config.json 里可能没有新字段，这边按默认值补上
     private enum CodingKeys: String, CodingKey {
-        case commonDirs, newFileTypes, showMenuIcons, autoOpenCreatedFile, showCommonDirectoryMenu, builtinTypesVersion
+        case commonDirs, newFileTypes, toolboxItems, showMenuIcons, autoOpenCreatedFile
+        case showCommonDirectoryMenu, confirmPermanentDelete, builtinTypesVersion
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         commonDirs = try container.decodeIfPresent([CommonDir].self, forKey: .commonDirs) ?? RightyConfig.default.commonDirs
         newFileTypes = try container.decodeIfPresent([NewFileType].self, forKey: .newFileTypes) ?? RightyConfig.default.newFileTypes
+        toolboxItems = try container.decodeIfPresent([ToolboxItem].self, forKey: .toolboxItems) ?? RightyConfig.default.toolboxItems
         showMenuIcons = try container.decodeIfPresent(Bool.self, forKey: .showMenuIcons) ?? true
         autoOpenCreatedFile = try container.decodeIfPresent(Bool.self, forKey: .autoOpenCreatedFile) ?? false
         showCommonDirectoryMenu = try container.decodeIfPresent(Bool.self, forKey: .showCommonDirectoryMenu) ?? true
+        confirmPermanentDelete = try container.decodeIfPresent(Bool.self, forKey: .confirmPermanentDelete) ?? true
         builtinTypesVersion = try container.decodeIfPresent(Int.self, forKey: .builtinTypesVersion) ?? 1
     }
 
@@ -61,9 +70,11 @@ struct RightyConfig: Codable, Equatable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(commonDirs, forKey: .commonDirs)
         try container.encode(newFileTypes, forKey: .newFileTypes)
+        try container.encode(toolboxItems, forKey: .toolboxItems)
         try container.encode(showMenuIcons, forKey: .showMenuIcons)
         try container.encode(autoOpenCreatedFile, forKey: .autoOpenCreatedFile)
         try container.encode(showCommonDirectoryMenu, forKey: .showCommonDirectoryMenu)
+        try container.encode(confirmPermanentDelete, forKey: .confirmPermanentDelete)
         try container.encode(builtinTypesVersion, forKey: .builtinTypesVersion)
     }
 
@@ -130,20 +141,18 @@ struct RightyConfig: Codable, Equatable {
                 NewFileType(name: "Swift (.swift)", ext: "swift", enabled: false),
                 NewFileType(name: "Go (.go)", ext: "go", enabled: false),
                 NewFileType(name: "SQL (.sql)", ext: "sql", enabled: false),
-            ]
+            ],
+            toolboxItems: ToolboxCatalog.defaultItems
         )
     }
 }
 
 // 扩展只负责入队，这些动作由主程序执行
 enum CommandAction: String, Codable {
-    case setHiddenFiles
-    case openTerminal
     case openDirectory
     case createFile
     case createFileViaPanel
-    case copyPath
-    case addCommonDirectory
+    case toolbox
 }
 
 struct PendingCommand: Codable, Equatable {
@@ -151,7 +160,7 @@ struct PendingCommand: Codable, Equatable {
     var path: String?
     var ext: String?
     var templatePath: String?
-    var visible: Bool?
+    var toolboxKey: String?
     // 右键时的原始上下文，主程序靠这几个字段找目标目录
     var selectedPaths: [String]?
     var targetedPath: String?
