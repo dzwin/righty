@@ -6,11 +6,15 @@ final class AppModel: ObservableObject {
     @Published var config: RightyConfig {
         didSet { ConfigStore.save(config) }
     }
-    @Published var extensionState: String = "检测中…"
+    @Published var extensionState: String = "已启用"
     @Published var lastMessage: String = ""
 
+    // 扩展的启用状态由 App 自己记住。macOS 15 上 pluginkit -m 会被系统拒绝，
+    // 扩展进程又由访达按需加载，靠 pgrep 猜会出现停用后仍显示“运行中”的情况。
+    private let extensionEnabledKey = "extensionEnabled"
+
     var extensionEnabled: Bool {
-        extensionState == "已启用" || extensionState == "运行中"
+        extensionState == "已启用"
     }
 
     let extensionBundleID = "com.dzwin.righty.finder"
@@ -767,20 +771,18 @@ final class AppModel: ObservableObject {
     func refreshExtensionState() {
         let bundleID = extensionBundleID
         DispatchQueue.global().async {
-            let running = Shell.run("/usr/bin/pgrep", ["-x", "RightyExt"])
-                .output.trimmingCharacters(in: .whitespacesAndNewlines)
-            let listed = Shell.run("/usr/bin/pluginkit", ["-m", "-i", bundleID])
-                .output.trimmingCharacters(in: .whitespacesAndNewlines)
-            let enabled = listed.split(separator: "\n").contains { $0.hasPrefix("+") }
-            let state: String
-            if enabled {
-                state = "已启用"
-            } else if !running.isEmpty {
-                state = "运行中"
-            } else {
-                state = "未启用"
+            // pluginkit -m 能读到就直接采用，读不到就用本地记住的状态
+            let listed = Shell.run("/usr/bin/pluginkit", ["-m", "-i", bundleID]).output
+            var detected: Bool?
+            for line in listed.split(separator: "\n") {
+                let text = line.trimmingCharacters(in: .whitespaces)
+                guard text.contains(bundleID) else { continue }
+                if text.hasPrefix("+") { detected = true; break }
+                if text.hasPrefix("-") { detected = false; break }
             }
-            DispatchQueue.main.async { self.extensionState = state }
+            let remembered = UserDefaults.standard.object(forKey: self.extensionEnabledKey) as? Bool ?? true
+            let enabled = detected ?? remembered
+            DispatchQueue.main.async { self.extensionState = enabled ? "已启用" : "未启用" }
         }
     }
 
@@ -790,17 +792,21 @@ final class AppModel: ObservableObject {
         DispatchQueue.global().async {
             _ = Shell.run("/usr/bin/pluginkit", ["-a", appex])
             let use = Shell.run("/usr/bin/pluginkit", ["-e", "use", "-i", bundleID])
-            let listed = Shell.run("/usr/bin/pluginkit", ["-m", "-i", bundleID])
-            let enabled = listed.output.split(separator: "\n").contains { $0.hasPrefix("+") }
-            AppLog.write("启用扩展: status=\(use.status) listed=\(listed.output.trimmingCharacters(in: .whitespacesAndNewlines))")
-            if enabled {
+            let ok = use.status == 0
+            AppLog.write("启用扩展: status=\(use.status) out=\(use.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+            if ok {
                 // 重启 Finder 让扩展马上加载
                 _ = Shell.run("/usr/bin/killall", ["Finder"])
             }
             DispatchQueue.main.async {
+                if ok {
+                    UserDefaults.standard.set(true, forKey: self.extensionEnabledKey)
+                    self.extensionState = "已启用"
+                }
                 let output = use.output.trimmingCharacters(in: .whitespacesAndNewlines)
-                self.lastMessage = output.isEmpty ? "已请求启用扩展。" : output
-                self.refreshExtensionState()
+                self.lastMessage = ok
+                    ? (output.isEmpty ? "已启用访达扩展。" : output)
+                    : (output.isEmpty ? "启用失败，请查看日志。" : output)
             }
         }
     }
@@ -809,11 +815,17 @@ final class AppModel: ObservableObject {
         let bundleID = extensionBundleID
         DispatchQueue.global().async {
             let result = Shell.run("/usr/bin/pluginkit", ["-e", "ignore", "-i", bundleID])
+            let ok = result.status == 0
+            AppLog.write("停用扩展: status=\(result.status) out=\(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
             DispatchQueue.main.async {
-                self.lastMessage = result.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? "已发送停用请求。"
-                    : result.output
-                self.refreshExtensionState()
+                if ok {
+                    UserDefaults.standard.set(false, forKey: self.extensionEnabledKey)
+                    self.extensionState = "未启用"
+                }
+                let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.lastMessage = ok
+                    ? (output.isEmpty ? "已停用访达扩展，重启访达后完全生效。" : output)
+                    : (output.isEmpty ? "停用失败，请查看日志。" : output)
             }
         }
     }
