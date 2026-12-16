@@ -132,11 +132,7 @@ struct CommonDirRow: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            uiImage("ui_folder")
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: 30, height: 30)
+            DirIcon(path: dir.path)
                 .padding(.leading, 14)
                 .frame(width: colIcon, alignment: .leading)
 
@@ -175,5 +171,26 @@ struct CommonDirRow: View {
         }
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded { onSelect() })
+    }
+}
+
+
+// 直接用访达给这个目录显示的图标（普通文件夹、音乐/图片等特殊目录、自定义图标都能对上）
+struct DirIcon: View {
+    let path: String
+
+    private var image: NSImage {
+        let trimmed = path.trimmingCharacters(in: .whitespaces)
+        if !trimmed.isEmpty, FileManager.default.fileExists(atPath: trimmed) {
+            return NSWorkspace.shared.icon(forFile: trimmed)
+        }
+        return NSImage(named: "ui_folder") ?? NSWorkspace.shared.icon(forFile: "/System/Library/CoreServices")
+    }
+
+    var body: some View {
+        Image(nsImage: image)
+            .resizable()
+            .interpolation(.high)
+            .frame(width: 30, height: 30)
     }
 }

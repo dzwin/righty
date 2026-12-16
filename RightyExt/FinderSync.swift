@@ -105,7 +105,7 @@ final class FinderSync: FIFinderSync {
             for dir in config.commonDirs {
                 let item = NSMenuItem(title: dir.name, action: #selector(openCommonDirectory(_:)), keyEquivalent: "")
                 item.target = self
-                item.image = icon("folder")
+                item.image = showIcons ? finderFolderIcon(path: dir.path) : nil
                 item.tag = register(context: context, path: dir.path)
                 commonMenu.addItem(item)
             }
@@ -278,6 +278,14 @@ final class FinderSync: FIFinderSync {
                 AppLog.write("已拉起主 App")
             }
         }
+    }
+
+    // 目录在访达里显示的图标
+    private func finderFolderIcon(path: String) -> NSImage? {
+        guard !path.isEmpty else { return menuIcon("folder") }
+        let image = NSWorkspace.shared.icon(forFile: path)
+        image.size = NSSize(width: 16, height: 16)
+        return image
     }
 
     // 空白文档的通用图标
