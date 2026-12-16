@@ -89,44 +89,17 @@ struct NavIcon: View {
                     .interpolation(.high)
                     .scaledToFit()
             case .toolbox:
-                ZStack {
-                    tile
-                    Image(systemName: "square.grid.2x2.fill")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [Color(red: 1.0, green: 0.72, blue: 0.36), Color(red: 0.92, green: 0.48, blue: 0.16)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                }
+                uiImage("ui_nav_toolbox")
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
             case .guide:
-                ZStack {
-                    tile
-                    Image(systemName: "questionmark")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [Color(red: 0.28, green: 0.55, blue: 1.0), Color(red: 0.10, green: 0.34, blue: 0.86)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                }
+                uiImage("ui_nav_help")
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
             }
         }
         .frame(width: 30, height: 30)
-    }
-
-    private var tile: some View {
-        RoundedRectangle(cornerRadius: 7, style: .continuous)
-            .fill(LinearGradient(colors: [Color.white, Color(white: 0.91)], startPoint: .top, endPoint: .bottom))
-            .frame(width: 28, height: 28)
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(Color.black.opacity(0.10), lineWidth: 0.5)
-            )
-            .shadow(color: .black.opacity(0.28), radius: 1.5, x: 0, y: 1)
     }
 }
