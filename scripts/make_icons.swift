@@ -21,8 +21,6 @@ let menuSources: [(source: String, name: String)] = [
     ("icon_show_hidden.png", "show_hidden"),
     ("icon_hide_hidden.png", "hide_hidden"),
     ("icon_terminal.png", "terminal"),
-    ("icon_folder.png", "folder"),
-    ("icon_file_doc.png", "file_doc"),
 ]
 
 func loadImage(_ url: URL) -> CGImage {
@@ -107,10 +105,24 @@ func renderMenuIcon(_ source: CGImage, px: Int) -> Data {
     return pngData(context.makeImage()!)
 }
 
-// App 图标原图已经按网格留好边距，直接缩放
+// App 图标：裁到内容范围，缩到 macOS 图标网格的 80% 居中
 func renderAppIcon(_ source: CGImage, px: Int) -> Data {
+    let bbox = topLeftAlphaBoundingBox(source)
+    let cropped = source.cropping(to: bbox) ?? source
     let context = makeContext(px)
-    context.draw(source, in: CGRect(x: 0, y: 0, width: px, height: px))
+    let fill = CGFloat(px) * 0.805
+    let scale = fill / CGFloat(max(cropped.width, cropped.height))
+    let drawWidth = CGFloat(cropped.width) * scale
+    let drawHeight = CGFloat(cropped.height) * scale
+    context.draw(
+        cropped,
+        in: CGRect(
+            x: (CGFloat(px) - drawWidth) / 2,
+            y: (CGFloat(px) - drawHeight) / 2,
+            width: drawWidth,
+            height: drawHeight
+        )
+    )
     return pngData(context.makeImage()!)
 }
 
