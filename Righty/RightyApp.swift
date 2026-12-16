@@ -35,9 +35,12 @@ struct MenuBarContent: View {
         }
         Divider()
         Text("访达扩展：\(model.extensionState)")
-        Button("启用访达扩展") { model.enableExtension() }
+        if model.extensionEnabled {
+            Button("停用访达扩展") { model.disableExtension() }
+        } else {
+            Button("启用访达扩展") { model.enableExtension() }
+        }
         Button("重启访达") { model.restartFinder() }
-        Button("停用访达扩展") { model.disableExtension() }
         Divider()
         Button("退出小右键") { NSApp.terminate(nil) }
     }

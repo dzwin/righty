@@ -9,6 +9,10 @@ final class AppModel: ObservableObject {
     @Published var extensionState: String = "检测中…"
     @Published var lastMessage: String = ""
 
+    var extensionEnabled: Bool {
+        extensionState == "已启用" || extensionState == "运行中"
+    }
+
     let extensionBundleID = "com.dzwin.righty.finder"
     private let savePanelDelegate = SavePanelDelegate()
     private var observers: [NSObjectProtocol] = []
@@ -763,7 +767,7 @@ final class AppModel: ObservableObject {
     func refreshExtensionState() {
         let bundleID = extensionBundleID
         DispatchQueue.global().async {
-            let running = Shell.run("/usr/bin/pgrep", ["-x", "FinderExt"])
+            let running = Shell.run("/usr/bin/pgrep", ["-x", "RightyExt"])
                 .output.trimmingCharacters(in: .whitespacesAndNewlines)
             let listed = Shell.run("/usr/bin/pluginkit", ["-m", "-i", bundleID])
                 .output.trimmingCharacters(in: .whitespacesAndNewlines)
