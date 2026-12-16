@@ -71,45 +71,45 @@ struct SidebarNavRow: View {
     }
 }
 
-// 白色圆角底 + 彩色图标
+// 新菜单图标本身带白底，直接铺上；使用说明暂时还用系统问号，补一个同尺寸的白底
 struct NavIcon: View {
     let section: SidebarSection
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(LinearGradient(colors: [Color.white, Color(white: 0.91)], startPoint: .top, endPoint: .bottom))
-                .frame(width: 28, height: 28)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(Color.black.opacity(0.10), lineWidth: 0.5)
-                )
-                .shadow(color: .black.opacity(0.28), radius: 1.5, x: 0, y: 1)
+        Group {
             switch section {
             case .newFiles:
                 uiImage("ui_new_file")
                     .resizable()
                     .interpolation(.high)
                     .scaledToFit()
-                    .frame(width: 24, height: 24)
             case .commonDirs:
                 uiImage("ui_common_dir")
                     .resizable()
                     .interpolation(.high)
                     .scaledToFit()
-                    .frame(width: 24, height: 24)
             case .guide:
-                Image(systemName: "questionmark")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(
-                        LinearGradient(
-                            colors: [Color(red: 0.28, green: 0.55, blue: 1.0), Color(red: 0.10, green: 0.34, blue: 0.86)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(LinearGradient(colors: [Color.white, Color(white: 0.91)], startPoint: .top, endPoint: .bottom))
+                        .frame(width: 28, height: 28)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(Color.black.opacity(0.10), lineWidth: 0.5)
                         )
-                    )
+                        .shadow(color: .black.opacity(0.28), radius: 1.5, x: 0, y: 1)
+                    Image(systemName: "questionmark")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [Color(red: 0.28, green: 0.55, blue: 1.0), Color(red: 0.10, green: 0.34, blue: 0.86)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                }
             }
         }
-        .frame(width: 28, height: 28)
+        .frame(width: 30, height: 30)
     }
 }
