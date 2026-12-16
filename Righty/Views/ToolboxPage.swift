@@ -158,6 +158,12 @@ struct ToolboxRowIcon: View {
                 .interpolation(.high)
                 .scaledToFit()
                 .frame(width: 28, height: 28)
+        } else if let image = NSImage(named: "ui_tool_\(key)") {
+            Image(nsImage: image)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: 28, height: 28)
         } else {
             ZStack {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)

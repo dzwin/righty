@@ -213,6 +213,9 @@ final class FinderSync: FIFinderSync {
             image.size = NSSize(width: 16, height: 16)
             return image
         }
+        if let bundled = menuIcon("tool_\(descriptor.key)") {
+            return bundled
+        }
         let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
         guard let image = NSImage(systemSymbolName: descriptor.symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(config) else {
