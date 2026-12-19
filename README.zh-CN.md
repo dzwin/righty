@@ -1,0 +1,183 @@
+<div align="center">
+
+<img src="docs/screenshots/app-icon.png" width="104" height="104" alt="小右键图标" />
+
+# 小右键 Righty
+
+**轻量、原生、开源的 macOS 访达右键菜单增强工具。**
+
+[![macOS](https://img.shields.io/badge/macOS-14.0%2B-007AFF?style=flat-square&logo=apple&logoColor=white)](https://github.com/dzwin/righty/releases)
+[![Architecture](https://img.shields.io/badge/架构-Apple%20Silicon%20%26%20Intel-34C759?style=flat-square)](https://github.com/dzwin/righty/releases)
+[![Swift](https://img.shields.io/badge/Swift-5-F05138?style=flat-square&logo=swift&logoColor=white)](https://swift.org)
+[![License](https://img.shields.io/badge/License-MIT-5856D6?style=flat-square)](LICENSE)
+
+[English](README.md) · **简体中文**
+
+<br />
+
+<img src="docs/screenshots/toolbox.png" width="840" alt="小右键 工具箱设置界面" />
+
+</div>
+
+---
+
+## 为什么做小右键？
+
+macOS 原生访达右键缺少不少日常高频功能——新建文件、直接进入终端或 IDE、拷贝路径、图片批量转格式、解压 `.7z`/`.rar` 等。市面上的同类工具大多闭源收费、捆绑截图/磁盘清理等无关功能，或者后台常驻占资源。
+
+**小右键**只把右键这件事做到干净顺手：
+
+- **纯原生、极轻快** — Swift + AppKit + SwiftUI 原生开发，常驻顶部菜单栏，**待机 0% CPU**（基于 `kqueue` 内核目录监听，无定时轮询）。
+- **零广告、零账号、零联网** — 不夹带截图或清理插件，所有配置都存在本地 JSON 文件里。
+- **全场景覆盖** — 支持系统盘、外接移动硬盘，也支持在 **iCloud 桌面/文稿与 OneDrive** 目录中通过快捷键或鼠标中键呼出完整菜单。
+- **默认安全克制** — 遇重名自动加序号绝不静默覆盖；解压自动校验 Zip Slip 与符号链接越界；保护 `.app` / `.pages` 等包目录不被误操作破坏。
+
+---
+
+## 界面预览
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/general.png" alt="通用设置（深色模式）" />
+      <br />
+      <sub><b>通用设置</b> — 外观切换、磁盘范围、云盘快捷菜单与目录黑名单</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/new-files-light.png" alt="新建文件（浅色模式）" />
+      <br />
+      <sub><b>新建文件（浅色模式）</b> — 22 种内置类型、自定义模板与创建后行为</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/file-icons.png" alt="文件（夹）图标画廊" />
+      <br />
+      <sub><b>文件（夹）图标</b> — 16 款高清内置图标，支持导入 PNG / ICNS / JPG</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/toolbox.png" alt="工具箱" />
+      <br />
+      <sub><b>工具箱</b> — 分类筛选、子菜单折叠、32 款终端/编辑器与自定义 App</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 核心功能
+
+### 1. 新建文件与模板
+- 在当前访达目录直接创建 `未命名.后缀`，重名自动顺延编号（`未命名 2.txt`）。
+- **内置 22 种常用类型**（TXT、RTF、XML、Word、Excel、PPT、Markdown、CSV、JSON、YAML、HTML、JS/TS、Python、Swift、Shell 等），自带合法空白 Office / RTF 模板。
+- 支持绑定任意本地文件作为模板、拖拽排序，并可选择创建后行为：**仅创建**、**自动打开**或**自动进入重命名**。
+
+### 2. 发送文件到… 与 常用目录
+- **复制文件到… / 移动文件到…** — 预设常用归档目录，同时内置「选择文件夹…」临时选取，同名自动避让。
+- **常用目录** — 在访达任意位置右键直达常用工作目录，也支持把当前目录一键加入常用目录。
+
+### 3. 文件（夹）图标
+- **内置 16 款 512px 彩色文件夹图标**（代码、设计、工作、云端、私密、下载等），支持导入本地 PNG / ICNS / JPG。
+- 一键「删除自定义图标」还原系统默认图标。
+
+### 4. 日常文件效率工具
+- **剪切与粘贴（移动）闭环** — 访达右键剪切后在目标目录直接「粘贴（移动 N 项）」，可选「剪切时隐藏原文件」（剪贴板被覆盖或退出 App 时自动恢复可见）。
+- **智能锁定 / 取消锁定** — 自动识别选中项状态单行切换（`chflags -h uchg`），空白处也可锁定当前目录。
+- **隐藏 / 取消隐藏** — 单独或批量切换隐藏标记，无需重启访达，也不会误暴露 `Icon\r` 图标元数据。
+- **解散文件夹** — 把文件夹内容提至上级并安全移除空目录（非递归 `rmdir`，自动跳过 `.DS_Store` 和 `Icon\r`）。
+- **更多实用操作** — 文件信息（含目录体积与图片像素尺寸）、根据文件名新建文件夹、拷贝名称、拷贝路径（原始路径 / 解析真实符号链接路径）、发送快捷方式到桌面、隔空投送、彻底删除（默认二次确认）、授予写入权限、隐藏/显示文件扩展名、设置为墙纸、打印、**修复乱码文件名**（GBK / Big5 / Shift-JIS 预览确认后批量修复）、**转换成二维码**（支持全局「服务 → 小右键：转换成二维码」）。
+
+### 5. 图片与图标集转换
+仅在选中图片时自动出现：
+- **格式互转**：`WebP`（通过 `cwebp`，自动桥接 HEIC/GIF/BMP）、`HEIC`、`JPG`、`PNG`
+- **开发者图标集**：`.icns`、Mac `.iconset`、iOS `.appiconset`（自动生成 `Contents.json`）
+
+### 6. 多格式压缩与解压
+- **压缩**：`ZIP`、`7z`、`tar.gz`、**加密压缩（ZIP / 7z 密码弹窗）**、压缩并删除原文件、多选分别压缩为独立 ZIP / 7z。
+- **解压**：支持 `.zip` / `.7z` / `.rar` / `.tar` / `.tar.gz` / `.tgz` / `.tar.bz2` / `.tbz2` / `.tar.xz` / `.txz` / `.gz` / `.bz2` / `.xz` / `.cpio` / `.xar` / `.iso`，支持单根目录智能防套娃、密码输错重试、流式解压以及 **Zip Slip / 符号链接越界安全校验**。
+
+### 7. 进入 32 款主流终端与编辑器（+ 任意自定义 App）
+仅当本机已安装对应应用时才会在右键菜单中展示，保持菜单清爽。
+
+| 分类 | 内置支持的应用 |
+| :--- | :--- |
+| **终端** *(支持新窗口 / 新标签页)* | 终端、iTerm2、Ghostty、Warp、Tabby、Hyper（自定义 App 亦原生适配 Kitty / WezTerm / Alacritty） |
+| **代码编辑器** | VS Code、Cursor、Windsurf、Zed、Antigravity、Fleet、Sublime Text、Sublime Merge、CotEditor、Nova、BBEdit、Emacs、Visual Studio、HBuilderX |
+| **JetBrains 全家桶** | IntelliJ IDEA、WebStorm、PyCharm、GoLand、CLion、PhpStorm、Rider、DataGrip、RubyMine、Android Studio、AppCode |
+| **文档与笔记** | Obsidian、Typora、MarkText |
+
+---
+
+## 安装与使用
+
+1. 前往 [GitHub Releases](https://github.com/dzwin/righty/releases) 下载最新安装包（`.dmg` 或 `.zip`）。
+2. 将 **`小右键.app`** 拖入 `/Applications`（应用程序）目录。
+3. 由于开源版目前使用本地 ad-hoc 签名（未经过 Apple 公证），首次打开前若系统提示「已损坏」，在终端执行一次以下命令移除隔离属性即可：
+   ```sh
+   xattr -cr "/Applications/小右键.app"
+   ```
+4. 打开 **`小右键.app`**，首次启动会自动注册并启用访达扩展。
+
+### 可选命令行引擎
+如需使用 `7z` / `RAR` / `xz` 压缩解压或 `WebP` 图片转换，通过 [Homebrew](https://brew.sh) 安装即可（未安装不影响其余全部功能）：
+
+```sh
+brew install sevenzip webp
+```
+
+### 系统权限说明（按需触发，均为可选）
+- **自动化（控制访达）** — 在访达空白处右键新建文件或打开终端时，用于获取当前窗口目录。
+- **完全磁盘访问权限** — 操作桌面、文稿、下载等受保护目录时避免系统反复弹窗确认。
+- **辅助功能权限** — 仅在开启 **iCloud / OneDrive 快捷呼出菜单** 或 **新建文件后自动重命名** 时需要。
+
+---
+
+## 实现原理
+
+macOS 要求 Finder Sync 扩展必须运行在 App Sandbox 沙盒内，受限于沙盒无法可靠启动外部应用或操作全局文件。因此小右键采用前后端分离的进程协作架构：
+
+- **`RightyExt.appex`（沙盒访达扩展）** — 仅申请全盘只读（查元数据与图标）及 `~/Library/Application Support/Righty/` 读写权限；通过内存缓存快速渲染右键菜单，点击后将动作原子写入 `commands/` 队列。
+- **`Righty`（主菜单栏程序）** — 通过内核 `kqueue`（`DispatchSourceFileSystemObject`）零轮询监听 `commands/`，在后台串行队列执行实际文件操作并负责设置界面与弹窗。
+
+所有配置与运行日志均保存在本地 `~/Library/Application Support/Righty/`。
+
+---
+
+## 从源码测试与构建
+
+需要 **macOS 14+**、**Xcode** 与 **[XcodeGen](https://github.com/yonaskolb/XcodeGen)**。
+
+```sh
+# 1. 运行核心与安全自动化测试
+bash scripts/run_tests.sh
+
+# 2. 构建 Release 发行包（DMG + ZIP + SHA256SUMS）
+bash scripts/package_release.sh ../outs
+
+# 3. 构建并直接替换安装到 /Applications/小右键.app
+bash scripts/package_release.sh --install ../outs
+```
+
+---
+
+## 目录结构
+
+```text
+Righty/              主程序（AppKit + SwiftUI）
+  Services/          压缩解压、文件操作、终端启动、图片转换、二维码、kqueue 监听、云盘菜单
+  Views/             7 个设置页、样式定义与资产缓存
+  FolderIcons/       16 款 512px 内置文件夹图标
+  Templates/         内置空白 RTF / DOCX / XLSX / PPTX 模板
+  UIIcons/           主界面 96px 图标
+RightyExt/           访达扩展（FinderSync，沙盒）
+  MenuIcons/         16px / @2x 菜单图标
+Shared/              配置模型、菜单组装、Shell 执行器、解压边界检查、跨进程日志
+Tests/               核心与安全回归测试
+scripts/             图标生成、模板生成、测试脚本与发布打包脚本
+```
+
+---
+
+## 开源许可
+
+基于 [MIT License](LICENSE) 开源。
