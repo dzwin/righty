@@ -1,69 +1,168 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
-// MARK: - 通用组件
+// MARK: - 窗口背景
 
-struct CheckBox: View {
-    @Binding var isOn: Bool
-    var activeColor: Color = UI.link
-    var idleColor: Color = UI.secondary
+struct LiquidGlassCanvasBackground: View {
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        Button {
-            isOn.toggle()
-        } label: {
-            Image(systemName: isOn ? "checkmark.square.fill" : "square")
-                .font(.system(size: 15.5, weight: .regular))
-                .foregroundStyle(isOn ? activeColor : idleColor.opacity(0.75))
-                .frame(width: 22, height: 22)
-                .contentShape(Rectangle())
+        let glowPrimary = colorScheme == .dark ? 0.12 : 0.08
+        let glowSecondary = colorScheme == .dark ? 0.08 : 0.06
+        ZStack {
+            VisualEffectSurface(material: .underWindowBackground, blendingMode: .behindWindow)
+            UI.canvasTint
+            RadialGradient(
+                colors: [UI.accent.opacity(glowPrimary), Color.clear],
+                center: UnitPoint(x: 0.86, y: 0.08),
+                startRadius: 20,
+                endRadius: 520
+            )
+            RadialGradient(
+                colors: [UI.accentCyan.opacity(glowSecondary), Color.clear],
+                center: UnitPoint(x: 0.14, y: 0.92),
+                startRadius: 20,
+                endRadius: 460
+            )
         }
-        .buttonStyle(.plain)
+        .ignoresSafeArea()
     }
 }
 
-struct HeaderCell: View {
+// MARK: - 页面顶栏
+
+struct GlassPageHeader<Trailing: View>: View {
+    let section: SidebarSection
+    @ViewBuilder var trailing: () -> Trailing
+
+    init(section: SidebarSection, @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }) {
+        self.section = section
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            uiImage(section.iconName)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: 34, height: 34)
+                .shadow(color: UI.shadow, radius: 4, x: 0, y: 2)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(section.title)
+                    .font(.system(size: 19, weight: .bold, design: .rounded))
+                    .foregroundStyle(UI.text)
+                    .lineLimit(1)
+                Text(section.subtitle)
+                    .font(.system(size: 12))
+                    .foregroundStyle(UI.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .layoutPriority(0)
+
+            Spacer(minLength: 10)
+
+            HStack(spacing: 8) {
+                trailing()
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
+        }
+        .padding(.horizontal, 26)
+        .padding(.top, 20)
+        .padding(.bottom, 14)
+        .background(WindowDragArea())
+    }
+}
+
+// 页头右侧的开关胶囊
+struct GlassHeaderTogglePill: View {
     let title: String
+    @Binding var isOn: Bool
 
     var body: some View {
-        Text(title)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(UI.text.opacity(0.88))
-            .lineLimit(1)
-            .padding(.horizontal, 12)
-            .frame(maxHeight: .infinity, alignment: .center)
-            .overlay(alignment: .trailing) {
-                Rectangle()
-                    .fill(UI.border)
-                    .frame(width: 1)
-                    .padding(.vertical, 10)
-            }
-    }
-}
-
-struct StripeBackground: View {
-    let rowHeight: CGFloat
-
-    var body: some View {
-        GeometryReader { geometry in
-            VStack(spacing: 0) {
-                ForEach(0..<max(1, Int(ceil(geometry.size.height / rowHeight))), id: \.self) { row in
-                    (row % 2 == 0 ? Color.white : UI.rowAlt)
-                        .frame(height: rowHeight)
-                }
-                Spacer(minLength: 0)
-            }
+        HStack(spacing: 7) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(UI.text.opacity(0.86))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
         }
-        .allowsHitTesting(false)
+        .padding(.horizontal, 11)
+        .frame(height: 30)
+        .fixedSize(horizontal: true, vertical: false)
+        .liquidGlassCard(cornerRadius: 9)
     }
 }
 
-struct BarButton: View {
+// MARK: - 分组卡片
+
+struct GlassSectionCard<HeaderAccessory: View, Content: View>: View {
+    let icon: String?
+    let title: String
+    @ViewBuilder var accessory: () -> HeaderAccessory
+    @ViewBuilder var content: () -> Content
+
+    init(
+        icon: String? = nil,
+        title: String,
+        @ViewBuilder accessory: @escaping () -> HeaderAccessory = { EmptyView() },
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.icon = icon
+        self.title = title
+        self.accessory = accessory
+        self.content = content
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                if let icon {
+                    uiImage(icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: 24, height: 24)
+                }
+                Text(title)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(UI.text)
+                Spacer(minLength: 8)
+                accessory()
+            }
+
+            content()
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .liquidGlassCard(cornerRadius: 14)
+    }
+}
+
+// MARK: - 按钮
+
+enum GlassButtonRole {
+    case normal
+    case primary
+    case destructive
+    case subtle
+}
+
+struct GlassButton: View {
     var title: String? = nil
     var systemImage: String? = nil
-    var help: Bool = false
+    var role: GlassButtonRole = .normal
     var disabled: Bool = false
     let action: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
     @State private var hovering = false
 
     var body: some View {
@@ -71,61 +170,368 @@ struct BarButton: View {
             HStack(spacing: 5) {
                 if let systemImage {
                     Image(systemName: systemImage)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                 }
                 if let title {
                     Text(title)
-                        .font(.system(size: help ? 13 : 13, weight: help ? .semibold : .regular))
+                        .font(.system(size: 12.5, weight: role == .primary ? .semibold : .medium))
+                        .lineLimit(1)
                 }
             }
-            .foregroundStyle(disabled ? UI.secondary.opacity(0.45) : UI.text.opacity(0.92))
-            .frame(height: 29)
-            .frame(minWidth: 29)
-            .padding(.horizontal, (title == nil || help) ? 5 : 12)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.white.opacity(hovering && !disabled ? 1.0 : 0.96))
-                    .shadow(color: .black.opacity(0.06), radius: 1.5, x: 0, y: 1)
-            )
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(foregroundColor)
+            .frame(height: 30)
+            .frame(minWidth: title == nil ? 30 : nil)
+            .padding(.horizontal, title == nil ? 0 : 12)
+            .background(backgroundView)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(UI.border, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(borderStyle, lineWidth: 0.9)
             )
         }
         .buttonStyle(.plain)
         .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1.0)
         .onHover { hovering = $0 }
+    }
+
+    private var foregroundColor: Color {
+        switch role {
+        case .primary: return .white
+        case .destructive: return UI.red
+        case .normal: return UI.text
+        case .subtle: return UI.secondary
+        }
+    }
+
+    @ViewBuilder
+    private var backgroundView: some View {
+        switch role {
+        case .primary:
+            LinearGradient(
+                colors: [
+                    UI.accent.opacity(hovering ? 1.0 : 0.95),
+                    UI.accentCyan.opacity(hovering ? 0.95 : 0.88),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        case .destructive:
+            UI.red.opacity(hovering ? 0.18 : 0.11)
+        case .normal:
+            let specOpacity = colorScheme == .dark
+                ? (hovering ? 0.08 : 0.045)
+                : (hovering ? 0.22 : 0.14)
+            ZStack {
+                UI.glassCardElevated.opacity(hovering ? 1.0 : 0.88)
+                LinearGradient(
+                    colors: [Color.white.opacity(specOpacity), Color.clear],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+        case .subtle:
+            hovering ? UI.rowHover : Color.clear
+        }
+    }
+
+    private var borderStyle: LinearGradient {
+        switch role {
+        case .primary:
+            return LinearGradient(colors: [Color.white.opacity(0.35), Color.white.opacity(0.10)], startPoint: .top, endPoint: .bottom)
+        case .destructive:
+            return LinearGradient(colors: [UI.red.opacity(0.35), UI.red.opacity(0.15)], startPoint: .top, endPoint: .bottom)
+        case .normal:
+            return LinearGradient(colors: [UI.glassStrokeTop, UI.glassStrokeBottom], startPoint: .top, endPoint: .bottom)
+        case .subtle:
+            return LinearGradient(colors: [Color.clear, Color.clear], startPoint: .top, endPoint: .bottom)
+        }
     }
 }
 
-struct LinkButton: View {
-    let title: String
-    let action: () -> Void
-    @State private var hovering = false
+// 兼容别名
+typealias BarButton = GlassButton
 
-    init(_ title: String, action: @escaping () -> Void) {
-        self.title = title
-        self.action = action
+// MARK: - 行内点击可编辑文本（非编辑态只渲染 Text，编辑时按需挂载 TextField）
+
+struct EditableGlassTextField: View {
+    let placeholder: String
+    @Binding var text: String
+    var font: Font = .system(size: 13.5, weight: .medium)
+    var color: Color = UI.text
+    var width: CGFloat? = nil
+    var alignment: Alignment = .leading
+    var allowEmpty: Bool = false
+    var sanitize: ((String) -> String)? = nil
+
+    @State private var hovering = false
+    @State private var isEditing = false
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+
+    private func beginEditing() {
+        draft = text
+        isEditing = true
+        DispatchQueue.main.async {
+            focused = true
+        }
+    }
+
+    private func commitEditing() {
+        guard isEditing else { return }
+        let raw = sanitize?(draft) ?? draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if allowEmpty || !raw.isEmpty {
+            if raw != text {
+                text = raw
+            }
+        }
+        isEditing = false
+        focused = false
+    }
+
+    private func cancelEditing() {
+        draft = text
+        isEditing = false
+        focused = false
     }
 
     var body: some View {
-        Button(action: action) {
-            Text("\(title) >>")
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(UI.link.opacity(hovering ? 0.72 : 1.0))
-                .underline(hovering, color: UI.link)
+        Group {
+            if isEditing {
+                TextField(placeholder, text: $draft)
+                    .textFieldStyle(.plain)
+                    .font(font)
+                    .foregroundStyle(color)
+                    .focused($focused)
+                    .onSubmit {
+                        commitEditing()
+                    }
+                    .onExitCommand {
+                        cancelEditing()
+                    }
+                    .onChange(of: focused) { _, isFocused in
+                        if !isFocused {
+                            commitEditing()
+                        }
+                    }
+            } else {
+                Text(text.isEmpty ? placeholder : text)
+                    .font(font)
+                    .foregroundStyle(text.isEmpty ? UI.tertiary : color)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .frame(width: width, alignment: alignment)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isEditing ? UI.glassInputFill : (hovering ? UI.rowHover : Color.clear))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(
+                    isEditing ? UI.accent.opacity(0.68) : (hovering ? UI.glassStrokeBottom : Color.clear),
+                    lineWidth: isEditing ? 1.2 : 0.8
+                )
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if !isEditing {
+                beginEditing()
+            }
+        }
         .onHover { hovering = $0 }
     }
 }
 
-// 无标题栏窗口里用来拖动的区域
+// MARK: - 状态胶囊标签
+
+struct StatusPill: View {
+    let text: String
+    let tint: Color
+    var dot: Bool = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if dot {
+                Circle()
+                    .fill(tint)
+                    .frame(width: 6, height: 6)
+            }
+            Text(text)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(tint)
+                .lineLimit(1)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 3.5)
+        .background(
+            Capsule(style: .continuous)
+                .fill(tint.opacity(0.13))
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(tint.opacity(0.24), lineWidth: 0.7)
+        )
+    }
+}
+
+// MARK: - 搜索框
+
+struct GlassSearchField: View {
+    let placeholder: String
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(UI.secondary)
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5))
+                .foregroundStyle(UI.text)
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(UI.tertiary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 11)
+        .frame(height: 30)
+        .background(
+            Capsule(style: .continuous)
+                .fill(UI.glassInputFill)
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(UI.glassStrokeBottom, lineWidth: 0.8)
+        )
+    }
+}
+
+// MARK: - 通用交互小组件
+
+enum MasterCheckState {
+    case off
+    case mixed
+    case on
+
+    var symbolName: String {
+        switch self {
+        case .off: return "circle"
+        case .mixed: return "minus.circle.fill"
+        case .on: return "checkmark.circle.fill"
+        }
+    }
+}
+
+struct MasterTogglePill: View {
+    let state: MasterCheckState
+    var titleOverride: String? = nil
+    var disabled: Bool = false
+    let onToggle: () -> Void
+
+    var body: some View {
+        GlassButton(
+            title: titleOverride ?? (state == .on ? "全部停用" : "全部启用"),
+            systemImage: state.symbolName,
+            role: .normal,
+            disabled: disabled,
+            action: onToggle
+        )
+    }
+}
+
+struct DragHandle: View {
+    var isSelected: Bool = false
+
+    var body: some View {
+        Image(systemName: "line.3.horizontal")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(isSelected ? UI.accent : UI.tertiary)
+            .frame(width: 18, height: 22)
+            .help("按住拖动排序")
+    }
+}
+
+// 列表拖拽排序代理
+struct ReorderDropDelegate<Item: Identifiable>: DropDelegate where Item.ID: Equatable {
+    let targetItem: Item
+    @Binding var items: [Item]
+    @Binding var draggedID: Item.ID?
+    var isEnabled: Bool = true
+
+    func validateDrop(info: DropInfo) -> Bool {
+        isEnabled && draggedID != nil
+    }
+
+    func dropEntered(info: DropInfo) {
+        guard isEnabled,
+              let draggedID,
+              draggedID != targetItem.id,
+              let from = items.firstIndex(where: { $0.id == draggedID }),
+              let to = items.firstIndex(where: { $0.id == targetItem.id }) else {
+            return
+        }
+        withAnimation(.easeInOut(duration: 0.16)) {
+            items.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard isEnabled, draggedID != nil else { return DropProposal(operation: .forbidden) }
+        return DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggedID = nil
+        return isEnabled
+    }
+}
+
+extension View {
+    // 只在未筛选时启用拖拽排序，避免筛掉部分项后把原数组顺序拖乱
+    @ViewBuilder
+    func conditionalReorderDrag<Item: Identifiable>(
+        enabled: Bool,
+        item: Item,
+        items: Binding<[Item]>,
+        draggedID: Binding<Item.ID?>
+    ) -> some View where Item.ID == UUID {
+        if enabled {
+            self
+                .onDrag {
+                    draggedID.wrappedValue = item.id
+                    return NSItemProvider(object: item.id.uuidString as NSString)
+                }
+                .onDrop(
+                    of: [.text],
+                    delegate: ReorderDropDelegate(
+                        targetItem: item,
+                        items: items,
+                        draggedID: draggedID,
+                        isEnabled: true
+                    )
+                )
+        } else {
+            self
+        }
+    }
+}
+
+// 隐藏标题栏后让顶部区域仍然能拖着移动窗口
 struct WindowDragArea: NSViewRepresentable {
     final class DragView: NSView {
         override var mouseDownCanMoveWindow: Bool { true }
     }
-
     func makeNSView(context: Context) -> NSView { DragView() }
     func updateNSView(_ nsView: NSView, context: Context) {}
 }

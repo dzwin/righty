@@ -1,105 +1,220 @@
 import SwiftUI
 import AppKit
 
-// MARK: - 侧边栏
+// 左侧导航栏
 
 struct SidebarView: View {
+    @EnvironmentObject var model: AppModel
     @Binding var section: SidebarSection
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 12) {
+            // 顶部品牌区（支持拖拽移动窗口）
+            VStack(spacing: 10) {
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable()
                     .interpolation(.high)
+                    .scaledToFit()
                     .frame(width: 62, height: 62)
-                Text("小右键: \(rightyVersion)")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(UI.sidebarText)
-                Button("GitHub") { openExternal(rightyRepoURL) }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Color(red: 0.38, green: 0.67, blue: 1.0))
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.top, 48)
-            .padding(.bottom, 26)
-            .background(WindowDragArea())
+                    .shadow(color: UI.accent.opacity(0.28), radius: 10, x: 0, y: 4)
 
-            VStack(spacing: 0) {
-                ForEach(SidebarSection.allCases) { item in
-                    SidebarNavRow(item: item, selected: section == item) {
-                        withAnimation(.easeOut(duration: 0.12)) { section = item }
+                VStack(spacing: 3) {
+                    Text("小右键")
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .foregroundStyle(UI.text)
+
+                    HStack(spacing: 6) {
+                        Text("v\(rightyVersion)")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(UI.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(UI.glassInputFill))
+
+                        Button {
+                            openExternal(rightyRepoURL)
+                        } label: {
+                            Text("GitHub")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(UI.link)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 42)
+            .padding(.bottom, 18)
+            .background(WindowDragArea())
 
-            Spacer(minLength: 0)
+            // 导航胶囊列表
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 4) {
+                    ForEach(SidebarSection.allCases) { item in
+                        SidebarNavRow(
+                            item: item,
+                            selected: section == item,
+                            badgeCount: badgeCount(for: item)
+                        ) {
+                            withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                                section = item
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+            }
+
+            Spacer(minLength: 8)
+
+            // 底部扩展状态卡片
+            extensionDock
+                .padding(.horizontal, 12)
+                .padding(.bottom, 14)
         }
-        .frame(width: 236)
+        .frame(width: 228)
         .frame(maxHeight: .infinity)
         .background(
-            LinearGradient(colors: [UI.sidebarTop, UI.sidebarBottom], startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
+            ZStack {
+                VisualEffectSurface(material: .sidebar, blendingMode: .behindWindow)
+                UI.sidebarTint
+            }
+            .ignoresSafeArea()
         )
+    }
+
+    private func badgeCount(for item: SidebarSection) -> Int? {
+        switch item {
+        case .newFiles:
+            return model.config.newFileTypes.filter { $0.enabled && !$0.normalizedExt.isEmpty }.count
+        case .toolbox:
+            return model.config.toolboxItems.filter(\.enabled).count + model.config.customOpenApps.filter(\.enabled).count
+        case .fileIcons:
+            return model.config.enableFileIconMenu ? model.config.folderIcons.filter(\.enabled).count : 0
+        default:
+            return nil
+        }
+    }
+
+    private var extensionDock: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(model.extensionEnabled ? UI.green : UI.orange)
+                    .frame(width: 8, height: 8)
+                    .shadow(color: (model.extensionEnabled ? UI.green : UI.orange).opacity(0.65), radius: 4)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("访达扩展")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(UI.text)
+                    Text(model.extensionState)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(model.extensionEnabled ? UI.green : UI.orange)
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    model.restartFinder()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(UI.text)
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(UI.glassCardElevated))
+                        .overlay(Circle().strokeBorder(UI.glassStrokeBottom, lineWidth: 0.7))
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isExtensionBusy)
+                .opacity(model.isExtensionBusy ? 0.45 : 1)
+                .help("重启访达以刷新右键菜单")
+            }
+
+            if !model.extensionEnabled {
+                GlassButton(title: "立即启用扩展", systemImage: "bolt.fill", role: .primary, disabled: model.isExtensionBusy) {
+                    model.enableExtension()
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(11)
+        .liquidGlassCard(cornerRadius: 12)
     }
 }
 
-struct SidebarNavRow: View {
+private struct SidebarNavRow: View {
     let item: SidebarSection
     let selected: Bool
+    let badgeCount: Int?
     let action: () -> Void
     @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 12) {
-                NavIcon(section: item)
+            HStack(spacing: 10) {
+                uiImage(item.iconName)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 24, height: 24)
+                    .shadow(color: Color.black.opacity(selected ? 0.18 : 0.08), radius: 2, x: 0, y: 1)
+
                 Text(item.title)
-                    .font(.system(size: 14.5, weight: selected ? .medium : .regular))
-                    .foregroundStyle(selected ? Color.white : UI.sidebarText.opacity(0.86))
-                Spacer(minLength: 0)
+                    .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? UI.text : UI.text.opacity(0.82))
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if let count = badgeCount {
+                    Text("\(count)")
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(selected ? UI.accent : UI.tertiary)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule().fill(selected ? UI.accent.opacity(0.14) : UI.glassInputFill.opacity(0.75))
+                        )
+                }
             }
-            .padding(.horizontal, 20)
-            .frame(height: 52)
+            .padding(.horizontal, 10)
+            .frame(height: 38)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? UI.sidebarSelected : (hovering ? Color.white.opacity(0.07) : Color.clear))
+            .background(rowBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(
+                        selected
+                            ? LinearGradient(colors: [UI.glassStrokeTop, UI.accent.opacity(0.28)], startPoint: .top, endPoint: .bottom)
+                            : LinearGradient(colors: [Color.clear, Color.clear], startPoint: .top, endPoint: .bottom),
+                        lineWidth: 0.9
+                    )
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.14), value: hovering)
     }
-}
 
-// 新菜单图标本身带白底，直接铺上；工具箱、使用说明补同尺寸的白底
-struct NavIcon: View {
-    let section: SidebarSection
-
-    var body: some View {
-        Group {
-            switch section {
-            case .newFiles:
-                uiImage("ui_new_file")
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFit()
-            case .commonDirs:
-                uiImage("ui_common_dir")
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFit()
-            case .toolbox:
-                uiImage("ui_nav_toolbox")
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFit()
-            case .guide:
-                uiImage("ui_nav_help")
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFit()
+    @ViewBuilder
+    private var rowBackground: some View {
+        if selected {
+            ZStack {
+                UI.glassCardElevated
+                LinearGradient(
+                    colors: [UI.accent.opacity(0.14), UI.accentCyan.opacity(0.06)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
             }
+        } else if hovering {
+            UI.rowHover
+        } else {
+            Color.clear
         }
-        .frame(width: 30, height: 30)
     }
 }

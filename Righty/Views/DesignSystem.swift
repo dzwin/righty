@@ -1,39 +1,154 @@
 import SwiftUI
 import AppKit
 
-// MARK: - 设计常量
+// 颜色、侧边栏定义与通用卡片样式
 
 enum UI {
-    static let sidebarTop = Color(red: 0.208, green: 0.216, blue: 0.235)
-    static let sidebarBottom = Color(red: 0.165, green: 0.172, blue: 0.190)
-    static let sidebarText = Color.white.opacity(0.92)
-    static let sidebarSelected = Color.white.opacity(0.14)
-    static let contentBG = Color(red: 0.929, green: 0.937, blue: 0.949)
-    static let rowAlt = Color(red: 0.965, green: 0.969, blue: 0.976)
-    static let border = Color(red: 0.847, green: 0.859, blue: 0.878)
-    static let hairline = Color(red: 0.906, green: 0.914, blue: 0.925)
-    static let text = Color(red: 0.13, green: 0.14, blue: 0.16)
-    static let secondary = Color(red: 0.42, green: 0.44, blue: 0.48)
-    static let tertiary = Color(red: 0.56, green: 0.58, blue: 0.62)
-    static let link = Color(red: 0.055, green: 0.42, blue: 0.95)
-    static let selectedRow = Color(red: 0.055, green: 0.42, blue: 0.95)
-    static let green = Color(red: 0.12, green: 0.66, blue: 0.33)
-    static let orange = Color(red: 0.92, green: 0.56, blue: 0.10)
-    static let rowHeight: CGFloat = 50
-    static let headerHeight: CGFloat = 42
+    private static func dynamic(light: NSColor, dark: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        })
+    }
+
+    // 主色和语义色
+    static let accent = dynamic(
+        light: NSColor(srgbRed: 0.02, green: 0.42, blue: 0.92, alpha: 1),
+        dark: NSColor(srgbRed: 0.06, green: 0.48, blue: 0.96, alpha: 1)
+    )
+    static let accentCyan = dynamic(
+        light: NSColor(srgbRed: 0.00, green: 0.49, blue: 0.80, alpha: 1),
+        dark: NSColor(srgbRed: 0.05, green: 0.54, blue: 0.86, alpha: 1)
+    )
+    static let link = dynamic(
+        light: NSColor(srgbRed: 0.02, green: 0.42, blue: 0.92, alpha: 1),
+        dark: NSColor(srgbRed: 0.34, green: 0.72, blue: 1.00, alpha: 1)
+    )
+
+    static let green = dynamic(
+        light: NSColor(srgbRed: 0.08, green: 0.60, blue: 0.30, alpha: 1),
+        dark: NSColor(srgbRed: 0.24, green: 0.84, blue: 0.48, alpha: 1)
+    )
+    static let orange = dynamic(
+        light: NSColor(srgbRed: 0.84, green: 0.45, blue: 0.04, alpha: 1),
+        dark: NSColor(srgbRed: 1.00, green: 0.68, blue: 0.24, alpha: 1)
+    )
+    static let red = dynamic(
+        light: NSColor(srgbRed: 0.84, green: 0.16, blue: 0.18, alpha: 1),
+        dark: NSColor(srgbRed: 1.00, green: 0.40, blue: 0.40, alpha: 1)
+    )
+
+    // 文本层级
+    static let text = dynamic(
+        light: NSColor(srgbRed: 0.09, green: 0.10, blue: 0.13, alpha: 0.96),
+        dark: NSColor(srgbRed: 0.96, green: 0.97, blue: 0.99, alpha: 0.96)
+    )
+    static let secondary = dynamic(
+        light: NSColor(srgbRed: 0.22, green: 0.25, blue: 0.32, alpha: 0.84),
+        dark: NSColor(srgbRed: 0.80, green: 0.84, blue: 0.90, alpha: 0.78)
+    )
+    static let tertiary = dynamic(
+        light: NSColor(srgbRed: 0.30, green: 0.34, blue: 0.42, alpha: 0.74),
+        dark: NSColor(srgbRed: 0.68, green: 0.72, blue: 0.80, alpha: 0.72)
+    )
+
+    // 卡片与输入区半透明表面色
+    static let canvasTint = dynamic(
+        light: NSColor(srgbRed: 0.95, green: 0.965, blue: 0.99, alpha: 0.62),
+        dark: NSColor(srgbRed: 0.075, green: 0.085, blue: 0.110, alpha: 0.58)
+    )
+    static let sidebarTint = dynamic(
+        light: NSColor(srgbRed: 0.93, green: 0.95, blue: 0.985, alpha: 0.38),
+        dark: NSColor(srgbRed: 0.06, green: 0.07, blue: 0.095, alpha: 0.42)
+    )
+    static let glassCardFill = dynamic(
+        light: NSColor(white: 1.0, alpha: 0.70),
+        dark: NSColor(srgbRed: 0.15, green: 0.17, blue: 0.21, alpha: 0.56)
+    )
+    static let glassCardElevated = dynamic(
+        light: NSColor(white: 1.0, alpha: 0.86),
+        dark: NSColor(srgbRed: 0.20, green: 0.225, blue: 0.28, alpha: 0.68)
+    )
+    static let glassInputFill = dynamic(
+        light: NSColor(srgbRed: 0.91, green: 0.93, blue: 0.96, alpha: 0.68),
+        dark: NSColor(srgbRed: 0.10, green: 0.115, blue: 0.145, alpha: 0.64)
+    )
+    static let rowHover = dynamic(
+        light: NSColor(srgbRed: 0.04, green: 0.44, blue: 0.95, alpha: 0.065),
+        dark: NSColor(white: 1.0, alpha: 0.065)
+    )
+    static let rowSelected = dynamic(
+        light: NSColor(srgbRed: 0.04, green: 0.44, blue: 0.95, alpha: 0.12),
+        dark: NSColor(srgbRed: 0.20, green: 0.60, blue: 1.0, alpha: 0.18)
+    )
+    static let glassStrokeTop = dynamic(
+        light: NSColor(white: 1.0, alpha: 0.92),
+        dark: NSColor(white: 1.0, alpha: 0.20)
+    )
+    static let glassStrokeBottom = dynamic(
+        light: NSColor(srgbRed: 0.70, green: 0.75, blue: 0.84, alpha: 0.54),
+        dark: NSColor(white: 1.0, alpha: 0.13)
+    )
+    static let hairline = dynamic(
+        light: NSColor(srgbRed: 0.74, green: 0.78, blue: 0.85, alpha: 0.40),
+        dark: NSColor(white: 1.0, alpha: 0.11)
+    )
+    static let shadow = dynamic(
+        light: NSColor(srgbRed: 0.08, green: 0.14, blue: 0.26, alpha: 0.08),
+        dark: NSColor(white: 0.0, alpha: 0.36)
+    )
+
+    // 兼容旧引用别名
+    static let cardBG = glassCardFill
+    static let border = glassStrokeBottom
+    static let buttonBG = glassCardElevated
+    static let buttonHoverBG = glassCardElevated
+    static let selectedRow = accent
+    static let rowEven = Color.clear
+    static let rowAlt = Color.clear
+    static let rowHeight: CGFloat = 52
+    static let headerHeight: CGFloat = 40
 }
 
+// MARK: - 侧边栏导航定义
+
 enum SidebarSection: String, CaseIterable, Identifiable {
-    case newFiles, commonDirs, toolbox, guide
+    case general, newFiles, sendTo, commonDirs, fileIcons, toolbox, guide
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .general: return "通用设置"
         case .newFiles: return "新建文件"
+        case .sendTo: return "发送文件到…"
         case .commonDirs: return "常用目录"
+        case .fileIcons: return "文件（夹）图标"
         case .toolbox: return "工具箱"
-        case .guide: return "使用说明"
+        case .guide: return "状态与说明"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .general: return "外观质感、启动行为、云盘快捷菜单与系统权限"
+        case .newFiles: return "自定义访达右键新建文件类型、后缀与内置模板"
+        case .sendTo: return "一键复制或移动文件至常用目录，遇重名自动避让"
+        case .commonDirs: return "在访达任意位置右键快速直达常用工作目录"
+        case .fileIcons: return "可视化挑选高清 macOS 文件夹图标或导入自定义图标"
+        case .toolbox: return "管理文件操作、图片转换、32 款终端/编辑器与压缩解压"
+        case .guide: return "访达扩展健康度、快速上手指南与本地配置文件"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .general: return "ui_nav_general"
+        case .newFiles: return "ui_new_file"
+        case .sendTo: return "ui_send_to_copy"
+        case .commonDirs: return "ui_common_dir"
+        case .fileIcons: return "ui_file_icon"
+        case .toolbox: return "ui_nav_toolbox"
+        case .guide: return "ui_nav_help"
         }
     }
 }
@@ -46,8 +161,72 @@ func openExternal(_ string: String) {
 }
 
 func uiImage(_ name: String) -> Image {
-    if let image = NSImage(named: name) {
+    if let image = UIAssetCache.shared.namedImage(name) {
         return Image(nsImage: image)
     }
     return Image(systemName: "doc")
+}
+
+// MARK: - 毛玻璃材质与卡片修饰符
+
+struct VisualEffectSurface: NSViewRepresentable {
+    let material: NSVisualEffectView.Material
+    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = .followsWindowActiveState
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+        nsView.state = .followsWindowActiveState
+    }
+}
+
+// 卡片容器修饰符，跟随当前 colorScheme 调整高光透明度
+struct LiquidGlassCardModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    var cornerRadius: CGFloat = 14
+    var elevated: Bool = false
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let specularOpacity = colorScheme == .dark ? 0.055 : 0.14
+        content
+            .background(
+                ZStack {
+                    shape.fill(elevated ? UI.glassCardElevated : UI.glassCardFill)
+                    shape.fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(specularOpacity), Color.white.opacity(0.0)],
+                            startPoint: .top,
+                            endPoint: .center
+                        )
+                    )
+                }
+            )
+            .clipShape(shape)
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [UI.glassStrokeTop, UI.glassStrokeBottom],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1
+                )
+            )
+            .shadow(color: UI.shadow, radius: elevated ? 10 : 6, x: 0, y: elevated ? 4 : 2)
+    }
+}
+
+extension View {
+    func liquidGlassCard(cornerRadius: CGFloat = 14, elevated: Bool = false) -> some View {
+        modifier(LiquidGlassCardModifier(cornerRadius: cornerRadius, elevated: elevated))
+    }
 }
