@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# 构建 Release，打包干净无 xattr 的 .dmg、.zip 与 SHA256SUMS.txt 到指定输出目录
+# 用法：bash scripts/package_release.sh [--install] [输出目录，默认 ../outs]
+set -euo pipefail
+
+INSTALL_APP=0
+if [ "${1:-}" = "--install" ]; then
+    INSTALL_APP=1
+    shift
+fi
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+OUT_DIR="${1:-$ROOT_DIR/../outs}"
+mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+cd "$ROOT_DIR"
+
+if command -v xcodegen >/dev/null 2>&1; then
+    echo "==> xcodegen generate"
+    xcodegen generate
+elif [ "project.yml" -nt "Righty.xcodeproj/project.pbxproj" ]; then
+    echo "ERROR: project.yml 已更新但未安装 xcodegen，请先安装 xcodegen 后重试。" >&2
+    exit 1
+fi
+
+VERSION="$(awk -F': ' '/MARKETING_VERSION:/ { gsub(/"/, "", $2); print $2; exit }' project.yml)"
+DERIVED_DIR="$(mktemp -d /tmp/righty-build.XXXXXX)"
+STAGE_DIR="$(mktemp -d /tmp/righty-stage.XXXXXX)"
+DMG_STAGE="$(mktemp -d /tmp/righty-dmg-stage.XXXXXX)"
+
+cleanup() {
+    local built="$DERIVED_DIR/Build/Products/Release/小右键.app"
+    if [ -x "$LSREG" ]; then
+        "$LSREG" -u "$built/Contents/PlugIns/RightyExt.appex" 2>/dev/null || true
+        "$LSREG" -u "$built" 2>/dev/null || true
+    fi
+    rm -rf "$DERIVED_DIR" "$STAGE_DIR" "$DMG_STAGE"
+}
+trap cleanup EXIT
+
+echo "==> xcodebuild Release (arm64 + x86_64) v${VERSION}"
+xcodebuild \
+    -project Righty.xcodeproj \
+    -scheme Righty \
+    -configuration Release \
+    -derivedDataPath "$DERIVED_DIR" \
+    ARCHS="arm64 x86_64" \
+    ONLY_ACTIVE_ARCH=NO \
+    clean build
+
+BUILT_APP="$DERIVED_DIR/Build/Products/Release/小右键.app"
+CLEAN_APP="$STAGE_DIR/小右键.app"
+DMG_NAME="Righty-${VERSION}-macos.dmg"
+ZIP_NAME="Righty-${VERSION}-macos.zip"
+
+echo "==> 净化产物（剥离扩展属性 xattr，杜绝 ZIP 夹带 __MACOSX/._* 脏文件）"
+ditto --norsrc "$BUILT_APP" "$CLEAN_APP"
+xattr -cr "$CLEAN_APP"
+# 剥离 xattr 后重新做一次规范 ad-hoc 签名（保持 RightyExt 沙盒权限清单与 Release 无 get-task-allow）
+codesign --force --sign - --entitlements "$ROOT_DIR/RightyExt/RightyExt.entitlements" --timestamp=none \
+    "$CLEAN_APP/Contents/PlugIns/RightyExt.appex"
+codesign --force --sign - --timestamp=none "$CLEAN_APP"
+
+echo "==> 校验签名、双架构与安全权限（严禁 Release 残留 get-task-allow）"
+codesign --verify --deep --strict --verbose=2 "$CLEAN_APP"
+
+MAIN_BIN="$CLEAN_APP/Contents/MacOS/小右键"
+EXT_BIN="$CLEAN_APP/Contents/PlugIns/RightyExt.appex/Contents/MacOS/RightyExt"
+for bin in "$MAIN_BIN" "$EXT_BIN"; do
+    ARCH_LIST="$(lipo -archs "$bin")"
+    echo "Architectures ($bin): $ARCH_LIST"
+    if ! [[ "$ARCH_LIST" == *arm64* && "$ARCH_LIST" == *x86_64* ]]; then
+        echo "ERROR: 二进制未同时包含 arm64 与 x86_64：$bin ($ARCH_LIST)" >&2
+        exit 1
+    fi
+done
+
+for target in "$CLEAN_APP" "$CLEAN_APP/Contents/PlugIns/RightyExt.appex"; do
+    if codesign -d --entitlements - "$target" 2>/dev/null | grep -q "get-task-allow"; then
+        echo "ERROR: Release 产物意外包含 com.apple.security.get-task-allow：$target" >&2
+        exit 1
+    fi
+done
+echo "安全检查通过：Release 产物不含 get-task-allow。"
+
+echo "==> 清理旧发行文件（不保留散装 .app 防止系统重复索引）"
+rm -rf "$OUT_DIR/小右键.app" "$OUT_DIR/$DMG_NAME" "$OUT_DIR/$ZIP_NAME" "$OUT_DIR/SHA256SUMS.txt"
+
+echo "==> 生成 $ZIP_NAME"
+(cd "$STAGE_DIR" && ditto -c -k --norsrc --keepParent "小右键.app" "$OUT_DIR/$ZIP_NAME")
+
+echo "==> 生成 $DMG_NAME"
+ditto --norsrc "$CLEAN_APP" "$DMG_STAGE/小右键.app"
+ln -s /Applications "$DMG_STAGE/Applications"
+hdiutil create \
+    -volname "小右键 ${VERSION}" \
+    -srcfolder "$DMG_STAGE" \
+    -fs APFS \
+    -ov \
+    -format UDZO \
+    "$OUT_DIR/$DMG_NAME"
+
+echo "==> 生成并校验 SHA256SUMS.txt"
+(cd "$OUT_DIR" && shasum -a 256 "$DMG_NAME" "$ZIP_NAME" > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
+
+if [ "$INSTALL_APP" -eq 1 ]; then
+    echo "==> 替换安装到 /Applications/小右键.app 并刷新访达"
+    killall 小右键 2>/dev/null || true
+    killall RightyExt 2>/dev/null || true
+    for _ in $(seq 1 30); do
+        if ! pgrep -x "小右键" >/dev/null 2>&1; then break; fi
+        sleep 0.1
+    done
+    if pgrep -x "小右键" >/dev/null 2>&1; then
+        pkill -9 -x "小右键" 2>/dev/null || true
+        sleep 0.2
+    fi
+    rm -rf /Applications/小右键.app
+    ditto --norsrc "$CLEAN_APP" /Applications/小右键.app
+    xattr -cr /Applications/小右键.app
+    "$LSREG" -f -R /Applications/小右键.app
+    /usr/bin/pluginkit -a /Applications/小右键.app/Contents/PlugIns/RightyExt.appex
+    /usr/bin/pluginkit -e use -i com.dzwin.righty.finder
+    /usr/bin/killall Finder 2>/dev/null || true
+    /usr/bin/open /Applications/小右键.app
+fi
+
+echo "==> 发行包构建完成:"
+ls -lh "$OUT_DIR/$DMG_NAME" "$OUT_DIR/$ZIP_NAME" "$OUT_DIR/SHA256SUMS.txt"

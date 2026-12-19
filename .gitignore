@@ -26,6 +26,7 @@ project.xcworkspace/xcshareddata/swiftpm/
 
 # 本地构建和原始素材
 out/
+outs/
 artwork_src/
 
 # 编辑器

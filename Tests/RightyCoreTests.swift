@@ -1,0 +1,410 @@
+import AppKit
+import Foundation
+
+// 核心逻辑与安全回归测试，直接用 scripts/run_tests.sh 编译运行
+
+@main
+struct RightyCoreTests {
+    private static var passed = 0
+    private static var failed = 0
+
+    static func main() {
+        print("Running RightyCoreTests...\n")
+
+        run("Config decoding and migration") { try testConfigDecodingAndMigration() }
+        run("ToolboxCatalog archive helpers") { try testToolboxCatalogArchiveHelpers() }
+        run("GarbledNameFixer GBK repair") { try testGarbledNameFixer() }
+        run("MenuModelBuilder blacklist, folding and titles") { try testMenuModelBuilder() }
+        run("Shell.run timeout and large pipe drain") { try testShellRunnerTimeoutAndPipeDrain() }
+        run("AppleScriptRunner argv escaping") { try testAppleScriptInjectionSafety() }
+        run("CutClipboardStore abandoned hidden reclaim") { try testCutClipboardReclaim() }
+        run("ArchiveSecurity symlink boundary checks") { try testArchiveSecurityValidation() }
+        run("ConfigStore dangling symlink lstat and home dir") { try testDanglingSymlinkAndHomeDir() }
+        run("Shell.run closes stdin") { try testShellClosesStdin() }
+
+        print("\nSummary: \(passed) passed, \(failed) failed")
+        if failed > 0 {
+            exit(1)
+        }
+    }
+
+    private struct AssertionFailure: Error, CustomStringConvertible {
+        let message: String
+        var description: String { message }
+    }
+
+    private static func run(_ name: String, _ block: () throws -> Void) {
+        do {
+            try block()
+            passed += 1
+            print("  [PASS] \(name)")
+        } catch {
+            failed += 1
+            print("  [FAIL] \(name): \(error)")
+        }
+    }
+
+    private static func expect(_ condition: Bool, _ message: String) throws {
+        if !condition {
+            throw AssertionFailure(message: message)
+        }
+    }
+
+    private static func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ message: String) throws {
+        if actual != expected {
+            throw AssertionFailure(message: "\(message) (actual=\(actual), expected=\(expected))")
+        }
+    }
+
+    // MARK: - 1. Config 解码与迁移
+
+    private static func testConfigDecodingAndMigration() throws {
+        // 模拟极简旧版 JSON + 未来未知枚举值（单个坏字段绝不连坐清空其他配置）
+        let minimalJSON = #"{"autoOpenCreatedFile": true, "diskScope": "future_unknown_scope", "commonDirs": [{"id": "11111111-1111-1111-1111-111111111111", "name": "测试目录", "path": "/tmp"}]}"#
+        let decoded = try JSONDecoder().decode(RightyConfig.self, from: Data(minimalJSON.utf8))
+        try expectEqual(decoded.autoOpenCreatedFile, true, "autoOpenCreatedFile 应保持解码值")
+        try expectEqual(decoded.commonDirs.count, 1, "单字段坏枚举绝不能抹掉用户的 commonDirs")
+        try expectEqual(decoded.diskScope, .systemAndExternal, "未知枚举值应安全回退默认")
+        try expect(!decoded.toolboxItems.isEmpty, "缺失 toolboxItems 时应自动回退内置默认列表")
+        try expectEqual(decoded.terminalOpenMode(for: "terminal"), .newWindow, "默认终端模式应为 newWindow")
+
+        // 测试无损合并新内置项
+        var custom = decoded
+        custom.newFileTypes = [NewFileType(name: "自定义日志 (.log)", ext: "log", enabled: true)]
+        let merged = custom.mergingNewBuiltinTypes()
+        try expect(merged.newFileTypes.contains(where: { $0.normalizedExt == "log" }), "合并后应保留用户自定义文件类型")
+        try expect(merged.newFileTypes.contains(where: { $0.normalizedExt == "txt" }), "合并后应补齐内置 txt 类型")
+
+        // 测试已升级版本下用户主动移除 RTF 模板绑定不会被再次强制写回
+        var afterUserClear = merged
+        if let rtfIdx = afterUserClear.newFileTypes.firstIndex(where: { $0.normalizedExt == "rtf" }) {
+            afterUserClear.newFileTypes[rtfIdx].templatePath = nil
+        }
+        let reloaded = afterUserClear.mergingNewBuiltinTypes()
+        let rtfAfterReload = reloaded.newFileTypes.first(where: { $0.normalizedExt == "rtf" })
+        try expect(rtfAfterReload?.templatePath == nil, "用户显式移除 RTF 模板后不应被重新写回")
+    }
+
+    // MARK: - 2. ToolboxCatalog 辅助校验
+
+    private static func testToolboxCatalogArchiveHelpers() throws {
+        try expect(ToolboxCatalog.isArchiveURL(URL(fileURLWithPath: "/tmp/demo.7z")), ".7z 应识别为压缩包")
+        try expect(ToolboxCatalog.isArchiveURL(URL(fileURLWithPath: "/tmp/demo.tar.gz")), ".tar.gz 应识别为压缩包")
+        try expect(ToolboxCatalog.isArchiveURL(URL(fileURLWithPath: "/tmp/demo.ZIP")), "大写 .ZIP 应识别为压缩包")
+        try expect(!ToolboxCatalog.isArchiveURL(URL(fileURLWithPath: "/tmp/readme.md")), ".md 不应识别为压缩包")
+
+        try expectEqual(
+            ToolboxCatalog.archiveBaseName(for: URL(fileURLWithPath: "/tmp/project.tar.gz")),
+            "project",
+            "复合后缀 .tar.gz 基名应剥离双层后缀"
+        )
+        try expectEqual(
+            ToolboxCatalog.archiveBaseName(for: URL(fileURLWithPath: "/tmp/archive.tar.bz2")),
+            "archive",
+            "复合后缀 .tar.bz2 基名应剥离双层后缀"
+        )
+        try expectEqual(
+            ToolboxCatalog.archiveBaseName(for: URL(fileURLWithPath: "/tmp/report.7z")),
+            "report",
+            "单后缀 .7z 基名应正确剥离"
+        )
+    }
+
+    // MARK: - 3. GarbledNameFixer 乱码修复
+
+    private static func testGarbledNameFixer() throws {
+        // 正常中文与英文绝不能被误判或篡改
+        try expect(GarbledNameFixer.repairFilename("项目计划书_2026.docx") == nil, "正常中文文件名不应触发修复")
+        try expect(GarbledNameFixer.repairFilename("README.md") == nil, "正常 ASCII 文件名不应触发修复")
+
+        // 构造典型的 Windows GBK 字节被误按 Latin-1 解码产生的乱码："中文测试.txt"
+        let gbkEncoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+        ))
+        let original = "中文测试.txt"
+        guard let gbkData = original.data(using: gbkEncoding),
+              let garbled = String(data: gbkData, encoding: .isoLatin1) else {
+            throw AssertionFailure(message: "无法构造 GBK->Latin1 乱码测试样本")
+        }
+        let fixed = GarbledNameFixer.repairFilename(garbled)?.0
+        try expectEqual(fixed, original, "GBK 乱码应准确还原为「中文测试.txt」")
+    }
+
+    // MARK: - 4. MenuModelBuilder 菜单编排
+
+    private static func testMenuModelBuilder() throws {
+        // 黑名单精确匹配、子路径匹配与尾斜杠归一化，且不能误杀同前缀兄弟目录
+        let rules = ["/Users/test/Secret/", "/Volumes/Private"]
+        try expect(
+            MenuModelBuilder.isBlacklisted(selectedPaths: [], targetedPath: "/Users/test/Secret", blacklistedDirs: rules),
+            "黑名单目录本身应命中（忽略尾斜杠）"
+        )
+        try expect(
+            MenuModelBuilder.isBlacklisted(selectedPaths: ["/Users/test/Secret/sub/a.txt"], targetedPath: nil, blacklistedDirs: rules),
+            "黑名单子目录文件应命中"
+        )
+        try expect(
+            !MenuModelBuilder.isBlacklisted(selectedPaths: ["/Users/test/SecretBackup/a.txt"], targetedPath: "/Users/test/SecretBackup", blacklistedDirs: rules),
+            "同前缀兄弟目录 SecretBackup 不应误命中 Secret"
+        )
+        try expect(
+            MenuModelBuilder.isBlacklisted(selectedPaths: [], targetedPath: "/Users/test/secret/sub", blacklistedDirs: rules),
+            "APFS 大小写不敏感路径应命中黑名单"
+        )
+        try expect(
+            MenuModelBuilder.isBlacklisted(selectedPaths: [], targetedPath: "/Users/anything", blacklistedDirs: ["/"]),
+            "根目录 / 加入黑名单后应命中所有路径"
+        )
+        try expect(
+            MenuModelBuilder.isBlacklisted(selectedPaths: [], targetedPath: "/private/tmp/demo", blacklistedDirs: ["/tmp"]),
+            "符号链接 /tmp 与真实路径 /private/tmp 应等价命中黑名单"
+        )
+
+        // 单选 vs 多选菜单项 & 单项分组自动平铺
+        var cfg = RightyConfig.default
+        for i in cfg.toolboxItems.indices {
+            if cfg.toolboxItems[i].key == "compressSeparateZip" || cfg.toolboxItems[i].key == "compressSeparate7z" {
+                cfg.toolboxItems[i].enabled = true
+            }
+        }
+        cfg.menuGrouping = MenuGroupingConfig(
+            mergeFileOperations: true,
+            mergeImageConversion: true,
+            mergeOpenInApp: true,
+            mergeArchive: true
+        )
+        let f1 = URL(fileURLWithPath: "/tmp/a.txt")
+        let f2 = URL(fileURLWithPath: "/tmp/b.txt")
+
+        let singlePlan = MenuModelBuilder.buildPlan(
+            config: cfg,
+            isItemContext: true,
+            selected: [f1],
+            targeted: URL(fileURLWithPath: "/tmp"),
+            appURLResolver: { _ in nil },
+            customAppExists: { _ in false }
+        )
+        let singleKeys = singlePlan.entries.compactMap { entry -> String? in
+            if case .builtin(let item, _) = entry { return item.key }
+            return nil
+        }
+        try expect(!singleKeys.contains("compressSeparateZip"), "单选时不应出现「压缩到单独的 zip」")
+        try expect(!singleKeys.contains("compressSeparate7z"), "单选时不应出现「压缩到单独的 7z」")
+        try expectEqual(singlePlan.singleSelectedName, "a.txt", "单选文件名应正确提取")
+
+        let multiPlan = MenuModelBuilder.buildPlan(
+            config: cfg,
+            isItemContext: true,
+            selected: [f1, f2],
+            targeted: URL(fileURLWithPath: "/tmp"),
+            appURLResolver: { _ in nil },
+            customAppExists: { _ in false }
+        )
+        let multiKeys = multiPlan.entries.compactMap { entry -> String? in
+            if case .builtin(let item, _) = entry { return item.key }
+            return nil
+        }
+        try expect(multiKeys.contains("compressSeparateZip"), "多选时应出现「压缩到单独的 zip」")
+
+        // 单项组自动平铺测试：只启用 1 个文件操作项时 shouldFold 必须为 false
+        var singleGroupCfg = cfg
+        for i in singleGroupCfg.toolboxItems.indices {
+            singleGroupCfg.toolboxItems[i].enabled = (singleGroupCfg.toolboxItems[i].key == "copyPath")
+        }
+        let foldPlan = MenuModelBuilder.buildPlan(
+            config: singleGroupCfg,
+            isItemContext: true,
+            selected: [f1],
+            targeted: URL(fileURLWithPath: "/tmp"),
+            appURLResolver: { _ in nil },
+            customAppExists: { _ in false }
+        )
+        try expect(!foldPlan.shouldFold(.fileOps, grouping: singleGroupCfg.menuGrouping), "同组仅有 1 项时必须自动平铺，不得折叠")
+
+        // 动态标题校验
+        let zipDesc = ToolboxCatalog.descriptor(for: "compressZip")!
+        let defaultZipItem = ToolboxItem(key: "compressZip", name: zipDesc.name, enabled: true)
+        try expectEqual(
+            MenuModelBuilder.dynamicTitle(for: defaultZipItem, descriptor: zipDesc, allTargetsLocked: false, singleSelectedName: "notes.md"),
+            "压缩为 \"notes.md.zip\"",
+            "单选时默认名称应动态嵌入文件名"
+        )
+        let renamedZipItem = ToolboxItem(key: "compressZip", name: "我的打包", enabled: true)
+        try expectEqual(
+            MenuModelBuilder.dynamicTitle(for: renamedZipItem, descriptor: zipDesc, allTargetsLocked: false, singleSelectedName: "notes.md"),
+            "我的打包",
+            "用户自定义名称后应尊重用户名称，不强行覆盖"
+        )
+    }
+
+    // MARK: - 5. Shell.run 超时与大输出不死锁
+
+    private static func testShellRunnerTimeoutAndPipeDrain() throws {
+        // 5a. 超时保护：sleep 5 必须在 ~0.5s 被终止且标记 timedOut
+        let start = Date()
+        let timeoutRes = Shell.run("/bin/sleep", ["5"], timeout: 0.5)
+        let elapsed = Date().timeIntervalSince(start)
+        try expect(timeoutRes.timedOut, "sleep 5 在 0.5s 超时设置下必须返回 timedOut == true")
+        try expect(timeoutRes.status != 0, "超时退出码不得为 0")
+        try expect(elapsed < 3.0, "超时进程必须在 3 秒内被清理完毕，实际耗时 \(elapsed)s")
+
+        // 5b. 超过 macOS 64KB 管道缓冲区的并发 stdout + stderr 写入绝不死锁
+        let bigOut = Shell.run("/bin/sh", ["-c", "python3 -c 'import sys; sys.stdout.write(\"A\"*150000); sys.stderr.write(\"B\"*150000)'"], timeout: 10)
+        try expectEqual(bigOut.status, 0, "大输出命令应正常退出")
+        try expect(!bigOut.timedOut, "大输出命令不应超时死锁")
+        try expect(bigOut.output.count >= 290_000, "应完整收集 stdout+stderr，实际长度 \(bigOut.output.count)")
+    }
+
+    // MARK: - 6. AppleScriptRunner argv 参数防注入
+
+    private static func testAppleScriptInjectionSafety() throws {
+        let markerFile = "/tmp/righty-as-inject-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: markerFile) }
+
+        // 包含引号、反斜杠、换行和子命令的参数必须按纯文本原样传给 AppleScript
+        let evilPayload = "foo\" & (do shell script \"touch \(markerFile)\") & \"\nline2\\end"
+        let script = """
+        on run argv
+            return item 1 of argv
+        end run
+        """
+        let res = AppleScriptRunner.run(script, arguments: [evilPayload], timeout: 10)
+        try expectEqual(res.status, 0, "AppleScript argv 执行应成功")
+        try expect(!FileManager.default.fileExists(atPath: markerFile), "恶意载荷绝不能被当作脚本执行")
+        let returned = res.output.trimmingCharacters(in: .newlines)
+        try expectEqual(returned, evilPayload, "argv 参数应原封不动透传，无任何转义破坏")
+    }
+
+    // MARK: - 7. CutClipboardStore 孤儿隐藏文件回收
+
+    private static func testCutClipboardReclaim() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("righty-cut-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer {
+            CutClipboardStore.clear()
+            try? fm.removeItem(at: tempDir)
+        }
+
+        let file = tempDir.appendingPathComponent("secret.txt")
+        try Data("hello".utf8).write(to: file)
+
+        // 模拟写入剪切态并隐藏原文件
+        CutClipboardStore.save(paths: [file.path], pasteboardChangeCount: 1000, hiddenByCut: true)
+
+        // 剪贴板未变化时，不应回收
+        let stillActive = CutClipboardStore.reclaimAbandonedHiddenPaths(currentPasteboardChangeCount: 1000)
+        try expect(stillActive.isEmpty, "剪贴板未失效时不应回收隐藏文件")
+
+        // 剪贴板被用户其他复制覆盖（changeCount 变化）时，必须返回待恢复的隐藏路径并清空旧状态
+        let reclaimed = CutClipboardStore.reclaimAbandonedHiddenPaths(currentPasteboardChangeCount: 1005)
+        try expectEqual(reclaimed, [file.path], "剪贴板覆盖后应准确返回被遗弃的隐藏文件路径")
+        try expect(CutClipboardStore.load() == nil, "回收后剪切状态应自动清空")
+    }
+
+    // MARK: - 8. ArchiveSecurity 符号链接越界与 Zip Slip 防护
+
+    private static func testArchiveSecurityValidation() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-sec-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+
+        // 8a. 合法目录 + 合法内部相对符号链接 -> 必须放行
+        let safeDir = base.appendingPathComponent("safe", isDirectory: true)
+        let subDir = safeDir.appendingPathComponent("sub", isDirectory: true)
+        try fm.createDirectory(at: subDir, withIntermediateDirectories: true)
+        try Data("ok".utf8).write(to: safeDir.appendingPathComponent("hello.txt"))
+        try fm.createSymbolicLink(atPath: subDir.appendingPathComponent("internal_link").path, withDestinationPath: "../hello.txt")
+        try ArchiveSecurity.validateExtractedDirectory(safeDir)
+
+        // 8b. 恶意相对路径越界符号链接 -> 必须拦截
+        let evilRelDir = base.appendingPathComponent("evil_rel", isDirectory: true)
+        try fm.createDirectory(at: evilRelDir, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: evilRelDir.appendingPathComponent("escape").path, withDestinationPath: "../../../../../../etc/hosts")
+        var blockedRel = false
+        do {
+            try ArchiveSecurity.validateExtractedDirectory(evilRelDir)
+        } catch {
+            blockedRel = true
+        }
+        try expect(blockedRel, "相对路径越界符号链接必须被拦截")
+
+        // 8c. 恶意绝对路径符号链接 -> 必须拦截
+        let evilAbsDir = base.appendingPathComponent("evil_abs", isDirectory: true)
+        try fm.createDirectory(at: evilAbsDir, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: evilAbsDir.appendingPathComponent("abs_escape").path, withDestinationPath: "/etc/hosts")
+        var blockedAbs = false
+        do {
+            try ArchiveSecurity.validateExtractedDirectory(evilAbsDir)
+        } catch {
+            blockedAbs = true
+        }
+        try expect(blockedAbs, "绝对路径越界符号链接必须被拦截")
+
+        // 8d. 恶意悬空相对路径越界符号链接 -> 必须拦截
+        let evilDanglingDir = base.appendingPathComponent("evil_dangling", isDirectory: true)
+        try fm.createDirectory(at: evilDanglingDir, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: evilDanglingDir.appendingPathComponent("dangling").path, withDestinationPath: "../../../nonexistent_target_outside")
+        var blockedDangling = false
+        do {
+            try ArchiveSecurity.validateExtractedDirectory(evilDanglingDir)
+        } catch {
+            blockedDangling = true
+        }
+        try expect(blockedDangling, "悬空越界符号链接也必须被拦截")
+
+        // 8e. 恶意链式悬空符号链接绕过（dir/sub -> .., dir/escape -> sub/../victim_outside）-> 必须拦截
+        let evilChainDir = base.appendingPathComponent("evil_chain", isDirectory: true)
+        let chainSub = evilChainDir.appendingPathComponent("dir", isDirectory: true)
+        try fm.createDirectory(at: chainSub, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: chainSub.appendingPathComponent("sub").path, withDestinationPath: "..")
+        try fm.createSymbolicLink(atPath: chainSub.appendingPathComponent("escape").path, withDestinationPath: "sub/../victim_outside")
+        var blockedChain = false
+        do {
+            try ArchiveSecurity.validateExtractedDirectory(evilChainDir)
+        } catch {
+            blockedChain = true
+        }
+        try expect(blockedChain, "链式悬空符号链接越界（dir/escape -> sub/../victim_outside）必须被拦截")
+
+        // 8f. 循环符号链接环（a -> b, b -> a）-> 必须拦截
+        let evilLoopDir = base.appendingPathComponent("evil_loop", isDirectory: true)
+        try fm.createDirectory(at: evilLoopDir, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: evilLoopDir.appendingPathComponent("a").path, withDestinationPath: "b")
+        try fm.createSymbolicLink(atPath: evilLoopDir.appendingPathComponent("b").path, withDestinationPath: "a")
+        var blockedLoop = false
+        do {
+            try ArchiveSecurity.validateExtractedDirectory(evilLoopDir)
+        } catch {
+            blockedLoop = true
+        }
+        try expect(blockedLoop, "循环符号链接环必须被拦截")
+    }
+
+    // MARK: - 9. 悬空符号链接 lstat 探测与线程安全主目录
+
+    private static func testDanglingSymlinkAndHomeDir() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("righty-lstat-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let broken = dir.appendingPathComponent("broken_link")
+        try fm.createSymbolicLink(atPath: broken.path, withDestinationPath: "/nonexistent/path/\(UUID().uuidString)")
+        try expect(!fm.fileExists(atPath: broken.path), "FileManager.fileExists 对悬空链接返回 false")
+        try expect(ConfigStore.entryExists(atPath: broken.path), "ConfigStore.entryExists (lstat) 必须能识别悬空符号链接")
+        try expect(!ConfigStore.realHomeDirectory.isEmpty, "realHomeDirectory 不能为空")
+    }
+
+    // MARK: - 10. Shell.run 关闭 stdin 防挂起
+
+    private static func testShellClosesStdin() throws {
+        let start = Date()
+        let res = Shell.run("/bin/cat", [], timeout: 3)
+        let elapsed = Date().timeIntervalSince(start)
+        try expectEqual(res.status, 0, "stdin 绑定 /dev/null 后 /bin/cat 应立即正常退出")
+        try expect(!res.timedOut, "/bin/cat 不应超时")
+        try expect(elapsed < 1.5, "/bin/cat 应在 1.5s 内返回，实际 \(elapsed)s")
+    }
+}
