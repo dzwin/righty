@@ -1,46 +1,281 @@
 import Cocoa
+import Darwin
 import FinderSync
 import UniformTypeIdentifiers
 
 // 访达右键扩展。只负责生成菜单和入队，真正的动作由主程序执行。
 final class FinderSync: FIFinderSync {
 
-    // 点击菜单项时用 tag 回来查参数。Finder 转发菜单时 representedObject 会丢，但 tag 还在。
+    // 点击菜单项时用单调递增的 tag 回来查参数。Finder 转发菜单时 representedObject 会丢，但 tag 还在。
     private struct ActionPayload {
         var context: [String: Any]
         var path: String?
         var ext: String?
         var templatePath: String?
         var toolboxKey: String?
+        var iconPath: String?
+        var isTerminalApp: Bool?
     }
 
+    private struct ConfigFileStamp: Equatable {
+        let ino: UInt64
+        let sec: Int
+        let nsec: Int
+        let size: Int64
+    }
+
+    // 单调递增 tag，按窗口淘汰旧项，避免多次右键时旧菜单 tag 串到新菜单上
     private var payloads: [Int: ActionPayload] = [:]
+    private var payloadTagOrder: [Int] = []
     private var nextTag = 1
+    private let maxRetainedPayloads = 600
+
+    private var volumeObservers: [NSObjectProtocol] = []
+    private var distributedObservers: [NSObjectProtocol] = []
+
+    // 异步写日志和内存缓存，尽量让 menu(for:) 快速返回
+    private let logQueue = DispatchQueue(label: "com.dzwin.righty.finder.log", qos: .utility)
+    private let cacheLock = NSLock()
+    private var cachedConfig: RightyConfig?
+    private var cachedConfigStamp: ConfigFileStamp?
+    private var menuIconCache: [String: NSImage] = [:]
+    private var missingMenuIcons: Set<String> = []
+    private var systemFileIconCache: [String: NSImage] = [:]
+    private var genericDocIconCache: NSImage?
+    private var symbolIconCache: [String: NSImage] = [:]
+    private var folderIconCache: [String: (image: NSImage, ts: TimeInterval)] = [:]
+    private var appURLCache: [String: (url: URL?, ts: TimeInterval)] = [:]
+    private var appIconCache: [String: NSImage] = [:]
+    private var customAppExistsCache: [String: (exists: Bool, ts: TimeInterval)] = [:]
+    private let dynamicCacheTTL: TimeInterval = 30
+    private let maxCacheEntries = 256
+
+    private func logAsync(_ text: String) {
+        logQueue.async {
+            AppLog.write(text)
+        }
+    }
 
     private func register(
         context: [String: Any],
         path: String? = nil,
         ext: String? = nil,
         templatePath: String? = nil,
-        toolboxKey: String? = nil
+        toolboxKey: String? = nil,
+        iconPath: String? = nil,
+        isTerminalApp: Bool? = nil
     ) -> Int {
         let tag = nextTag
-        nextTag += 1
-        payloads[tag] = ActionPayload(context: context, path: path, ext: ext, templatePath: templatePath, toolboxKey: toolboxKey)
+        nextTag = nextTag >= 1_000_000_000 ? 1 : nextTag + 1
+        payloads[tag] = ActionPayload(
+            context: context,
+            path: path,
+            ext: ext,
+            templatePath: templatePath,
+            toolboxKey: toolboxKey,
+            iconPath: iconPath,
+            isTerminalApp: isTerminalApp
+        )
+        payloadTagOrder.append(tag)
+        if payloadTagOrder.count > maxRetainedPayloads {
+            let overflow = payloadTagOrder.count - maxRetainedPayloads
+            for oldTag in payloadTagOrder.prefix(overflow) {
+                payloads.removeValue(forKey: oldTag)
+            }
+            payloadTagOrder.removeFirst(overflow)
+        }
         return tag
     }
 
     override init() {
         super.init()
-        // 系统盘和外置卷都挂上
+        refreshObservedDirectories()
+        observeVolumeChanges()
+        prewarmDiskIconsInBackground()
+    }
+
+    // 后台只预热磁盘 PNG，不跨线程调 NSWorkspace / SF Symbols
+    private func prewarmDiskIconsInBackground() {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let config = self.loadConfigCached()
+            let baseIcons = [
+                "new_file", "common_dir", "send_to_copy", "send_to_move",
+                "file_icon", "clear_icon", "folder", "copy_path", "add_common",
+                "show_hidden", "hide_hidden", "terminal", "tool_pasteCut",
+                "tool_lockFile", "tool_unlockFile",
+                "group_fileOps", "group_imageConvert", "group_openInApp", "group_archive",
+            ]
+            for name in baseIcons {
+                _ = self.menuIcon(name)
+            }
+            for iconItem in config.folderIcons where iconItem.enabled && iconItem.isBuiltin {
+                _ = self.menuIcon("folder_\(iconItem.key)")
+            }
+            for entry in config.toolboxItems where entry.enabled {
+                guard let desc = ToolboxCatalog.descriptor(for: entry.key) else { continue }
+                if let custom = desc.customMenuIcon {
+                    _ = self.menuIcon(custom)
+                } else if desc.appBundleID == nil && desc.appName == nil {
+                    _ = self.menuIcon("tool_\(desc.key)")
+                }
+            }
+        }
+    }
+
+    private func currentConfigStamp() -> ConfigFileStamp? {
+        var st = stat()
+        guard stat(ConfigStore.fileURL.path, &st) == 0 else { return nil }
+        return ConfigFileStamp(
+            ino: UInt64(st.st_ino),
+            sec: st.st_mtimespec.tv_sec,
+            nsec: st.st_mtimespec.tv_nsec,
+            size: Int64(st.st_size)
+        )
+    }
+
+    private func invalidateConfigCache() {
+        cacheLock.lock()
+        cachedConfig = nil
+        cachedConfigStamp = nil
+        cacheLock.unlock()
+    }
+
+    private func loadConfigCached() -> RightyConfig {
+        let stamp = currentConfigStamp()
+        cacheLock.lock()
+        if let cached = cachedConfig, cachedConfigStamp == stamp {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
+        let result = ConfigStore.loadWithStatus()
+        // 解码失败时不把 .default 绑定到有效文件戳上，避免缓存中毒
+        if result.didDecode {
+            let postStamp = currentConfigStamp()
+            cacheLock.lock()
+            cachedConfig = result.config
+            cachedConfigStamp = postStamp
+            cacheLock.unlock()
+        }
+        return result.config
+    }
+
+    private func cachedAppURL(for descriptor: ToolboxDescriptor) -> URL? {
+        let now = Date().timeIntervalSinceReferenceDate
+        cacheLock.lock()
+        if let entry = appURLCache[descriptor.key], now - entry.ts < dynamicCacheTTL {
+            cacheLock.unlock()
+            return entry.url
+        }
+        cacheLock.unlock()
+
+        let resolved = ToolboxCatalog.appURL(for: descriptor)
+        cacheLock.lock()
+        if appURLCache.count >= maxCacheEntries {
+            appURLCache = appURLCache.filter { now - $0.value.ts < dynamicCacheTTL }
+            if appURLCache.count >= maxCacheEntries { appURLCache.removeAll(keepingCapacity: true) }
+        }
+        appURLCache[descriptor.key] = (resolved, now)
+        cacheLock.unlock()
+        return resolved
+    }
+
+    private func cachedCustomAppExists(atPath path: String) -> Bool {
+        let now = Date().timeIntervalSinceReferenceDate
+        cacheLock.lock()
+        if let entry = customAppExistsCache[path], now - entry.ts < dynamicCacheTTL {
+            cacheLock.unlock()
+            return entry.exists
+        }
+        cacheLock.unlock()
+
+        let exists = FileManager.default.fileExists(atPath: path)
+        cacheLock.lock()
+        if customAppExistsCache.count >= maxCacheEntries {
+            customAppExistsCache.removeAll(keepingCapacity: true)
+        }
+        customAppExistsCache[path] = (exists, now)
+        cacheLock.unlock()
+        return exists
+    }
+
+    private func menuCopy(_ image: NSImage?) -> NSImage? {
+        guard let image else { return nil }
+        let copy = image.copy() as? NSImage ?? image
+        copy.size = NSSize(width: 16, height: 16)
+        return copy
+    }
+
+    private func cachedAppIcon(forPath path: String) -> NSImage? {
+        cacheLock.lock()
+        if let cached = appIconCache[path] {
+            cacheLock.unlock()
+            return menuCopy(cached)
+        }
+        cacheLock.unlock()
+
+        let image = NSWorkspace.shared.icon(forFile: path)
+        image.size = NSSize(width: 16, height: 16)
+        cacheLock.lock()
+        if appIconCache.count >= maxCacheEntries {
+            appIconCache.removeAll(keepingCapacity: true)
+        }
+        appIconCache[path] = image
+        cacheLock.unlock()
+        return menuCopy(image)
+    }
+
+    deinit {
+        let center = NSWorkspace.shared.notificationCenter
+        volumeObservers.forEach { center.removeObserver($0) }
+        distributedObservers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
+    }
+
+    private func refreshObservedDirectories() {
+        let scope = loadConfigCached().diskScope
         var urls: Set<URL> = [URL(fileURLWithPath: "/")]
-        if let volumes = try? FileManager.default.contentsOfDirectory(
-            at: URL(fileURLWithPath: "/Volumes"),
-            includingPropertiesForKeys: nil
-        ) {
+        if scope == .systemAndExternal,
+           let volumes = FileManager.default.mountedVolumeURLs(
+               includingResourceValuesForKeys: [.volumeIsInternalKey, .volumeIsRootFileSystemKey],
+               options: [.skipHiddenVolumes]
+           ) {
             urls.formUnion(volumes)
         }
         FIFinderSyncController.default().directoryURLs = urls
+    }
+
+    private func observeVolumeChanges() {
+        let center = NSWorkspace.shared.notificationCenter
+        let names: [Notification.Name] = [
+            NSWorkspace.didMountNotification,
+            NSWorkspace.didUnmountNotification,
+            NSWorkspace.didRenameVolumeNotification,
+        ]
+        for name in names {
+            volumeObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.refreshObservedDirectories()
+            })
+        }
+        distributedObservers.append(DistributedNotificationCenter.default().addObserver(
+            forName: .rightyConfigChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.invalidateConfigCache()
+            self?.refreshObservedDirectories()
+        })
+    }
+
+    // 判断目标是否在外接磁盘上
+    private func isOnExternalVolume(_ url: URL) -> Bool {
+        if let rv = try? url.resourceValues(forKeys: [.volumeIsRootFileSystemKey, .volumeIsInternalKey]) {
+            if rv.volumeIsRootFileSystem == true { return false }
+            if rv.volumeIsInternal == false { return true }
+        }
+        let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path
+        return resolved.hasPrefix("/Volumes/")
     }
 
     // MARK: - Menu
@@ -50,20 +285,34 @@ final class FinderSync: FIFinderSync {
             return nil
         }
 
-        payloads.removeAll(keepingCapacity: true)
-        nextTag = 1
-
         let menu = NSMenu(title: "")
         menu.autoenablesItems = false
 
-        let config = ConfigStore.load()
+        let config = loadConfigCached()
         let showIcons = config.showMenuIcons
         func icon(_ name: String) -> NSImage? {
-            showIcons ? menuIcon(name) : nil
+            showIcons ? menuCopy(menuIcon(name)) : nil
         }
         let controller = FIFinderSyncController.default()
         let selected = controller.selectedItemURLs() ?? []
         let targeted = controller.targetedURL()
+
+        // 仅系统盘模式下忽略外接磁盘
+        if config.diskScope == .systemOnly {
+            let checkURLs = selected.isEmpty ? (targeted.map { [$0] } ?? []) : Array(selected.prefix(8))
+            if checkURLs.contains(where: { isOnExternalVolume($0) }) {
+                return nil
+            }
+        }
+
+        // 黑名单目录检查：位于黑名单或其子目录内时不展示小右键菜单
+        if MenuModelBuilder.isBlacklisted(
+            selectedPaths: selected.map(\.path),
+            targetedPath: targeted?.path,
+            blacklistedDirs: config.blacklistedDirs
+        ) {
+            return nil
+        }
 
         // 原样交给主程序，目录在哪边判断更准
         let context: [String: Any] = [
@@ -71,7 +320,7 @@ final class FinderSync: FIFinderSync {
             "targeted": targeted?.path ?? "",
             "isContainer": menuKind == .contextualMenuForContainer,
         ]
-        AppLog.write("右键菜单: container=\(menuKind == .contextualMenuForContainer) selected=\(selected.map(\.path)) targeted=\(targeted?.path ?? "nil")")
+        logAsync("右键菜单: container=\(menuKind == .contextualMenuForContainer) selected=\(selected.map(\.path)) targeted=\(targeted?.path ?? "nil")")
 
         // 新建文件
         let newFileItem = NSMenuItem(title: "新建文件", action: nil, keyEquivalent: "")
@@ -85,14 +334,14 @@ final class FinderSync: FIFinderSync {
         newFileMenu.addItem(viaPanelItem)
 
         let enabledTypes = config.newFileTypes.filter {
-            $0.enabled && !$0.ext.trimmingCharacters(in: .whitespaces).isEmpty
+            $0.enabled && !$0.normalizedExt.isEmpty
         }
         for type in enabledTypes {
+            let ext = type.normalizedExt
             let item = NSMenuItem(title: type.name, action: #selector(createNewFile(_:)), keyEquivalent: "")
             item.target = self
-            // 和超级右键一样，用系统给这个后缀分配的默认图标
-            item.image = showIcons ? systemFileIcon(forExtension: type.ext) : nil
-            item.tag = register(context: context, ext: type.ext, templatePath: type.templatePath)
+            item.image = showIcons ? systemFileIcon(forExtension: ext) : nil
+            item.tag = register(context: context, ext: ext, templatePath: type.templatePath)
             newFileMenu.addItem(item)
         }
         if enabledTypes.isEmpty {
@@ -102,6 +351,57 @@ final class FinderSync: FIFinderSync {
         }
         newFileItem.submenu = newFileMenu
         menu.addItem(newFileItem)
+
+        let isItemContext = menuKind == .contextualMenuForItems && !selected.isEmpty
+
+        // 复制文件到… / 移动文件到…
+        if isItemContext && config.enableCopyToMenu {
+            let copyToItem = NSMenuItem(title: "复制文件到…", action: nil, keyEquivalent: "")
+            copyToItem.image = icon("send_to_copy")
+            let copyMenu = NSMenu(title: "复制文件到…")
+            copyMenu.autoenablesItems = false
+            for dir in config.copyToDirs {
+                let item = NSMenuItem(title: dir.name, action: #selector(copyToDirectory(_:)), keyEquivalent: "")
+                item.target = self
+                item.image = showIcons ? finderFolderIcon(path: dir.path) : nil
+                item.tag = register(context: context, path: dir.path)
+                copyMenu.addItem(item)
+            }
+            if !config.copyToDirs.isEmpty {
+                copyMenu.addItem(.separator())
+            }
+            let chooseCopy = NSMenuItem(title: "选择文件夹…", action: #selector(copyToDirectory(_:)), keyEquivalent: "")
+            chooseCopy.target = self
+            chooseCopy.image = icon("folder")
+            chooseCopy.tag = register(context: context, path: nil)
+            copyMenu.addItem(chooseCopy)
+            copyToItem.submenu = copyMenu
+            menu.addItem(copyToItem)
+        }
+
+        if isItemContext && config.enableMoveToMenu {
+            let moveToItem = NSMenuItem(title: "移动文件到…", action: nil, keyEquivalent: "")
+            moveToItem.image = icon("send_to_move")
+            let moveMenu = NSMenu(title: "移动文件到…")
+            moveMenu.autoenablesItems = false
+            for dir in config.moveToDirs {
+                let item = NSMenuItem(title: dir.name, action: #selector(moveToDirectory(_:)), keyEquivalent: "")
+                item.target = self
+                item.image = showIcons ? finderFolderIcon(path: dir.path) : nil
+                item.tag = register(context: context, path: dir.path)
+                moveMenu.addItem(item)
+            }
+            if !config.moveToDirs.isEmpty {
+                moveMenu.addItem(.separator())
+            }
+            let chooseMove = NSMenuItem(title: "选择文件夹…", action: #selector(moveToDirectory(_:)), keyEquivalent: "")
+            chooseMove.target = self
+            chooseMove.image = icon("folder")
+            chooseMove.tag = register(context: context, path: nil)
+            moveMenu.addItem(chooseMove)
+            moveToItem.submenu = moveMenu
+            menu.addItem(moveToItem)
+        }
 
         // 常用目录
         if config.showCommonDirectoryMenu {
@@ -125,19 +425,101 @@ final class FinderSync: FIFinderSync {
             menu.addItem(commonItem)
         }
 
-        // 工具箱项目，按选中内容决定哪些出现
-        let isItemContext = menuKind == .contextualMenuForItems && !selected.isEmpty
-        let hasImage = selected.contains { ToolboxCatalog.isImageURL($0) }
-        let hasArchive = selected.contains { ToolboxCatalog.isArchiveURL($0) }
-        for entry in config.toolboxItems where entry.enabled {
-            guard let descriptor = ToolboxCatalog.descriptor(for: entry.key) else { continue }
-            if entry.key == "addCommonDir" && !config.showCommonDirectoryMenu { continue }
-            if !isToolboxAvailable(descriptor, isItemContext: isItemContext, hasImage: hasImage, hasArchive: hasArchive) { continue }
-            let item = NSMenuItem(title: entry.name, action: #selector(runToolboxAction(_:)), keyEquivalent: "")
-            item.target = self
-            item.image = showIcons ? toolboxMenuIcon(descriptor) : nil
-            item.tag = register(context: context, toolboxKey: entry.key)
-            menu.addItem(item)
+        // 文件（夹）图标
+        if isItemContext && config.enableFileIconMenu {
+            let iconRoot = NSMenuItem(title: "文件（夹）图标", action: nil, keyEquivalent: "")
+            iconRoot.image = icon("file_icon")
+            let iconSubmenu = NSMenu(title: "文件（夹）图标")
+            iconSubmenu.autoenablesItems = false
+            let enabledIcons = config.folderIcons.filter(\.enabled)
+            for folderIcon in enabledIcons {
+                let item = NSMenuItem(title: folderIcon.name, action: #selector(setFileIcon(_:)), keyEquivalent: "")
+                item.target = self
+                item.image = showIcons ? folderIconMenuImage(folderIcon) : nil
+                item.tag = register(context: context, iconPath: folderIcon.imagePath)
+                iconSubmenu.addItem(item)
+            }
+            if !enabledIcons.isEmpty {
+                iconSubmenu.addItem(.separator())
+            }
+            let clearItem = NSMenuItem(title: "删除自定义图标", action: #selector(clearFileIcon(_:)), keyEquivalent: "")
+            clearItem.target = self
+            clearItem.image = showIcons ? (icon("clear_icon") ?? symbolMenuIcon("arrow.counterclockwise")) : nil
+            clearItem.tag = register(context: context)
+            iconSubmenu.addItem(clearItem)
+            iconRoot.submenu = iconSubmenu
+            menu.addItem(iconRoot)
+        }
+
+        // 剪切后的动态「粘贴（移动 N 项）」入口
+        if let cutState = CutClipboardStore.activeState() {
+            let pasteTitle = "粘贴（移动 \(cutState.paths.count) 项）"
+            let pasteItem = NSMenuItem(title: pasteTitle, action: #selector(pasteCutFiles(_:)), keyEquivalent: "")
+            pasteItem.target = self
+            pasteItem.image = showIcons ? (icon("tool_pasteCut") ?? symbolMenuIcon("doc.on.clipboard")) : nil
+            pasteItem.tag = register(context: context)
+            menu.addItem(pasteItem)
+        }
+
+        // 工具箱与自定义 App
+        let plan = MenuModelBuilder.buildPlan(
+            config: config,
+            isItemContext: isItemContext,
+            selected: selected,
+            targeted: targeted,
+            appURLResolver: { self.cachedAppURL(for: $0) },
+            customAppExists: { self.cachedCustomAppExists(atPath: $0) }
+        )
+
+        var groupSubmenus: [ToolboxGroup: NSMenu] = [:]
+        for entry in plan.entries {
+            let menuItem: NSMenuItem
+            switch entry {
+            case .builtin(let item, let descriptor):
+                let displayTitle = MenuModelBuilder.dynamicTitle(
+                    for: item,
+                    descriptor: descriptor,
+                    allTargetsLocked: plan.allTargetsLocked,
+                    singleSelectedName: plan.singleSelectedName
+                )
+                let mi = NSMenuItem(title: displayTitle, action: #selector(runToolboxAction(_:)), keyEquivalent: "")
+                mi.target = self
+                if showIcons {
+                    if item.key == "toggleLock" {
+                        mi.image = icon(plan.allTargetsLocked ? "tool_unlockFile" : "tool_lockFile") ?? toolboxMenuIcon(descriptor)
+                    } else {
+                        mi.image = toolboxMenuIcon(descriptor)
+                    }
+                }
+                mi.tag = register(context: context, toolboxKey: item.key)
+                menuItem = mi
+            case .customApp(let app):
+                let mi = NSMenuItem(title: app.name, action: #selector(openCustomApp(_:)), keyEquivalent: "")
+                mi.target = self
+                if showIcons {
+                    mi.image = cachedAppIcon(forPath: app.appPath)
+                }
+                mi.tag = register(context: context, path: app.appPath, isTerminalApp: app.isTerminal)
+                menuItem = mi
+            }
+
+            let group = entry.group
+            if plan.shouldFold(group, grouping: config.menuGrouping) {
+                if let submenu = groupSubmenus[group] {
+                    submenu.addItem(menuItem)
+                } else {
+                    let parent = NSMenuItem(title: group.menuTitle, action: nil, keyEquivalent: "")
+                    parent.image = showIcons ? (icon("group_\(group.rawValue)") ?? symbolMenuIcon(group.menuSymbol)) : nil
+                    let submenu = NSMenu(title: group.menuTitle)
+                    submenu.autoenablesItems = false
+                    submenu.addItem(menuItem)
+                    parent.submenu = submenu
+                    groupSubmenus[group] = submenu
+                    menu.addItem(parent)
+                }
+            } else {
+                menu.addItem(menuItem)
+            }
         }
 
         return menu
@@ -147,7 +529,7 @@ final class FinderSync: FIFinderSync {
 
     @objc private func createNewFileViaPanel(_ sender: NSMenuItem) {
         guard let payload = payloads[sender.tag] else {
-            AppLog.write("窗口新建文件: 菜单参数丢失 tag=\(sender.tag)")
+            logAsync("窗口新建文件: 菜单参数丢失 tag=\(sender.tag)")
             NSSound.beep()
             return
         }
@@ -156,7 +538,7 @@ final class FinderSync: FIFinderSync {
 
     @objc private func createNewFile(_ sender: NSMenuItem) {
         guard let payload = payloads[sender.tag], let ext = payload.ext else {
-            AppLog.write("新建文件: 菜单参数丢失 tag=\(sender.tag)")
+            logAsync("新建文件: 菜单参数丢失 tag=\(sender.tag)")
             NSSound.beep()
             return
         }
@@ -170,7 +552,7 @@ final class FinderSync: FIFinderSync {
 
     @objc private func openCommonDirectory(_ sender: NSMenuItem) {
         guard let payload = payloads[sender.tag], let path = payload.path, !path.isEmpty else {
-            AppLog.write("打开目录: 菜单参数丢失 tag=\(sender.tag)")
+            logAsync("打开目录: 菜单参数丢失 tag=\(sender.tag)")
             NSSound.beep()
             return
         }
@@ -181,7 +563,7 @@ final class FinderSync: FIFinderSync {
 
     @objc private func runToolboxAction(_ sender: NSMenuItem) {
         guard let payload = payloads[sender.tag], let key = payload.toolboxKey else {
-            AppLog.write("工具箱: 菜单参数丢失 tag=\(sender.tag)")
+            logAsync("工具箱: 菜单参数丢失 tag=\(sender.tag)")
             NSSound.beep()
             return
         }
@@ -190,39 +572,133 @@ final class FinderSync: FIFinderSync {
         send(command)
     }
 
+    @objc private func copyToDirectory(_ sender: NSMenuItem) {
+        guard let payload = payloads[sender.tag] else {
+            logAsync("复制文件到: 菜单参数丢失 tag=\(sender.tag)")
+            NSSound.beep()
+            return
+        }
+        var command = makeCommand(.copyToDirectory, payload: payload.context)
+        command.path = payload.path
+        send(command)
+    }
+
+    @objc private func moveToDirectory(_ sender: NSMenuItem) {
+        guard let payload = payloads[sender.tag] else {
+            logAsync("移动文件到: 菜单参数丢失 tag=\(sender.tag)")
+            NSSound.beep()
+            return
+        }
+        var command = makeCommand(.moveToDirectory, payload: payload.context)
+        command.path = payload.path
+        send(command)
+    }
+
+    @objc private func pasteCutFiles(_ sender: NSMenuItem) {
+        guard let payload = payloads[sender.tag] else {
+            logAsync("粘贴剪切项: 菜单参数丢失 tag=\(sender.tag)")
+            NSSound.beep()
+            return
+        }
+        send(makeCommand(.pasteCutFiles, payload: payload.context))
+    }
+
+    @objc private func setFileIcon(_ sender: NSMenuItem) {
+        guard let payload = payloads[sender.tag], let iconPath = payload.iconPath else {
+            logAsync("设置图标: 菜单参数丢失 tag=\(sender.tag)")
+            NSSound.beep()
+            return
+        }
+        var command = makeCommand(.setFileIcon, payload: payload.context)
+        command.iconPath = iconPath
+        send(command)
+    }
+
+    @objc private func clearFileIcon(_ sender: NSMenuItem) {
+        guard let payload = payloads[sender.tag] else {
+            logAsync("删除自定义图标: 菜单参数丢失 tag=\(sender.tag)")
+            NSSound.beep()
+            return
+        }
+        send(makeCommand(.clearFileIcon, payload: payload.context))
+    }
+
+    @objc private func openCustomApp(_ sender: NSMenuItem) {
+        guard let payload = payloads[sender.tag], let appPath = payload.path, !appPath.isEmpty else {
+            logAsync("自定义 App: 菜单参数丢失 tag=\(sender.tag)")
+            NSSound.beep()
+            return
+        }
+        var command = makeCommand(.openCustomApp, payload: payload.context)
+        command.path = appPath
+        command.isTerminalApp = payload.isTerminalApp
+        send(command)
+    }
+
     // MARK: - Helpers
 
-    private func isToolboxAvailable(_ descriptor: ToolboxDescriptor, isItemContext: Bool, hasImage: Bool, hasArchive: Bool) -> Bool {
-        if descriptor.appBundleID != nil || descriptor.appName != nil {
-            if ToolboxCatalog.appURL(for: descriptor) == nil { return false }
+    private func symbolMenuIcon(_ symbol: String) -> NSImage? {
+        cacheLock.lock()
+        if let cached = symbolIconCache[symbol] {
+            cacheLock.unlock()
+            return cached.copy() as? NSImage ?? cached
         }
-        switch descriptor.context {
-        case .any: return true
-        case .items: return isItemContext
-        case .images: return isItemContext && hasImage
-        case .archives: return isItemContext && hasArchive
+        cacheLock.unlock()
+
+        let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+        guard let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(config) else {
+            return nil
         }
+        image.isTemplate = true
+        cacheLock.lock()
+        if symbolIconCache.count >= maxCacheEntries {
+            symbolIconCache.removeAll(keepingCapacity: true)
+        }
+        symbolIconCache[symbol] = image
+        cacheLock.unlock()
+        return image.copy() as? NSImage ?? image
+    }
+
+    private func folderIconMenuImage(_ item: FolderIconItem) -> NSImage? {
+        if item.isBuiltin {
+            return menuCopy(menuIcon("folder_\(item.key)") ?? menuIcon("folder"))
+        }
+        let now = Date().timeIntervalSinceReferenceDate
+        let cacheKey = "custom:\(item.imagePath)"
+        cacheLock.lock()
+        if let entry = folderIconCache[cacheKey], now - entry.ts < dynamicCacheTTL {
+            cacheLock.unlock()
+            return menuCopy(entry.image)
+        }
+        cacheLock.unlock()
+
+        guard FileManager.default.fileExists(atPath: item.imagePath),
+              let image = NSImage(contentsOfFile: item.imagePath) else {
+            return menuCopy(menuIcon("folder"))
+        }
+        image.size = NSSize(width: 16, height: 16)
+        cacheLock.lock()
+        if folderIconCache.count >= maxCacheEntries {
+            folderIconCache = folderIconCache.filter { now - $0.value.ts < dynamicCacheTTL }
+            if folderIconCache.count >= maxCacheEntries { folderIconCache.removeAll(keepingCapacity: true) }
+        }
+        folderIconCache[cacheKey] = (image, now)
+        cacheLock.unlock()
+        return menuCopy(image)
     }
 
     private func toolboxMenuIcon(_ descriptor: ToolboxDescriptor) -> NSImage? {
         if let custom = descriptor.customMenuIcon {
-            return menuIcon(custom)
+            return menuCopy(menuIcon(custom))
         }
-        if let appURL = ToolboxCatalog.appURL(for: descriptor) {
-            let image = NSWorkspace.shared.icon(forFile: appURL.path)
-            image.size = NSSize(width: 16, height: 16)
-            return image
+        if let appURL = cachedAppURL(for: descriptor) {
+            return cachedAppIcon(forPath: appURL.path)
         }
         if let bundled = menuIcon("tool_\(descriptor.key)") {
-            return bundled
+            return menuCopy(bundled)
         }
-        let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
-        guard let image = NSImage(systemSymbolName: descriptor.symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(config) else {
-            return genericDocumentIcon()
-        }
-        image.isTemplate = true
-        return image
+        return symbolMenuIcon(descriptor.symbol) ?? genericDocumentIcon()
     }
 
     private func makeCommand(_ action: CommandAction, payload: [String: Any]) -> PendingCommand {
@@ -238,7 +714,7 @@ final class FinderSync: FIFinderSync {
     // 入队、通知主程序，没运行时把它拉起来
     private func send(_ command: PendingCommand) {
         ConfigStore.enqueue(command)
-        AppLog.write("右键动作: \(command.action.rawValue) selected=\(command.selectedPaths ?? []) targeted=\(command.targetedPath ?? "nil") container=\(command.isContainer.map(String.init) ?? "-")")
+        logAsync("右键动作: \(command.action.rawValue) selected=\(command.selectedPaths ?? []) targeted=\(command.targetedPath ?? "nil") container=\(command.isContainer.map(String.init) ?? "-")")
         DistributedNotificationCenter.default().postNotificationName(
             .rightyCommand,
             object: nil,
@@ -249,8 +725,10 @@ final class FinderSync: FIFinderSync {
     }
 
     private func ensureMainAppRunning() {
-        let appBundleID = "com.dzwin.righty"
-        if NSWorkspace.shared.runningApplications.contains(where: { $0.bundleIdentifier == appBundleID }) {
+        let appBundleID = ConfigStore.mainAppBundleID
+        if NSWorkspace.shared.runningApplications.contains(where: {
+            $0.bundleIdentifier == appBundleID && !$0.isTerminated
+        }) {
             return
         }
         // RightyExt.appex -> PlugIns -> Contents -> 小右键.app
@@ -261,42 +739,95 @@ final class FinderSync: FIFinderSync {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         configuration.addsToRecentItems = false
-        NSWorkspace.shared.openApplication(at: appURL, configuration: configuration) { _, error in
+        configuration.createsNewApplicationInstance = false
+        configuration.arguments = ["--background"]
+        NSWorkspace.shared.openApplication(at: appURL, configuration: configuration) { [weak self] _, error in
             if let error = error {
-                AppLog.write("拉起主 App 失败: \(error.localizedDescription)")
+                self?.logAsync("拉起主 App 失败: \(error.localizedDescription)")
             } else {
-                AppLog.write("已拉起主 App")
+                self?.logAsync("已拉起主 App")
             }
         }
     }
 
-    // 目录在访达里显示的图标
+    // 目录在访达里显示的图标（带 30 秒有界内存缓存，避免每次右键跨进程访问 IconServices）
     private func finderFolderIcon(path: String) -> NSImage? {
-        guard !path.isEmpty else { return menuIcon("folder") }
-        let image = NSWorkspace.shared.icon(forFile: path)
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return menuCopy(menuIcon("folder")) }
+        let now = Date().timeIntervalSinceReferenceDate
+        cacheLock.lock()
+        if let entry = folderIconCache[trimmed], now - entry.ts < dynamicCacheTTL {
+            cacheLock.unlock()
+            return menuCopy(entry.image)
+        }
+        cacheLock.unlock()
+
+        guard FileManager.default.fileExists(atPath: trimmed) else {
+            return menuCopy(menuIcon("folder"))
+        }
+        let image = NSWorkspace.shared.icon(forFile: trimmed)
         image.size = NSSize(width: 16, height: 16)
-        return image
+        cacheLock.lock()
+        if folderIconCache.count >= maxCacheEntries {
+            folderIconCache = folderIconCache.filter { now - $0.value.ts < dynamicCacheTTL }
+            if folderIconCache.count >= maxCacheEntries { folderIconCache.removeAll(keepingCapacity: true) }
+        }
+        folderIconCache[trimmed] = (image, now)
+        cacheLock.unlock()
+        return menuCopy(image)
     }
 
-    // 空白文档的通用图标
     private func genericDocumentIcon() -> NSImage? {
+        cacheLock.lock()
+        if let cached = genericDocIconCache {
+            cacheLock.unlock()
+            return menuCopy(cached)
+        }
+        cacheLock.unlock()
+
         let image = NSWorkspace.shared.icon(for: .data)
         image.size = NSSize(width: 16, height: 16)
-        return image
+        cacheLock.lock()
+        genericDocIconCache = image
+        cacheLock.unlock()
+        return menuCopy(image)
     }
 
-    // 后缀对应的系统默认文稿图标
     private func systemFileIcon(forExtension ext: String) -> NSImage? {
-        let trimmed = ext.trimmingCharacters(in: .whitespaces)
+        let trimmed = NewFileType.normalizeExt(ext).lowercased()
         guard !trimmed.isEmpty else { return nil }
+        cacheLock.lock()
+        if let cached = systemFileIconCache[trimmed] {
+            cacheLock.unlock()
+            return menuCopy(cached)
+        }
+        cacheLock.unlock()
+
         let type = UTType(filenameExtension: trimmed) ?? .data
         let image = NSWorkspace.shared.icon(for: type)
         image.size = NSSize(width: 16, height: 16)
-        return image
+        cacheLock.lock()
+        if systemFileIconCache.count >= maxCacheEntries {
+            systemFileIconCache.removeAll(keepingCapacity: true)
+        }
+        systemFileIconCache[trimmed] = image
+        cacheLock.unlock()
+        return menuCopy(image)
     }
 
-    // 从包里读 16pt 和 @2x 两个尺寸的 PNG，合并成一个 NSImage
+    // 从包里读 16pt 和 @2x 两个尺寸的 PNG，合并成一个 NSImage 并内存缓存
     private func menuIcon(_ name: String) -> NSImage? {
+        cacheLock.lock()
+        if let cached = menuIconCache[name] {
+            cacheLock.unlock()
+            return cached
+        }
+        if missingMenuIcons.contains(name) {
+            cacheLock.unlock()
+            return nil
+        }
+        cacheLock.unlock()
+
         guard let directory = Bundle.main.resourceURL?.appendingPathComponent("MenuIcons", isDirectory: true) else {
             return nil
         }
@@ -310,8 +841,16 @@ final class FinderSync: FIFinderSync {
                 loaded = true
             }
         }
-        guard loaded else { return nil }
+        guard loaded else {
+            cacheLock.lock()
+            missingMenuIcons.insert(name)
+            cacheLock.unlock()
+            return nil
+        }
         image.isTemplate = false
+        cacheLock.lock()
+        menuIconCache[name] = image
+        cacheLock.unlock()
         return image
     }
 }

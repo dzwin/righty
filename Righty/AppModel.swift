@@ -1,13 +1,44 @@
 import AppKit
+import CoreGraphics
+import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
+// 主程序状态和命令调度，具体功能实现在 Righty/Services/ 下
+
 final class AppModel: ObservableObject {
     @Published var config: RightyConfig {
-        didSet { ConfigStore.save(config) }
+        didSet {
+            guard !isReloadingConfig, config != oldValue else { return }
+            ConfigStore.save(config)
+            if oldValue.cloudMenu != config.cloudMenu {
+                refreshCloudMenuMonitor(promptIfNeeded: config.cloudMenu.isAnyEnabled)
+            }
+            if oldValue.diskScope != config.diskScope || oldValue.blacklistedDirs != config.blacklistedDirs {
+                isPostingConfigChanged = true
+                DistributedNotificationCenter.default().postNotificationName(
+                    .rightyConfigChanged,
+                    object: nil,
+                    userInfo: nil,
+                    deliverImmediately: true
+                )
+                DispatchQueue.main.async { [weak self] in
+                    self?.isPostingConfigChanged = false
+                }
+            }
+        }
     }
     @Published var extensionState: String = "已启用"
+    @Published var isExtensionBusy: Bool = false
     @Published var lastMessage: String = ""
+    @Published var launchAtLogin: Bool = false
+    @Published var accessibilityGranted: Bool = CloudMenuMonitor.isAccessibilityGranted
+    // 刷新外部工具、已装 App 和文件夹缓存的触发计数
+    @Published var assetRefreshToken: Int = 0
+
+    private var cloudMenuMonitor: CloudMenuMonitor?
+    private var commandWatcher: CommandWatcher?
+    private var cutPasteboardMonitorTimer: Timer?
 
     // 扩展的启用状态由 App 自己记住。macOS 15 上 pluginkit -m 会被系统拒绝，
     // 扩展进程又由访达按需加载，靠 pgrep 猜会出现停用后仍显示“运行中”的情况。
@@ -17,33 +48,49 @@ final class AppModel: ObservableObject {
         extensionState == "已启用"
     }
 
-    let extensionBundleID = "com.dzwin.righty.finder"
-    private let savePanelDelegate = SavePanelDelegate()
-    private var observers: [NSObjectProtocol] = []
-    private var commandTimer: Timer?
+    let extensionBundleID = ConfigStore.extensionBundleID
+    let savePanelDelegate = SavePanelDelegate()
+    let commandQueue = DispatchQueue(label: "com.dzwin.righty.commands", qos: .userInitiated)
+    private var distributedObservers: [NSObjectProtocol] = []
+    private var localObservers: [NSObjectProtocol] = []
+    private var isReloadingConfig = false
+    private var isPostingConfigChanged = false
+
+    private static let packageDirectoryExtensions: Set<String> = [
+        "app", "iconset", "appiconset", "pages", "numbers", "key", "rtfd",
+        "xcodeproj", "xcworkspace", "framework", "bundle", "plugin", "appex",
+        "pkg", "playground", "photoslibrary", "fcpbundle", "logicx",
+    ]
 
     init() {
-        let loaded = ConfigStore.load()
-        config = loaded
-        // 把迁移后的类型列表写回去
-        ConfigStore.save(loaded)
+        let loadedResult = ConfigStore.loadWithStatus()
+        isReloadingConfig = true
+        config = loadedResult.config
+        isReloadingConfig = false
+        // 仅在首次创建或迁移修改了配置时写盘，避免损坏配置被直接覆盖
+        if loadedResult.needsSave {
+            ConfigStore.save(loadedResult.config)
+        }
         refreshExtensionState()
+        refreshLaunchAtLoginState()
+        refreshAccessibilityState()
+        cloudMenuMonitor = CloudMenuMonitor(model: self)
+        cloudMenuMonitor?.update(config: loadedResult.config.cloudMenu)
+        prewarmAssetsAndNotify(config: loadedResult.config)
         autoEnableIfNeeded()
         observeEvents()
+        reclaimAbandonedCutFilesIfNeeded()
+        if CutClipboardStore.allHiddenCutPaths().isEmpty == false {
+            startCutHiddenMonitorIfNeeded()
+        }
         processPendingCommands()
     }
 
     deinit {
-        commandTimer?.invalidate()
-        observers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
-        observers.forEach { NotificationCenter.default.removeObserver($0) }
-    }
-
-    // 第一次启动时自动启用一次扩展
-    private func autoEnableIfNeeded() {
-        guard !UserDefaults.standard.bool(forKey: "didAutoEnableExtension") else { return }
-        UserDefaults.standard.set(true, forKey: "didAutoEnableExtension")
-        enableExtension()
+        stopCutHiddenMonitor()
+        commandWatcher?.stop()
+        distributedObservers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
+        localObservers.forEach { NotificationCenter.default.removeObserver($0) }
     }
 
     var extensionBundlePath: String {
@@ -51,548 +98,411 @@ final class AppModel: ObservableObject {
             .appendingPathComponent("Contents/PlugIns/RightyExt.appex").path
     }
 
+    func prewarmAssetsAndNotify(config: RightyConfig) {
+        UIAssetCache.shared.prewarmInBackground(config: config) { [weak self] in
+            DispatchQueue.main.async {
+                self?.assetRefreshToken &+= 1
+            }
+        }
+    }
+
+    // MARK: - 剪切隐藏文件监听
+
+    func startCutHiddenMonitorIfNeeded() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.cutPasteboardMonitorTimer == nil else { return }
+            self.cutPasteboardMonitorTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                let changeCount = NSPasteboard.general.changeCount
+                let abandoned = CutClipboardStore.reclaimAbandonedHiddenPaths(
+                    currentPasteboardChangeCount: changeCount,
+                    clearStateImmediately: false
+                )
+                if !abandoned.isEmpty {
+                    self.stopCutHiddenMonitor()
+                    self.commandQueue.async { [weak self] in
+                        guard let self else { return }
+                        let errors = self.setHiddenFlag(false, paths: abandoned)
+                        if errors.isEmpty {
+                            CutClipboardStore.clear()
+                        }
+                        AppLog.write("检测到系统剪贴板已被覆盖，已自动恢复剪切隐藏文件可见: \(abandoned) errors=\(errors.count)")
+                    }
+                } else if CutClipboardStore.allHiddenCutPaths().isEmpty {
+                    self.stopCutHiddenMonitor()
+                }
+            }
+        }
+    }
+
+    func stopCutHiddenMonitor() {
+        DispatchQueue.main.async { [weak self] in
+            self?.cutPasteboardMonitorTimer?.invalidate()
+            self?.cutPasteboardMonitorTimer = nil
+        }
+    }
+
+    // 退出前恢复仍处于剪切隐藏状态的文件
+    func reclaimAllCutHiddenFilesSynchronouslyOnQuit() {
+        cutPasteboardMonitorTimer?.invalidate()
+        cutPasteboardMonitorTimer = nil
+        let hidden = CutClipboardStore.allHiddenCutPaths()
+        guard !hidden.isEmpty else { return }
+        _ = setHiddenFlag(false, paths: hidden)
+        CutClipboardStore.clear()
+        AppLog.write("应用退出前已同步还原剪切隐藏文件: \(hidden)")
+    }
+
+    // MARK: - 权限与开机自启
+
+    func refreshAccessibilityState() {
+        let granted = CloudMenuMonitor.isAccessibilityGranted
+        if accessibilityGranted != granted {
+            accessibilityGranted = granted
+        }
+        cloudMenuMonitor?.update(config: config.cloudMenu)
+    }
+
+    func refreshCloudMenuMonitor(promptIfNeeded: Bool) {
+        let granted = CloudMenuMonitor.isAccessibilityGranted
+        accessibilityGranted = granted
+        if promptIfNeeded && !granted {
+            CloudMenuMonitor.requestAccessibilityPrompt()
+        }
+        cloudMenuMonitor?.update(config: config.cloudMenu)
+    }
+
+    func openAccessibilitySettings() {
+        CloudMenuMonitor.requestAccessibilityPrompt()
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func executeCommandDirectly(_ command: PendingCommand) {
+        let snapshot = config
+        commandQueue.async { [weak self] in
+            self?.execute(command, snapshot: snapshot)
+        }
+    }
+
+    func refreshLaunchAtLoginState() {
+        launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            refreshLaunchAtLoginState()
+            AppLog.writeAsync("开机自动启动: enabled=\(enabled) status=\(SMAppService.mainApp.status.rawValue)")
+        } catch {
+            refreshLaunchAtLoginState()
+            AppLog.writeAsync("设置开机自动启动失败: \(error.localizedDescription)")
+            showErrorAlert(title: "设置开机自动启动失败", message: "请确保「小右键.app」位于 /Applications 目录后重试。\n\(error.localizedDescription)")
+        }
+    }
+
+    private func autoEnableIfNeeded() {
+        guard !UserDefaults.standard.bool(forKey: "didAutoEnableExtension") else { return }
+        UserDefaults.standard.set(true, forKey: "didAutoEnableExtension")
+        enableExtension()
+    }
+
     // MARK: - 事件监听
 
     private func observeEvents() {
-        // 扩展入队后发的通知
-        observers.append(DistributedNotificationCenter.default().addObserver(
+        distributedObservers.append(DistributedNotificationCenter.default().addObserver(
             forName: .rightyCommand,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             self?.processPendingCommands()
         })
-        // 扩展那边改了 config.json，重新读一下，不然这边保存时会把改动盖掉
-        observers.append(DistributedNotificationCenter.default().addObserver(
+
+        distributedObservers.append(DistributedNotificationCenter.default().addObserver(
             forName: .rightyConfigChanged,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.reloadConfigFromDisk()
+            guard let self, !self.isPostingConfigChanged else { return }
+            self.reloadConfigFromDisk()
         })
-        observers.append(NotificationCenter.default.addObserver(
+
+        localObservers.append(NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.reloadConfigFromDisk()
+            guard let self else { return }
+            self.reloadConfigFromDisk()
+            self.refreshExtensionState()
+            self.refreshLaunchAtLoginState()
+            self.refreshAccessibilityState()
+            self.reclaimAbandonedCutFilesIfNeeded()
+            UIAssetCache.shared.invalidateDynamicStatus()
+            self.prewarmAssetsAndNotify(config: self.config)
         })
-        // 通知万一丢了，靠轮询兜底
-        commandTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+
+        let watcher = CommandWatcher(directoryURL: ConfigStore.commandsDirectoryURL) { [weak self] in
             self?.processPendingCommands()
         }
+        watcher.start()
+        commandWatcher = watcher
     }
 
     private func reloadConfigFromDisk() {
-        let loaded = ConfigStore.load()
-        if loaded != config {
-            config = loaded
+        let result = ConfigStore.loadWithStatus()
+        guard result.didDecode else { return }
+        if result.config != config {
+            isReloadingConfig = true
+            config = result.config
+            isReloadingConfig = false
         }
     }
 
-    // MARK: - 执行右键动作
+    // MARK: - 主线程交互辅助
 
-    private func processPendingCommands() {
-        let commands = ConfigStore.drainCommands()
-        guard !commands.isEmpty else { return }
-        let autoOpen = config.autoOpenCreatedFile
-        DispatchQueue.global().async {
-            for command in commands {
-                self.execute(command, autoOpenCreatedFile: autoOpen)
-            }
-        }
-    }
-
-    private func execute(_ command: PendingCommand, autoOpenCreatedFile: Bool) {
-        switch command.action {
-        case .openDirectory:
-            guard let path = command.path, !path.isEmpty else { return }
-            let result = Shell.run("/usr/bin/open", [path])
-            AppLog.write("打开目录: path=\(path) status=\(result.status) out=\(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
-
-        case .createFile:
-            guard let directory = resolveWorkDirectory(command) else {
-                AppLog.write("新建文件失败: 无法确定目录 selected=\(command.selectedPaths ?? []) targeted=\(command.targetedPath ?? "nil")")
-                return
-            }
-            guard let ext = command.ext else {
-                AppLog.write("新建文件失败: 缺少后缀")
-                return
-            }
-            createFile(in: directory, ext: ext, templatePath: command.templatePath, autoOpen: autoOpenCreatedFile)
-
-        case .createFileViaPanel:
-            guard let directory = resolveWorkDirectory(command) else {
-                AppLog.write("新建文件失败: 无法确定目录 selected=\(command.selectedPaths ?? []) targeted=\(command.targetedPath ?? "nil")")
-                return
-            }
-            DispatchQueue.main.async {
-                self.createFileViaPanel(in: directory, autoOpen: autoOpenCreatedFile)
-            }
-
-        case .toolbox:
-            guard let key = command.toolboxKey else { return }
-            executeToolbox(key, command: command)
-        }
-    }
-
-    // MARK: - 工具箱
-
-    private func executeToolbox(_ key: String, command: PendingCommand) {
-        if let descriptor = ToolboxCatalog.descriptor(for: key), descriptor.appBundleID != nil || descriptor.appName != nil {
-            openInApp(descriptor, command: command)
-            return
-        }
-        switch key {
-        case "fileInfo": showFileInfo(command)
-        case "shortcutDesktop": makeDesktopShortcuts(command)
-        case "airDrop": shareViaAirDrop(command)
-        case "copyName": copyFileNames(command)
-        case "newFolderByName": createFoldersByFileName(command)
-        case "cut": cutFiles(command)
-        case "copyPath": copyPath(command)
-        case "addCommonDir": addCommonDirectory(command)
-        case "permanentDelete": confirmAndDelete(command)
-        case "grantWrite": grantWritePermission(command)
-        case "hideAll": setAllHidden(true, command: command)
-        case "unhideAll": setAllHidden(false, command: command)
-        case "hideSelected": setSelectedHidden(true, command: command)
-        case "unhideSelected": setSelectedHidden(false, command: command)
-        case "convertWebP": convertImages(to: "webp", command: command)
-        case "convertHEIC": convertImages(to: "heic", command: command)
-        case "convertJPG": convertImages(to: "jpg", command: command)
-        case "convertPNG": convertImages(to: "png", command: command)
-        case "convertICNS": convertImages(to: "icns", command: command)
-        case "convertMacIconset": convertImages(to: "iconset", command: command)
-        case "convertIOSIconset": convertImages(to: "appiconset", command: command)
-        case "terminal": openTerminal(command)
-        case "compressZip": compressZip(command)
-        case "decompressHere": decompressHere(command)
-        default:
-            AppLog.write("工具箱: 未实现的动作 \(key)")
-        }
-    }
-
-    private func selectedURLs(_ command: PendingCommand) -> [URL] {
-        let fm = FileManager.default
-        return (command.selectedPaths ?? [])
-            .filter { !$0.isEmpty && fm.fileExists(atPath: $0) }
-            .map { URL(fileURLWithPath: $0) }
-    }
-
-    // 当前窗口所在目录：优先 targetedURL（目录），否则取选中项的父目录
-    private func resolveContainingDirectory(_ command: PendingCommand) -> URL? {
-        let fm = FileManager.default
-        if let target = command.targetedPath, !target.isEmpty {
-            var isDir: ObjCBool = false
-            if fm.fileExists(atPath: target, isDirectory: &isDir), isDir.boolValue {
-                return URL(fileURLWithPath: target)
-            }
-        }
-        if let first = command.selectedPaths?.first, !first.isEmpty {
-            let url = URL(fileURLWithPath: first)
-            var isDir: ObjCBool = false
-            if fm.fileExists(atPath: first, isDirectory: &isDir) {
-                return isDir.boolValue ? url : url.deletingLastPathComponent()
-            }
-        }
-        return resolveWorkDirectory(command)
-    }
-
-    private func showFileInfo(_ command: PendingCommand) {
-        let urls = selectedURLs(command)
-        guard !urls.isEmpty else {
-            AppLog.write("文件信息: 没有选中项")
-            return
-        }
-        let df = DateFormatter()
-        df.dateStyle = .medium
-        df.timeStyle = .short
-        let bcf = ByteCountFormatter()
-        var blocks: [String] = []
-        for url in urls.prefix(5) {
-            let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-            let isDir = (attrs?[.type] as? FileAttributeType) == .typeDirectory
-            let size = (attrs?[.size] as? NSNumber).map { bcf.string(fromByteCount: $0.int64Value) } ?? "-"
-            let kind = isDir ? "文件夹" : (UTType(filenameExtension: url.pathExtension)?.localizedDescription ?? "文件")
-            let modified = (attrs?[.modificationDate] as? Date).map { df.string(from: $0) } ?? "-"
-            let created = (attrs?[.creationDate] as? Date).map { df.string(from: $0) } ?? "-"
-            let hidden = (try? url.resourceValues(forKeys: [.isHiddenKey]).isHidden) ?? false
-            blocks.append("""
-            \(url.lastPathComponent)
-            类型：\(kind)
-            大小：\(isDir ? "—" : size)
-            修改：\(modified)
-            创建：\(created)
-            隐藏：\(hidden ? "是" : "否")
-            路径：\(url.path)
-            """)
-        }
-        if urls.count > 5 {
-            blocks.append("…另有 \(urls.count - 5) 项")
-        }
-        let text = blocks.joined(separator: "\n\n")
-        AppLog.write("文件信息: \(urls.map(\.path))")
+    func showErrorAlert(title: String, message: String) {
         DispatchQueue.main.async {
             let alert = NSAlert()
-            alert.messageText = "文件信息"
-            alert.informativeText = text
+            alert.alertStyle = .warning
+            alert.messageText = title
+            alert.informativeText = message
             alert.addButton(withTitle: "好")
             NSApp.activate(ignoringOtherApps: true)
             alert.runModal()
         }
     }
 
-    private func makeDesktopShortcuts(_ command: PendingCommand) {
-        let urls = selectedURLs(command)
-        guard !urls.isEmpty else { return }
-        let desktop = URL(fileURLWithPath: ConfigStore.realHomeDirectory).appendingPathComponent("Desktop", isDirectory: true)
-        let fm = FileManager.default
-        for source in urls {
-            let dest = uniqueURL(in: desktop, name: source.lastPathComponent, isDirectory: false)
-            do {
-                try fm.createSymbolicLink(at: dest, withDestinationURL: source)
-                AppLog.write("发送快捷方式到桌面: \(dest.path) -> \(source.path)")
-            } catch {
-                AppLog.write("发送快捷方式失败: \(source.path) \(error.localizedDescription)")
+    func beep() {
+        DispatchQueue.main.async {
+            NSSound.beep()
+        }
+    }
+
+    func playCompletionSoundIfEnabled(snapshot: RightyConfig) {
+        guard snapshot.enableSoundFeedback else { return }
+        DispatchQueue.main.async {
+            NSSound(named: NSSound.Name("Pop"))?.play()
+        }
+    }
+
+    func confirmReset(title: String = "确认重置", message: String = "该页面内所有内容将会被重置为默认设置，确定继续吗？", action: () -> Void) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "重置")
+        alert.addButton(withTitle: "取消")
+        if let first = alert.buttons.first {
+            first.hasDestructiveAction = true
+        }
+        if alert.runModal() == .alertFirstButtonReturn {
+            action()
+        }
+    }
+
+    func writePasteboardString(_ text: String) {
+        DispatchQueue.main.async {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(text, forType: .string)
+        }
+    }
+
+    // MARK: - 命令派发
+
+    private func processPendingCommands() {
+        let snapshot = config
+        commandQueue.async { [weak self] in
+            guard let self else { return }
+            let commands = ConfigStore.drainCommands()
+            guard !commands.isEmpty else { return }
+            for command in commands {
+                self.execute(command, snapshot: snapshot)
             }
         }
     }
 
-    private func shareViaAirDrop(_ command: PendingCommand) {
-        let urls = selectedURLs(command)
-        guard !urls.isEmpty else { return }
-        DispatchQueue.main.async {
-            guard let service = NSSharingService(named: .sendViaAirDrop) else {
-                AppLog.write("隔空投送: 服务不可用")
-                NSSound.beep()
+    private func execute(_ command: PendingCommand, snapshot: RightyConfig) {
+        switch command.action {
+        case .openDirectory:
+            guard let path = command.path, !path.isEmpty else { return }
+            guard FileManager.default.fileExists(atPath: path) else {
+                AppLog.write("打开目录失败: 目录不存在 path=\(path)")
+                showErrorAlert(title: "无法打开目录", message: "目标目录不存在或外置磁盘尚未挂载：\n\(path)")
                 return
             }
-            AppLog.write("隔空投送: \(urls.map(\.path))")
-            service.perform(withItems: urls)
-        }
-    }
-
-    private func copyFileNames(_ command: PendingCommand) {
-        let names = selectedURLs(command).map(\.lastPathComponent)
-        guard !names.isEmpty else { return }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(names.joined(separator: "\n"), forType: .string)
-        AppLog.write("拷贝名称: \(names.joined(separator: " | "))")
-    }
-
-    private func createFoldersByFileName(_ command: PendingCommand) {
-        let fm = FileManager.default
-        for url in selectedURLs(command) {
-            var isDir: ObjCBool = false
-            fm.fileExists(atPath: url.path, isDirectory: &isDir)
-            if isDir.boolValue { continue }
-            let parent = url.deletingLastPathComponent()
-            let base = url.deletingPathExtension().lastPathComponent
-            let folder = uniqueURL(in: parent, name: base, isDirectory: true)
-            do {
-                try fm.createDirectory(at: folder, withIntermediateDirectories: false)
-                try fm.moveItem(at: url, to: folder.appendingPathComponent(url.lastPathComponent))
-                AppLog.write("根据文件名新建文件夹: \(folder.path)")
-            } catch {
-                AppLog.write("根据文件名新建文件夹失败: \(url.path) \(error.localizedDescription)")
-            }
-        }
-    }
-
-    private func cutFiles(_ command: PendingCommand) {
-        let urls = selectedURLs(command)
-        guard !urls.isEmpty else { return }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.writeObjects(urls.map { $0 as NSURL })
-        pasteboard.setData(Data(), forType: NSPasteboard.PasteboardType("com.dzwin.righty.cut"))
-        AppLog.write("剪切: \(urls.map(\.path))（到目标处按 ⌥⌘V 移动）")
-    }
-
-    private func confirmAndDelete(_ command: PendingCommand) {
-        let urls = selectedURLs(command)
-        guard !urls.isEmpty else { return }
-        DispatchQueue.main.async {
-            if self.config.confirmPermanentDelete {
-                let alert = NSAlert()
-                alert.alertStyle = .warning
-                alert.messageText = "彻底删除 \(urls.count) 项？"
-                var text = urls.prefix(5).map(\.lastPathComponent).joined(separator: "\n")
-                if urls.count > 5 { text += "\n…" }
-                alert.informativeText = text + "\n\n删除后不进入废纸篓，无法恢复。"
-                alert.addButton(withTitle: "彻底删除")
-                alert.addButton(withTitle: "取消")
-                NSApp.activate(ignoringOtherApps: true)
-                guard alert.runModal() == .alertFirstButtonReturn else {
-                    AppLog.write("彻底删除: 已取消")
-                    return
-                }
-            }
-            DispatchQueue.global().async {
-                let fm = FileManager.default
-                for url in urls {
-                    do {
-                        try fm.removeItem(at: url)
-                        AppLog.write("彻底删除: \(url.path)")
-                    } catch {
-                        AppLog.write("彻底删除失败: \(url.path) \(error.localizedDescription)")
-                    }
-                }
-            }
-        }
-    }
-
-    private func grantWritePermission(_ command: PendingCommand) {
-        let urls = selectedURLs(command)
-        guard !urls.isEmpty else { return }
-        for url in urls {
-            let result = Shell.run("/bin/chmod", ["-R", "u+w", url.path])
-            AppLog.write("授予写权限: \(url.path) status=\(result.status)")
-        }
-    }
-
-    private func setSelectedHidden(_ hidden: Bool, command: PendingCommand) {
-        let urls = selectedURLs(command)
-        guard !urls.isEmpty else { return }
-        setHiddenFlag(hidden, paths: urls.map(\.path))
-        AppLog.write("\(hidden ? "隐藏" : "取消隐藏")已选文件: \(urls.map(\.path))")
-    }
-
-    private func setAllHidden(_ hidden: Bool, command: PendingCommand) {
-        guard let directory = resolveContainingDirectory(command) else {
-            AppLog.write("\(hidden ? "隐藏" : "取消隐藏")所有文件失败: 无法确定目录")
-            return
-        }
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        let paths = names.map { directory.appendingPathComponent($0).path }
-        setHiddenFlag(hidden, paths: paths)
-        AppLog.write("\(hidden ? "隐藏" : "取消隐藏")所有文件: dir=\(directory.path) count=\(paths.count)")
-    }
-
-    private func setHiddenFlag(_ hidden: Bool, paths: [String]) {
-        guard !paths.isEmpty else { return }
-        let flag = hidden ? "hidden" : "nohidden"
-        var index = 0
-        while index < paths.count {
-            let end = min(index + 100, paths.count)
-            let chunk = Array(paths[index..<end])
-            let result = Shell.run("/usr/bin/chflags", [flag] + chunk)
+            let result = Shell.run("/usr/bin/open", [path], timeout: 20)
+            let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            AppLog.write("打开目录: path=\(path) status=\(result.status) out=\(output)")
             if result.status != 0 {
-                AppLog.write("chflags \(flag) 失败: \(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+                showErrorAlert(title: "无法打开目录", message: output.isEmpty ? path : output)
             }
-            index = end
+
+        case .createFile:
+            guard let directory = resolveWorkDirectory(command) else {
+                AppLog.write("新建文件失败: 无法确定目录 selected=\(command.selectedPaths ?? []) targeted=\(command.targetedPath ?? "nil")")
+                showErrorAlert(title: "新建文件失败", message: "无法确定当前访达目录。若在窗口空白处右键，请在「系统设置 → 隐私与安全性 → 自动化」中允许小右键控制访达。")
+                return
+            }
+            guard let ext = command.ext else {
+                AppLog.write("新建文件失败: 缺少后缀")
+                return
+            }
+            createFile(in: directory, ext: ext, templatePath: command.templatePath, snapshot: snapshot)
+
+        case .createFileViaPanel:
+            guard let directory = resolveWorkDirectory(command) else {
+                AppLog.write("新建文件失败: 无法确定目录 selected=\(command.selectedPaths ?? []) targeted=\(command.targetedPath ?? "nil")")
+                showErrorAlert(title: "新建文件失败", message: "无法确定当前访达目录。若在窗口空白处右键，请在「系统设置 → 隐私与安全性 → 自动化」中允许小右键控制访达。")
+                return
+            }
+            DispatchQueue.main.async {
+                self.createFileViaPanel(in: directory, snapshot: snapshot)
+            }
+
+        case .toolbox:
+            guard let key = command.toolboxKey else { return }
+            executeToolbox(key, command: command, snapshot: snapshot)
+
+        case .copyToDirectory:
+            transferFiles(isMove: false, destinationPath: command.path, command: command, snapshot: snapshot)
+
+        case .moveToDirectory:
+            transferFiles(isMove: true, destinationPath: command.path, command: command, snapshot: snapshot)
+
+        case .pasteCutFiles:
+            pasteCutFiles(command, snapshot: snapshot)
+
+        case .setFileIcon:
+            guard let iconPath = command.iconPath, !iconPath.isEmpty else { return }
+            applyFolderIcon(iconPath: iconPath, command: command, snapshot: snapshot)
+
+        case .clearFileIcon:
+            clearFolderIcon(command, snapshot: snapshot)
+
+        case .openCustomApp:
+            guard let appPath = command.path, !appPath.isEmpty else { return }
+            openCustomApp(appPath: appPath, isTerminal: command.isTerminalApp ?? false, command: command, snapshot: snapshot)
         }
     }
 
-    private func openTerminal(_ command: PendingCommand) {
-        guard let directory = resolveWorkDirectory(command) else {
-            AppLog.write("进入终端失败: 无法确定目录 selected=\(command.selectedPaths ?? []) targeted=\(command.targetedPath ?? "nil")")
+    private func executeToolbox(_ key: String, command: PendingCommand, snapshot: RightyConfig) {
+        if let descriptor = ToolboxCatalog.descriptor(for: key), descriptor.appBundleID != nil || descriptor.appName != nil {
+            openInApp(descriptor, command: command, snapshot: snapshot)
             return
         }
-        let result = Shell.run("/usr/bin/open", ["-a", "Terminal", directory.path])
-        AppLog.write("进入终端: path=\(directory.path) status=\(result.status) out=\(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+        switch key {
+        case "fileInfo": showFileInfo(command, snapshot: snapshot)
+        case "shortcutDesktop": makeDesktopShortcuts(command, snapshot: snapshot)
+        case "airDrop": shareViaAirDrop(command)
+        case "copyName": copyFileNames(command, snapshot: snapshot)
+        case "newFolderByName": createFoldersByFileName(command, snapshot: snapshot)
+        case "dissolveFolder": dissolveFolders(command, snapshot: snapshot)
+        case "cut": cutFilesWithState(command, snapshot: snapshot)
+        case "copyPath": copyPath(command, snapshot: snapshot)
+        case "addCommonDir": addCommonDirectory(command)
+        case "permanentDelete": confirmAndDelete(command, snapshot: snapshot)
+        case "grantWrite": grantWritePermission(command, snapshot: snapshot)
+        case "toggleLock": toggleLock(command, snapshot: snapshot)
+        case "toggleFileExtension": toggleFileExtensions(command, snapshot: snapshot)
+        case "hideAll": setAllHidden(true, command: command, snapshot: snapshot)
+        case "unhideAll": setAllHidden(false, command: command, snapshot: snapshot)
+        case "hideSelected": setSelectedHidden(true, command: command, snapshot: snapshot)
+        case "unhideSelected": setSelectedHidden(false, command: command, snapshot: snapshot)
+        case "setAsWallpaper": setAsWallpaper(command, snapshot: snapshot)
+        case "printFiles": printSelectedFiles(command)
+        case "fixGarbledFilename": fixGarbledFilenames(command, snapshot: snapshot)
+        case "generateQRCode": showQRCode(command, snapshot: snapshot)
+        case "convertWebP": convertImages(to: "webp", command: command, snapshot: snapshot)
+        case "convertHEIC": convertImages(to: "heic", command: command, snapshot: snapshot)
+        case "convertJPG": convertImages(to: "jpg", command: command, snapshot: snapshot)
+        case "convertPNG": convertImages(to: "png", command: command, snapshot: snapshot)
+        case "convertICNS": convertImages(to: "icns", command: command, snapshot: snapshot)
+        case "convertMacIconset": convertImages(to: "iconset", command: command, snapshot: snapshot)
+        case "convertIOSIconset": convertImages(to: "appiconset", command: command, snapshot: snapshot)
+        case "terminal": openTerminal(command, snapshot: snapshot)
+        case "compressZip": compressToZip(command, deleteOriginal: false, snapshot: snapshot)
+        case "compressZipDelete": compressToZip(command, deleteOriginal: true, snapshot: snapshot)
+        case "compress7z": compressTo7z(command, deleteOriginal: false, snapshot: snapshot)
+        case "compress7zDelete": compressTo7z(command, deleteOriginal: true, snapshot: snapshot)
+        case "compressTarGz": compressToTarGz(command, snapshot: snapshot)
+        case "compressEncrypted": compressEncrypted(command, snapshot: snapshot)
+        case "compressSeparateZip": compressToSeparateZips(command, snapshot: snapshot)
+        case "compressSeparate7z": compressToSeparate7z(command, snapshot: snapshot)
+        case "decompressHere": decompressArchives(command, forceSubfolder: false, deleteOriginal: false, snapshot: snapshot)
+        case "decompressToFolder": decompressArchives(command, forceSubfolder: true, deleteOriginal: false, snapshot: snapshot)
+        case "decompressHereDelete": decompressArchives(command, forceSubfolder: false, deleteOriginal: true, snapshot: snapshot)
+        case "decompressToFolderDelete": decompressArchives(command, forceSubfolder: true, deleteOriginal: true, snapshot: snapshot)
+        default:
+            AppLog.write("工具箱: 未实现的动作 \(key)")
+        }
     }
 
-    private func openInApp(_ descriptor: ToolboxDescriptor, command: PendingCommand) {
-        guard let appURL = ToolboxCatalog.appURL(for: descriptor) else {
-            AppLog.write("\(descriptor.name)失败: 没有找到应用")
-            NSSound.beep()
-            return
-        }
-        let urls = selectedURLs(command)
-        let target: URL?
-        if descriptor.isTerminalApp {
-            target = resolveWorkDirectory(command) ?? urls.first?.deletingLastPathComponent()
-        } else {
-            target = urls.first ?? resolveWorkDirectory(command)
-        }
-        guard let target else {
-            AppLog.write("\(descriptor.name)失败: 没有目标路径")
-            return
-        }
-        let result = Shell.run("/usr/bin/open", ["-a", appURL.path, target.path])
-        AppLog.write("\(descriptor.name): path=\(target.path) status=\(result.status) out=\(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+    // MARK: - 路径与目录解析
+
+    func selectedURLs(_ command: PendingCommand) -> [URL] {
+        (command.selectedPaths ?? [])
+            .filter { ConfigStore.entryExists(atPath: $0) }
+            .map { URL(fileURLWithPath: $0) }
     }
 
-    private func convertImages(to format: String, command: PendingCommand) {
-        let images = selectedURLs(command).filter { ToolboxCatalog.isImageURL($0) }
-        guard !images.isEmpty else {
-            AppLog.write("图片转换: 没有选中的图片")
-            return
-        }
-        for source in images {
-            let parent = source.deletingLastPathComponent()
-            let base = source.deletingPathExtension().lastPathComponent
-            do {
-                let output: URL
-                switch format {
-                case "webp":
-                    output = uniqueURL(in: parent, name: base + ".webp", isDirectory: false)
-                    try convertWithCWEBP(source, destination: output)
-                case "icns":
-                    output = uniqueURL(in: parent, name: base + ".icns", isDirectory: false)
-                    try convertToICNS(source, destination: output)
-                case "iconset":
-                    output = uniqueURL(in: parent, name: base + ".iconset", isDirectory: true)
-                    try convertToMacIconset(source, destination: output)
-                case "appiconset":
-                    output = uniqueURL(in: parent, name: base + ".appiconset", isDirectory: true)
-                    try convertToIOSIconset(source, destination: output)
-                default:
-                    let ext = format == "jpg" ? "jpg" : format
-                    let sipsFormat = format == "jpg" ? "jpeg" : format
-                    output = uniqueURL(in: parent, name: base + "." + ext, isDirectory: false)
-                    try convertWithSips(source, format: sipsFormat, destination: output)
-                }
-                AppLog.write("图片转换: \(source.path) -> \(output.path)")
-            } catch {
-                AppLog.write("图片转换失败: \(source.path) \(error.localizedDescription)")
+    func resolveContainingDirectory(_ command: PendingCommand) -> URL? {
+        if let target = command.targetedPath, ConfigStore.entryExists(atPath: target) {
+            let url = URL(fileURLWithPath: target)
+            if ToolboxCatalog.isDirectoryURL(url) {
+                return url
             }
         }
+        if let first = command.selectedPaths?.first, ConfigStore.entryExists(atPath: first) {
+            let url = URL(fileURLWithPath: first)
+            return ToolboxCatalog.isDirectoryURL(url) ? url : url.deletingLastPathComponent()
+        }
+        return resolveWorkDirectory(command)
     }
 
-    private func convertError(_ message: String) -> NSError {
-        NSError(domain: "Righty", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
-    }
-
-    private func convertWithSips(_ source: URL, format: String, destination: URL, pixelSize: Int? = nil) throws {
-        var args = ["-s", "format", format]
-        if let pixelSize {
-            args += ["-z", "\(pixelSize)", "\(pixelSize)"]
-        }
-        args += [source.path, "--out", destination.path]
-        let result = Shell.run("/usr/bin/sips", args)
-        guard result.status == 0, FileManager.default.fileExists(atPath: destination.path) else {
-            throw convertError(result.output.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-    }
-
-    private func convertWithCWEBP(_ source: URL, destination: URL) throws {
-        let tools = ["/opt/homebrew/bin/cwebp", "/usr/local/bin/cwebp"]
-        guard let tool = tools.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            throw convertError("未安装 cwebp，可执行 brew install webp")
-        }
-        let result = Shell.run(tool, [source.path, "-quiet", "-o", destination.path])
-        guard result.status == 0, FileManager.default.fileExists(atPath: destination.path) else {
-            throw convertError(result.output.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-    }
-
-    private func iconFiles() -> [(name: String, size: Int)] {
-        [
-            ("icon_16x16.png", 16), ("icon_16x16@2x.png", 32),
-            ("icon_32x32.png", 32), ("icon_32x32@2x.png", 64),
-            ("icon_128x128.png", 128), ("icon_128x128@2x.png", 256),
-            ("icon_256x256.png", 256), ("icon_256x256@2x.png", 512),
-            ("icon_512x512.png", 512), ("icon_512x512@2x.png", 1024),
-        ]
-    }
-
-    private func writeIconset(_ source: URL, to directory: URL) throws {
-        let fm = FileManager.default
-        try fm.createDirectory(at: directory, withIntermediateDirectories: false)
-        for entry in iconFiles() {
-            try convertWithSips(source, format: "png", destination: directory.appendingPathComponent(entry.name), pixelSize: entry.size)
-        }
-    }
-
-    private func convertToICNS(_ source: URL, destination: URL) throws {
-        let fm = FileManager.default
-        let temp = fm.temporaryDirectory.appendingPathComponent("righty-\(UUID().uuidString).iconset", isDirectory: true)
-        defer { try? fm.removeItem(at: temp) }
-        try writeIconset(source, to: temp)
-        let result = Shell.run("/usr/bin/iconutil", ["-c", "icns", temp.path, "-o", destination.path])
-        guard result.status == 0, fm.fileExists(atPath: destination.path) else {
-            throw convertError(result.output.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-    }
-
-    private func convertToMacIconset(_ source: URL, destination: URL) throws {
-        try writeIconset(source, to: destination)
-    }
-
-    private func convertToIOSIconset(_ source: URL, destination: URL) throws {
-        let fm = FileManager.default
-        try fm.createDirectory(at: destination, withIntermediateDirectories: false)
-        let specs: [(idiom: String, size: String, scale: String, px: Int)] = [
-            ("iphone", "20x20", "2x", 40), ("iphone", "20x20", "3x", 60),
-            ("iphone", "29x29", "2x", 58), ("iphone", "29x29", "3x", 87),
-            ("iphone", "40x40", "2x", 80), ("iphone", "40x40", "3x", 120),
-            ("iphone", "60x60", "2x", 120), ("iphone", "60x60", "3x", 180),
-            ("ipad", "20x20", "1x", 20), ("ipad", "20x20", "2x", 40),
-            ("ipad", "29x29", "1x", 29), ("ipad", "29x29", "2x", 58),
-            ("ipad", "40x40", "1x", 40), ("ipad", "40x40", "2x", 80),
-            ("ipad", "76x76", "1x", 76), ("ipad", "76x76", "2x", 152),
-            ("ipad", "83.5x83.5", "2x", 167), ("ios-marketing", "1024x1024", "1x", 1024),
-        ]
-        let pixels = Set(specs.map(\.px)).sorted()
-        for px in pixels {
-            try convertWithSips(source, format: "png", destination: destination.appendingPathComponent("icon-\(px).png"), pixelSize: px)
-        }
-        let images: [[String: String]] = specs.map { spec in
-            [
-                "idiom": spec.idiom,
-                "size": spec.size,
-                "scale": spec.scale,
-                "filename": "icon-\(spec.px).png",
-            ]
-        }
-        let contents: [String: Any] = [
-            "images": images,
-            "info": ["author": "xcode", "version": 1],
-        ]
-        let data = try JSONSerialization.data(withJSONObject: contents, options: [.prettyPrinted])
-        try data.write(to: destination.appendingPathComponent("Contents.json"))
-    }
-
-    private func compressZip(_ command: PendingCommand) {
-        let all = selectedURLs(command)
-        guard let first = all.first else { return }
-        let parent = first.deletingLastPathComponent()
-        let urls = all.filter { $0.deletingLastPathComponent().path == parent.path }
-        if urls.count == 1 {
-            let dest = uniqueURL(in: parent, name: urls[0].lastPathComponent + ".zip", isDirectory: false)
-            let result = Shell.run(
-                "/usr/bin/ditto",
-                ["-c", "-k", "--sequesterRsrc", "--keepParent", urls[0].lastPathComponent, dest.path],
-                workingDirectory: parent
-            )
-            AppLog.write("压缩为 zip: \(dest.path) status=\(result.status) out=\(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
-        } else {
-            let dest = uniqueURL(in: parent, name: "归档.zip", isDirectory: false)
-            let names = urls.map(\.lastPathComponent)
-            let result = Shell.run("/usr/bin/zip", ["-r", "-q", dest.lastPathComponent] + names, workingDirectory: parent)
-            AppLog.write("压缩为 zip: \(dest.path) status=\(result.status) out=\(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
-        }
-    }
-
-    private func decompressHere(_ command: PendingCommand) {
-        let archives = selectedURLs(command).filter { ToolboxCatalog.isArchiveURL($0) }
-        guard !archives.isEmpty else {
-            AppLog.write("解压: 没有选中的 zip 文件")
-            return
-        }
-        let destination = resolveContainingDirectory(command) ?? archives[0].deletingLastPathComponent()
-        for archive in archives {
-            let result = Shell.run("/usr/bin/ditto", ["-x", "-k", archive.path, destination.path])
-            AppLog.write("解压: \(archive.path) -> \(destination.path) status=\(result.status) out=\(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
-        }
-    }
-
-    private func uniqueURL(in directory: URL, name: String, isDirectory: Bool) -> URL {
-        let fm = FileManager.default
-        let ext = isDirectory ? "" : (name as NSString).pathExtension
+    // 生成不重名的目标路径，保留 .tar.gz 等复合后缀和 .app/.iconset 等包后缀
+    func uniqueURL(in directory: URL, name: String, isDirectory: Bool, preservePackageExtension: Bool = false) -> URL {
+        let lower = name.lowercased()
+        let ext: String
         let stem: String
-        if isDirectory || ext.isEmpty {
-            stem = name
+
+        if !isDirectory, let compound = ToolboxCatalog.compoundArchiveSuffixes.first(where: { lower.hasSuffix($0) }) {
+            let rawStem = String(name.dropLast(compound.count))
+            if !rawStem.isEmpty {
+                stem = rawStem
+                ext = String(compound.dropFirst()) // 去掉前导 '.'
+            } else {
+                stem = name
+                ext = ""
+            }
         } else {
-            stem = (name as NSString).deletingPathExtension
+            let pathExt = (name as NSString).pathExtension
+            let shouldKeepExt: Bool
+            if !isDirectory {
+                // 隐藏文件如 `.env` 整个作为 stem，不拆成空 stem + env 后缀
+                shouldKeepExt = !pathExt.isEmpty && !name.hasPrefix(".") || (name.hasPrefix(".") && name.dropFirst().contains("."))
+            } else {
+                shouldKeepExt = !pathExt.isEmpty && (preservePackageExtension || Self.packageDirectoryExtensions.contains(pathExt.lowercased()))
+            }
+
+            if shouldKeepExt {
+                ext = pathExt
+                stem = (name as NSString).deletingPathExtension
+            } else {
+                ext = ""
+                stem = name
+            }
         }
+
         var candidate = directory.appendingPathComponent(name)
         var index = 2
-        while fm.fileExists(atPath: candidate.path) {
+        while ConfigStore.entryExists(atPath: candidate.path) {
             let suffix = ext.isEmpty ? " \(index)" : " \(index).\(ext)"
             candidate = directory.appendingPathComponent(stem + suffix)
             index += 1
@@ -600,42 +510,37 @@ final class AppModel: ObservableObject {
         return candidate
     }
 
-
-    // 选中文件夹就用它本身，选中文件就用所在目录；空白处右键先看 targetedURL，拿不到再问 Finder
-    private func resolveWorkDirectory(_ command: PendingCommand) -> URL? {
-        let fileManager = FileManager.default
-
-        func asDirectory(_ path: String?) -> URL? {
-            guard let path = path, !path.isEmpty else { return nil }
-            var isDirectory: ObjCBool = false
-            guard fileManager.fileExists(atPath: path, isDirectory: &isDirectory) else { return nil }
+    func resolveWorkDirectory(_ command: PendingCommand) -> URL? {
+        func asPlainDirectory(_ path: String?) -> URL? {
+            guard let path, ConfigStore.entryExists(atPath: path) else { return nil }
             let url = URL(fileURLWithPath: path)
-            return isDirectory.boolValue ? url : url.deletingLastPathComponent()
+            // .app / .pages / .xcodeproj 等包目录视为文件，取其所在父目录，避免破坏包签名
+            return ToolboxCatalog.isDirectoryURL(url) ? url : url.deletingLastPathComponent()
         }
 
         let isContainer = command.isContainer ?? false
         if !isContainer {
             for path in command.selectedPaths ?? [] {
-                if let directory = asDirectory(path) { return directory }
+                if let directory = asPlainDirectory(path) { return directory }
             }
         }
-        if let directory = asDirectory(command.targetedPath) { return directory }
+        if let directory = asPlainDirectory(command.targetedPath) { return directory }
         if isContainer {
             for path in command.selectedPaths ?? [] {
-                if let directory = asDirectory(path) { return directory }
+                if let directory = asPlainDirectory(path) { return directory }
             }
         }
-        if let path = finderInsertionLocation(), let directory = asDirectory(path) {
+        if let path = finderInsertionLocation(), let directory = asPlainDirectory(path) {
             return directory
         }
         return nil
     }
 
-    // 空白处右键 targetedURL 经常是 nil，用 AppleScript 取 Finder 当前窗口的目录
     private func finderInsertionLocation() -> String? {
-        let result = Shell.run("/usr/bin/osascript", [
-            "-e", "tell application \"Finder\" to get POSIX path of (insertion location as alias)",
-        ])
+        let result = AppleScriptRunner.run(
+            "tell application \"Finder\" to get POSIX path of (insertion location as alias)",
+            timeout: 8
+        )
         guard result.status == 0 else {
             AppLog.write("查询访达当前目录失败: status=\(result.status) out=\(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
             return nil
@@ -644,135 +549,12 @@ final class AppModel: ObservableObject {
         return path.isEmpty ? nil : path
     }
 
-    private func createFile(in directory: URL, ext: String, templatePath: String?, autoOpen: Bool) {
-        let fileManager = FileManager.default
-        let suffix = ext.isEmpty ? "" : ".\(ext)"
-        var name = "未命名\(suffix)"
-        var counter = 2
-        while fileManager.fileExists(atPath: directory.appendingPathComponent(name).path) {
-            name = "未命名 \(counter)\(suffix)"
-            counter += 1
-        }
-        let destination = directory.appendingPathComponent(name)
-
-        do {
-            if let templateURL = resolveTemplateURL(templatePath), fileManager.fileExists(atPath: templateURL.path) {
-                try fileManager.copyItem(at: templateURL, to: destination)
-            } else if !fileManager.createFile(atPath: destination.path, contents: Data(), attributes: nil) {
-                AppLog.write("新建文件失败: 无法创建 \(destination.path)")
-                return
-            }
-            AppLog.write("新建文件: \(destination.path)")
-            if autoOpen {
-                _ = Shell.run("/usr/bin/open", [destination.path])
-            }
-        } catch {
-            AppLog.write("新建文件失败: \(destination.path) \(error.localizedDescription)")
-        }
-    }
-
-    // 弹出系统存储面板，在当前目录新建文件
-    private func createFileViaPanel(in directory: URL, autoOpen: Bool) {
-        let panel = NSSavePanel()
-        panel.title = "新建文件"
-        panel.prompt = "存储"
-        panel.directoryURL = directory
-        panel.nameFieldStringValue = "未命名"
-        panel.canCreateDirectories = true
-        panel.delegate = savePanelDelegate
-        if #available(macOS 15.0, *) {
-            panel.showsContentTypes = true
-        }
-
-        var contentTypes: [UTType] = []
-        var seen = Set<String>()
-        for type in config.newFileTypes where type.enabled {
-            let ext = type.ext.trimmingCharacters(in: .whitespaces)
-            guard !ext.isEmpty, let ut = UTType(filenameExtension: ext), !seen.contains(ut.identifier) else { continue }
-            seen.insert(ut.identifier)
-            contentTypes.append(ut)
-        }
-        panel.allowedContentTypes = contentTypes.isEmpty ? [.plainText] : contentTypes
-
-        NSApp.activate(ignoringOtherApps: true)
-        guard panel.runModal() == .OK, let url = panel.url else {
-            AppLog.write("窗口新建文件: 取消")
-            return
-        }
-
-        let matched = config.newFileTypes.first {
-            $0.ext.caseInsensitiveCompare(url.pathExtension) == .orderedSame
-        }
-        let fileManager = FileManager.default
-        do {
-            if fileManager.fileExists(atPath: url.path) {
-                try fileManager.removeItem(at: url)
-            }
-            if let templateURL = resolveTemplateURL(matched?.templatePath), fileManager.fileExists(atPath: templateURL.path) {
-                try fileManager.copyItem(at: templateURL, to: url)
-            } else if !fileManager.createFile(atPath: url.path, contents: Data(), attributes: nil) {
-                AppLog.write("新建文件失败: 无法创建 \(url.path)")
-                return
-            }
-            AppLog.write("新建文件(窗口): \(url.path)")
-            if autoOpen {
-                _ = Shell.run("/usr/bin/open", [url.path])
-            }
-        } catch {
-            AppLog.write("新建文件失败: \(url.path) \(error.localizedDescription)")
-        }
-    }
-
-    // builtin:xxx 指向 App 包里自带的模板，其他按普通路径处理
-    private func resolveTemplateURL(_ templatePath: String?) -> URL? {
-        guard let raw = templatePath, !raw.isEmpty else { return nil }
-        if raw.hasPrefix("builtin:") {
-            let name = String(raw.dropFirst("builtin:".count))
-            return Bundle.main.resourceURL?.appendingPathComponent(name)
-        }
-        return URL(fileURLWithPath: raw)
-    }
-
-    private func copyPath(_ command: PendingCommand) {
-        var paths = (command.selectedPaths ?? []).filter { !$0.isEmpty }
-        if paths.isEmpty, let directory = resolveWorkDirectory(command) {
-            paths = [directory.path]
-        }
-        guard !paths.isEmpty else {
-            AppLog.write("拷贝路径失败: 无目标")
-            return
-        }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(paths.joined(separator: "\n"), forType: .string)
-        AppLog.write("拷贝路径: \(paths.joined(separator: " | "))")
-    }
-
-    private func addCommonDirectory(_ command: PendingCommand) {
-        guard let directory = resolveWorkDirectory(command) else {
-            AppLog.write("添加到常用目录失败: 无法确定目录")
-            return
-        }
-        let path = directory.path
-        let name = directory.lastPathComponent
-        DispatchQueue.main.async {
-            if self.config.commonDirs.contains(where: { $0.path == path }) {
-                AppLog.write("添加到常用目录: 已存在 \(path)")
-                NSSound.beep()
-                return
-            }
-            self.config.commonDirs.append(CommonDir(name: name.isEmpty ? path : name, path: path))
-            AppLog.write("添加到常用目录: \(path)")
-        }
-    }
-
     // MARK: - 扩展状态与管理
 
     func refreshExtensionState() {
         let bundleID = extensionBundleID
         DispatchQueue.global().async {
-            // pluginkit -m 能读到就直接采用，读不到就用本地记住的状态
-            let listed = Shell.run("/usr/bin/pluginkit", ["-m", "-i", bundleID]).output
+            let listed = Shell.run("/usr/bin/pluginkit", ["-m", "-i", bundleID], timeout: 10).output
             var detected: Bool?
             for line in listed.split(separator: "\n") {
                 let text = line.trimmingCharacters(in: .whitespaces)
@@ -787,18 +569,20 @@ final class AppModel: ObservableObject {
     }
 
     func enableExtension() {
+        guard !isExtensionBusy else { return }
+        isExtensionBusy = true
         let appex = extensionBundlePath
         let bundleID = extensionBundleID
         DispatchQueue.global().async {
-            _ = Shell.run("/usr/bin/pluginkit", ["-a", appex])
-            let use = Shell.run("/usr/bin/pluginkit", ["-e", "use", "-i", bundleID])
+            _ = Shell.run("/usr/bin/pluginkit", ["-a", appex], timeout: 15)
+            let use = Shell.run("/usr/bin/pluginkit", ["-e", "use", "-i", bundleID], timeout: 15)
             let ok = use.status == 0
             AppLog.write("启用扩展: status=\(use.status) out=\(use.output.trimmingCharacters(in: .whitespacesAndNewlines))")
             if ok {
-                // 重启 Finder 让扩展马上加载
-                _ = Shell.run("/usr/bin/killall", ["Finder"])
+                _ = Shell.run("/usr/bin/killall", ["Finder"], timeout: 10)
             }
             DispatchQueue.main.async {
+                self.isExtensionBusy = false
                 if ok {
                     UserDefaults.standard.set(true, forKey: self.extensionEnabledKey)
                     self.extensionState = "已启用"
@@ -812,12 +596,15 @@ final class AppModel: ObservableObject {
     }
 
     func disableExtension() {
+        guard !isExtensionBusy else { return }
+        isExtensionBusy = true
         let bundleID = extensionBundleID
         DispatchQueue.global().async {
-            let result = Shell.run("/usr/bin/pluginkit", ["-e", "ignore", "-i", bundleID])
+            let result = Shell.run("/usr/bin/pluginkit", ["-e", "ignore", "-i", bundleID], timeout: 15)
             let ok = result.status == 0
             AppLog.write("停用扩展: status=\(result.status) out=\(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
             DispatchQueue.main.async {
+                self.isExtensionBusy = false
                 if ok {
                     UserDefaults.standard.set(false, forKey: self.extensionEnabledKey)
                     self.extensionState = "未启用"
@@ -831,19 +618,34 @@ final class AppModel: ObservableObject {
     }
 
     func restartFinder() {
+        guard !isExtensionBusy else { return }
+        isExtensionBusy = true
         DispatchQueue.global().async {
-            _ = Shell.run("/usr/bin/killall", ["Finder"])
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.refreshExtensionState() }
+            _ = Shell.run("/usr/bin/killall", ["Finder"], timeout: 10)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                self.isExtensionBusy = false
+                self.refreshExtensionState()
+            }
         }
     }
 
-    func openSystemExtensionSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.ExtensionsPreferences") {
-            NSWorkspace.shared.open(url)
+    // MARK: - 设置页配置管理辅助
+
+    func addBlacklistDirectoriesViaPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "加入黑名单"
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls where !config.blacklistedDirs.contains(url.path) {
+            config.blacklistedDirs.append(url.path)
         }
     }
 
-    // MARK: - 常用目录
+    func removeBlacklistDir(_ path: String) {
+        config.blacklistedDirs.removeAll { $0 == path }
+    }
 
     func addCommonDirectoriesViaPanel() {
         let panel = NSOpenPanel()
@@ -853,7 +655,8 @@ final class AppModel: ObservableObject {
         panel.prompt = "添加"
         guard panel.runModal() == .OK else { return }
         for url in panel.urls where !config.commonDirs.contains(where: { $0.path == url.path }) {
-            config.commonDirs.append(CommonDir(name: url.lastPathComponent, path: url.path))
+            let name = url.lastPathComponent
+            config.commonDirs.append(CommonDir(name: name.isEmpty ? url.path : name, path: url.path))
         }
     }
 
@@ -861,10 +664,153 @@ final class AppModel: ObservableObject {
         config.commonDirs.removeAll { $0.id == id }
     }
 
-    // MARK: - 新建文件类型
+    func addSendToDirectoriesViaPanel(isMove: Bool) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "添加"
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            let list = isMove ? config.moveToDirs : config.copyToDirs
+            guard !list.contains(where: { $0.path == url.path }) else { continue }
+            let name = url.lastPathComponent
+            let entry = CommonDir(name: name.isEmpty ? url.path : name, path: url.path)
+            if isMove {
+                config.moveToDirs.append(entry)
+            } else {
+                config.copyToDirs.append(entry)
+            }
+        }
+    }
 
-    func addFileType() {
-        config.newFileTypes.append(NewFileType(name: "自定义 (.new)", ext: "new"))
+    func removeSendToDir(id: UUID, isMove: Bool) {
+        if isMove {
+            config.moveToDirs.removeAll { $0.id == id }
+        } else {
+            config.copyToDirs.removeAll { $0.id == id }
+        }
+    }
+
+    func importCustomFolderIconViaPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.image, .icns]
+        panel.prompt = "导入图标"
+        guard panel.runModal() == .OK else { return }
+
+        let urls = panel.urls
+        let dir = ConfigStore.customIconsDirectoryURL
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let fm = FileManager.default
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            var imported: [FolderIconItem] = []
+            var failures: [String] = []
+            for url in urls {
+                guard let image = NSImage(contentsOf: url),
+                      let pngData = self.renderSquareIconPNG(from: image, size: 512) else {
+                    failures.append("无法解析图片：\(url.lastPathComponent)")
+                    continue
+                }
+                let key = "custom-\(UUID().uuidString)"
+                let dest = dir.appendingPathComponent("\(key).png")
+                do {
+                    try pngData.write(to: dest, options: .atomic)
+                    let name = url.deletingPathExtension().lastPathComponent
+                    imported.append(FolderIconItem(
+                        key: key,
+                        name: name.isEmpty ? "自定义图标" : name,
+                        imagePath: dest.path,
+                        enabled: true
+                    ))
+                } catch {
+                    failures.append("保存 \(url.lastPathComponent) 失败：\(error.localizedDescription)")
+                }
+            }
+            DispatchQueue.main.async {
+                if !imported.isEmpty {
+                    self.config.folderIcons.append(contentsOf: imported)
+                    self.assetRefreshToken &+= 1
+                }
+                if !failures.isEmpty {
+                    self.showErrorAlert(title: "导入图标失败", message: failures.prefix(5).joined(separator: "\n"))
+                }
+            }
+        }
+    }
+
+    func removeFolderIcon(id: UUID) {
+        guard let item = config.folderIcons.first(where: { $0.id == id }) else { return }
+        if !item.isBuiltin {
+            removeCustomIconFileIfOwned(item.imagePath)
+            UIAssetCache.shared.evictFolderIconPreview(for: item.imagePath)
+        }
+        config.folderIcons.removeAll { $0.id == id }
+        assetRefreshToken &+= 1
+    }
+
+    // 恢复默认文件夹图标并清理 CustomIcons 目录里已导入的 PNG
+    func resetFolderIconsToDefault() {
+        for item in config.folderIcons where !item.isBuiltin {
+            removeCustomIconFileIfOwned(item.imagePath)
+            UIAssetCache.shared.evictFolderIconPreview(for: item.imagePath)
+        }
+        config.folderIcons = BuiltinFolderIcons.defaultItems
+        assetRefreshToken &+= 1
+    }
+
+    private func removeCustomIconFileIfOwned(_ imagePath: String) {
+        let customRoot = ConfigStore.customIconsDirectoryURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let rootPrefix = customRoot.hasSuffix("/") ? customRoot : customRoot + "/"
+        let resolved = URL(fileURLWithPath: imagePath).resolvingSymlinksInPath().standardizedFileURL.path
+        guard resolved.hasPrefix(rootPrefix) else { return }
+        try? FileManager.default.removeItem(atPath: resolved)
+    }
+
+    func addCustomOpenAppViaPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.prompt = "添加应用"
+        guard panel.runModal() == .OK else { return }
+
+        for url in panel.urls {
+            guard !config.customOpenApps.contains(where: { $0.appPath == url.path }) else { continue }
+            let bundle = Bundle(url: url)
+            let displayName = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+                ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+                ?? url.deletingPathExtension().lastPathComponent
+            let bundleID = bundle?.bundleIdentifier
+            let lowerName = displayName.lowercased()
+            let looksTerminal = lowerName.contains("terminal") || lowerName.contains("iterm")
+                || lowerName.contains("kitty") || lowerName.contains("wezterm")
+                || lowerName.contains("alacritty") || lowerName.contains("ghostty")
+                || lowerName.contains("warp")
+            config.customOpenApps.append(CustomOpenApp(
+                name: "进入 \(displayName)",
+                appPath: url.path,
+                bundleID: bundleID,
+                isTerminal: looksTerminal,
+                enabled: true
+            ))
+        }
+    }
+
+    func removeCustomOpenApp(id: UUID) {
+        config.customOpenApps.removeAll { $0.id == id }
+    }
+
+    @discardableResult
+    func addFileType() -> UUID {
+        let item = NewFileType(name: "自定义 (.new)", ext: "new")
+        config.newFileTypes.append(item)
+        return item.id
     }
 
     func removeFileType(id: UUID) {
@@ -890,7 +836,34 @@ final class AppModel: ObservableObject {
     }
 
     func resetDefaults() {
+        resetFolderIconsToDefault()
         config = .default
+    }
+
+    private func renderSquareIconPNG(from image: NSImage, size: Int) -> Data? {
+        // 显式请求 512x512 尺寸，避免多分辨率 .icns 误取 16x16 低清图
+        var proposed = NSRect(x: 0, y: 0, width: size, height: size)
+        guard let cg = image.cgImage(forProposedRect: &proposed, context: nil, hints: nil),
+              cg.width > 0, cg.height > 0 else {
+            return nil
+        }
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil,
+                  width: size,
+                  height: size,
+                  bitsPerComponent: 8,
+                  bytesPerRow: 0,
+                  space: colorSpace,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+        ctx.interpolationQuality = .high
+        let scale = CGFloat(size) * 0.92 / CGFloat(max(cg.width, cg.height))
+        let w = CGFloat(cg.width) * scale
+        let h = CGFloat(cg.height) * scale
+        ctx.draw(cg, in: CGRect(x: (CGFloat(size) - w) / 2, y: (CGFloat(size) - h) / 2, width: w, height: h))
+        guard let out = ctx.makeImage() else { return nil }
+        return NSBitmapImageRep(cgImage: out).representation(using: .png, properties: [:])
     }
 }
 
@@ -898,33 +871,5 @@ final class AppModel: ObservableObject {
 final class SavePanelDelegate: NSObject, NSOpenSavePanelDelegate {
     func panel(_ sender: Any, displayNameFor type: UTType) -> String? {
         type.preferredFilenameExtension
-    }
-}
-
-struct ShellResult {
-    let output: String
-    let status: Int32
-}
-
-enum Shell {
-    // 同步跑一个命令，stderr 一起收回来
-    static func run(_ executable: String, _ arguments: [String], workingDirectory: URL? = nil) -> ShellResult {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        if let workingDirectory {
-            process.currentDirectoryURL = workingDirectory
-        }
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-        do {
-            try process.run()
-        } catch {
-            return ShellResult(output: "SHELL_ERROR(\(executable)): \(error.localizedDescription)", status: -1)
-        }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return ShellResult(output: String(data: data, encoding: .utf8) ?? "", status: process.terminationStatus)
     }
 }

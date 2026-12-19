@@ -1,0 +1,158 @@
+import AppKit
+import Foundation
+import UniformTypeIdentifiers
+
+// MARK: - 新建文件与模板服务
+
+extension AppModel {
+    func createFile(in directory: URL, ext: String, templatePath: String?, snapshot: RightyConfig) {
+        let fileManager = FileManager.default
+        let cleanExt = NewFileType.normalizeExt(ext)
+        let suffix = cleanExt.isEmpty ? "" : ".\(cleanExt)"
+        var name = "未命名\(suffix)"
+        var counter = 2
+        while ConfigStore.entryExists(atPath: directory.appendingPathComponent(name).path) {
+            name = "未命名 \(counter)\(suffix)"
+            counter += 1
+        }
+        let destination = directory.appendingPathComponent(name)
+
+        do {
+            if let templateURL = resolveTemplateURL(templatePath) {
+                if fileManager.fileExists(atPath: templateURL.path) {
+                    try fileManager.copyItem(at: templateURL, to: destination)
+                    normalizeCreatedFileMetadata(at: destination)
+                } else {
+                    AppLog.write("新建文件提示: 模板不存在，改为创建空文件 template=\(templateURL.path)")
+                    try Data().write(to: destination, options: .withoutOverwriting)
+                }
+            } else {
+                try Data().write(to: destination, options: .withoutOverwriting)
+            }
+            AppLog.write("新建文件: \(destination.path)")
+            if snapshot.autoOpenCreatedFile {
+                DispatchQueue.main.async {
+                    NSWorkspace.shared.open(destination)
+                }
+            } else if snapshot.autoRenameCreatedFile {
+                selectAndBeginRenameInFinder(destination)
+            }
+        } catch {
+            AppLog.write("新建文件失败: \(destination.path) \(error.localizedDescription)")
+            showErrorAlert(title: "新建文件失败", message: "\(destination.lastPathComponent)：\(error.localizedDescription)")
+        }
+    }
+
+    // 复制模板后重置时间戳并补上写权限
+    private func normalizeCreatedFileMetadata(at url: URL) {
+        let fm = FileManager.default
+        let now = Date()
+        var attrs: [FileAttributeKey: Any] = [.modificationDate: now, .creationDate: now]
+        if let currentMode = (try? fm.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.uint16Value,
+           (currentMode & 0o200) == 0 {
+            attrs[.posixPermissions] = NSNumber(value: currentMode | 0o200)
+        }
+        try? fm.setAttributes(attrs, ofItemAtPath: url.path)
+    }
+
+    // 在访达里选中新文件并按回车进入重命名
+    func selectAndBeginRenameInFinder(_ url: URL) {
+        let renameScript = """
+        on run argv
+            set targetPath to item 1 of argv
+            tell application "Finder"
+                activate
+                select (POSIX file targetPath as alias)
+            end tell
+            delay 0.12
+            tell application "System Events"
+                tell process "Finder"
+                    key code 36
+                end tell
+            end tell
+        end run
+        """
+        let res = AppleScriptRunner.run(renameScript, arguments: [url.path])
+        if res.status != 0 {
+            let selectOnlyScript = """
+            on run argv
+                set targetPath to item 1 of argv
+                tell application "Finder"
+                    select (POSIX file targetPath as alias)
+                end tell
+            end run
+            """
+            _ = AppleScriptRunner.run(selectOnlyScript, arguments: [url.path])
+            AppLog.write("自动开始重命名提示: 需要辅助功能权限或被拦截 out=\(res.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+    }
+
+    // 弹出系统存储面板新建文件
+    func createFileViaPanel(in directory: URL, snapshot: RightyConfig) {
+        let panel = NSSavePanel()
+        panel.title = "新建文件"
+        panel.prompt = "存储"
+        panel.directoryURL = directory
+        panel.nameFieldStringValue = "未命名"
+        panel.canCreateDirectories = true
+        panel.delegate = savePanelDelegate
+        if #available(macOS 15.0, *) {
+            panel.showsContentTypes = true
+        }
+
+        var contentTypes: [UTType] = []
+        var seen = Set<String>()
+        for type in snapshot.newFileTypes where type.enabled {
+            let ext = type.normalizedExt
+            guard !ext.isEmpty, let ut = UTType(filenameExtension: ext), !seen.contains(ut.identifier) else { continue }
+            seen.insert(ut.identifier)
+            contentTypes.append(ut)
+        }
+        panel.allowedContentTypes = contentTypes.isEmpty ? [.plainText] : contentTypes
+
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else {
+            AppLog.writeAsync("窗口新建文件: 取消")
+            return
+        }
+
+        let matched = snapshot.newFileTypes.first {
+            $0.normalizedExt.caseInsensitiveCompare(url.pathExtension) == .orderedSame
+        }
+        let fileManager = FileManager.default
+        let tempURL = url.deletingLastPathComponent()
+            .appendingPathComponent(".righty-new-\(UUID().uuidString)")
+        do {
+            if let templateURL = resolveTemplateURL(matched?.templatePath), fileManager.fileExists(atPath: templateURL.path) {
+                try fileManager.copyItem(at: templateURL, to: tempURL)
+                normalizeCreatedFileMetadata(at: tempURL)
+            } else {
+                try Data().write(to: tempURL, options: .atomic)
+            }
+
+            if ConfigStore.entryExists(atPath: url.path) {
+                _ = try fileManager.replaceItemAt(url, withItemAt: tempURL)
+            } else {
+                try fileManager.moveItem(at: tempURL, to: url)
+            }
+            AppLog.writeAsync("新建文件(窗口): \(url.path)")
+            if snapshot.autoOpenCreatedFile {
+                NSWorkspace.shared.open(url)
+            }
+        } catch {
+            try? fileManager.removeItem(at: tempURL)
+            AppLog.writeAsync("新建文件失败: \(url.path) \(error.localizedDescription)")
+            showErrorAlert(title: "新建文件失败", message: "\(url.lastPathComponent)：\(error.localizedDescription)")
+        }
+    }
+
+    // builtin:xxx 指向 App 包里自带的模板，其他按普通路径处理
+    func resolveTemplateURL(_ templatePath: String?) -> URL? {
+        guard let raw = templatePath, !raw.isEmpty else { return nil }
+        if raw.hasPrefix("builtin:") {
+            let name = String(raw.dropFirst("builtin:".count))
+            return Bundle.main.resourceURL?.appendingPathComponent(name)
+        }
+        return URL(fileURLWithPath: raw)
+    }
+}

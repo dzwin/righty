@@ -1,0 +1,139 @@
+import Darwin
+import Foundation
+
+struct ShellResult: Equatable {
+    let output: String
+    let status: Int32
+    let timedOut: Bool
+
+    init(output: String, status: Int32, timedOut: Bool = false) {
+        self.output = output
+        self.status = status
+        self.timedOut = timedOut
+    }
+}
+
+// 带超时和异步管道读取的外部命令封装
+enum Shell {
+    private static let readQueue = DispatchQueue(
+        label: "com.dzwin.righty.shell.reader",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    static func run(
+        _ executable: String,
+        _ arguments: [String],
+        workingDirectory: URL? = nil,
+        timeout: TimeInterval = 30,
+        stdinData: Data? = nil
+    ) -> ShellResult {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        if let workingDirectory {
+            process.currentDirectoryURL = workingDirectory
+        }
+
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+
+        var inPipe: Pipe?
+        if stdinData != nil {
+            let p = Pipe()
+            process.standardInput = p
+            inPipe = p
+        } else {
+            // 绑定 /dev/null，避免子进程等 stdin 阻塞
+            process.standardInput = FileHandle.nullDevice
+        }
+
+        let exitSemaphore = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in
+            exitSemaphore.signal()
+        }
+
+        do {
+            try process.run()
+        } catch {
+            return ShellResult(output: "SHELL_ERROR(\(executable)): \(error.localizedDescription)", status: -1)
+        }
+
+        if let data = stdinData, let inPipe {
+            try? inPipe.fileHandleForReading.close()
+            if !data.isEmpty {
+                try? inPipe.fileHandleForWriting.write(contentsOf: data)
+            }
+            try? inPipe.fileHandleForWriting.close()
+        }
+
+        // 关闭父进程写端并异步读完管道，防止输出超过 64KB 缓冲区时卡住
+        try? pipe.fileHandleForWriting.close()
+        let readGroup = DispatchGroup()
+        let dataLock = NSLock()
+        var collectedData = Data()
+        readGroup.enter()
+        readQueue.async {
+            let chunk = pipe.fileHandleForReading.readDataToEndOfFile()
+            dataLock.lock()
+            collectedData = chunk
+            dataLock.unlock()
+            readGroup.leave()
+        }
+
+        func snapshotOutput() -> String {
+            dataLock.lock()
+            let copy = collectedData
+            dataLock.unlock()
+            return String(data: copy, encoding: .utf8) ?? ""
+        }
+
+        let waitResult: DispatchTimeoutResult
+        if timeout > 0 {
+            waitResult = exitSemaphore.wait(timeout: .now() + timeout)
+        } else {
+            exitSemaphore.wait()
+            waitResult = .success
+        }
+
+        if waitResult == .timedOut {
+            let pid = process.processIdentifier
+            process.terminate()
+            if exitSemaphore.wait(timeout: .now() + 0.5) == .timedOut && pid > 0 {
+                kill(pid, SIGKILL)
+                _ = exitSemaphore.wait(timeout: .now() + 0.5)
+            }
+            if readGroup.wait(timeout: .now() + 1.0) == .timedOut {
+                try? pipe.fileHandleForReading.close()
+            }
+            let partial = snapshotOutput()
+            return ShellResult(
+                output: partial.isEmpty ? "命令执行超时（>\(Int(timeout))s）：\(executable)" : partial,
+                status: -2,
+                timedOut: true
+            )
+        }
+
+        if readGroup.wait(timeout: .now() + 2.0) == .timedOut {
+            try? pipe.fileHandleForReading.close()
+        }
+        return ShellResult(
+            output: snapshotOutput(),
+            status: process.terminationStatus,
+            timedOut: false
+        )
+    }
+}
+
+// 通过 `on run argv` 传参执行 AppleScript，避免拼接路径字符串带来的转义问题
+enum AppleScriptRunner {
+    static func run(_ script: String, arguments: [String] = [], timeout: TimeInterval = 15) -> ShellResult {
+        var args = ["-e", script]
+        if !arguments.isEmpty {
+            args.append("--")
+            args.append(contentsOf: arguments)
+        }
+        return Shell.run("/usr/bin/osascript", args, timeout: timeout)
+    }
+}

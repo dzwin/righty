@@ -6,6 +6,209 @@ struct CommonDir: Codable, Identifiable, Hashable {
     var path: String
 }
 
+struct FolderIconItem: Codable, Identifiable, Hashable {
+    var id: UUID = UUID()
+    var key: String
+    var name: String
+    // builtin:<key> 指向内置 512px PNG，其余为 CustomIcons/ 下的绝对路径
+    var imagePath: String
+    var enabled: Bool = true
+
+    var isBuiltin: Bool {
+        imagePath.hasPrefix("builtin:")
+    }
+}
+
+enum TerminalOpenMode: String, Codable, CaseIterable, Identifiable, Hashable {
+    case newWindow
+    case newTab
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .newWindow: return "在新窗口里打开"
+        case .newTab: return "在新标签页里打开"
+        }
+    }
+}
+
+struct CustomOpenApp: Codable, Identifiable, Hashable {
+    var id: UUID = UUID()
+    var name: String
+    var appPath: String
+    var bundleID: String?
+    var isTerminal: Bool = false
+    var terminalOpenMode: TerminalOpenMode = .newTab
+    var enabled: Bool = true
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        appPath: String,
+        bundleID: String? = nil,
+        isTerminal: Bool = false,
+        terminalOpenMode: TerminalOpenMode = .newTab,
+        enabled: Bool = true
+    ) {
+        self.id = id
+        self.name = name
+        self.appPath = appPath
+        self.bundleID = bundleID
+        self.isTerminal = isTerminal
+        self.terminalOpenMode = terminalOpenMode
+        self.enabled = enabled
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, appPath, bundleID, isTerminal, terminalOpenMode, enabled
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decode(String.self, forKey: .name)
+        appPath = try c.decode(String.self, forKey: .appPath)
+        bundleID = try c.decodeIfPresent(String.self, forKey: .bundleID)
+        isTerminal = try c.decodeIfPresent(Bool.self, forKey: .isTerminal) ?? false
+        terminalOpenMode = try c.decodeIfPresent(TerminalOpenMode.self, forKey: .terminalOpenMode) ?? .newTab
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+    }
+}
+
+enum AppAppearance: String, Codable, CaseIterable, Identifiable, Hashable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色玻璃"
+        case .dark: return "深色玻璃"
+        }
+    }
+}
+
+enum DiskScope: String, Codable, CaseIterable, Identifiable {
+    case systemOnly
+    case systemAndExternal
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .systemOnly: return "仅系统磁盘"
+        case .systemAndExternal: return "系统磁盘 + 外接磁盘"
+        }
+    }
+}
+
+enum CloudTriggerModifier: String, Codable, CaseIterable, Identifiable, Hashable {
+    case shift
+    case option
+    case control
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .shift: return "Shift (⇧)"
+        case .option: return "Option (⌥)"
+        case .control: return "Control (⌃)"
+        }
+    }
+}
+
+struct CloudMenuConfig: Codable, Equatable {
+    var enableModifierRightClick: Bool = false
+    var modifier: CloudTriggerModifier = .shift
+    var enableMiddleClick: Bool = false
+
+    var isAnyEnabled: Bool {
+        enableModifierRightClick || enableMiddleClick
+    }
+
+    init(
+        enableModifierRightClick: Bool = false,
+        modifier: CloudTriggerModifier = .shift,
+        enableMiddleClick: Bool = false
+    ) {
+        self.enableModifierRightClick = enableModifierRightClick
+        self.modifier = modifier
+        self.enableMiddleClick = enableMiddleClick
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enableModifierRightClick, modifier, enableMiddleClick
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enableModifierRightClick = try c.decodeIfPresent(Bool.self, forKey: .enableModifierRightClick) ?? false
+        modifier = try c.decodeIfPresent(CloudTriggerModifier.self, forKey: .modifier) ?? .shift
+        enableMiddleClick = try c.decodeIfPresent(Bool.self, forKey: .enableMiddleClick) ?? false
+    }
+}
+
+struct MenuGroupingConfig: Codable, Equatable {
+    var mergeFileOperations: Bool = false
+    var mergeImageConversion: Bool = true
+    var mergeOpenInApp: Bool = true
+    var mergeArchive: Bool = false
+
+    init(
+        mergeFileOperations: Bool = false,
+        mergeImageConversion: Bool = true,
+        mergeOpenInApp: Bool = true,
+        mergeArchive: Bool = false
+    ) {
+        self.mergeFileOperations = mergeFileOperations
+        self.mergeImageConversion = mergeImageConversion
+        self.mergeOpenInApp = mergeOpenInApp
+        self.mergeArchive = mergeArchive
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case mergeFileOperations, mergeImageConversion, mergeOpenInApp, mergeArchive
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        mergeFileOperations = try container.decodeIfPresent(Bool.self, forKey: .mergeFileOperations) ?? false
+        mergeImageConversion = try container.decodeIfPresent(Bool.self, forKey: .mergeImageConversion) ?? true
+        mergeOpenInApp = try container.decodeIfPresent(Bool.self, forKey: .mergeOpenInApp) ?? true
+        mergeArchive = try container.decodeIfPresent(Bool.self, forKey: .mergeArchive) ?? false
+    }
+}
+
+enum BuiltinFolderIcons {
+    static let all: [(key: String, name: String)] = [
+        ("app", "应用"),
+        ("apple", "Apple"),
+        ("book", "书本"),
+        ("calendar", "日历"),
+        ("cloud", "云端"),
+        ("code", "代码"),
+        ("design", "设计"),
+        ("document", "文档"),
+        ("download", "下载"),
+        ("favorite", "收藏"),
+        ("mail", "邮件"),
+        ("music", "音乐"),
+        ("picture", "图片"),
+        ("private", "私密"),
+        ("video", "视频"),
+        ("work", "工作"),
+    ]
+
+    static var defaultItems: [FolderIconItem] {
+        all.map { FolderIconItem(key: $0.key, name: $0.name, imagePath: "builtin:\($0.key)") }
+    }
+}
+
 struct NewFileType: Codable, Identifiable, Hashable {
     var id: UUID = UUID()
     var name: String
@@ -13,6 +216,19 @@ struct NewFileType: Codable, Identifiable, Hashable {
     // 为空就建空文件，否则复制模板
     var templatePath: String?
     var enabled: Bool = true
+
+    // 去掉首尾空白和前导点号（如 " .md " -> "md"）
+    var normalizedExt: String {
+        Self.normalizeExt(ext)
+    }
+
+    static func normalizeExt(_ raw: String) -> String {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasPrefix(".") {
+            trimmed.removeFirst()
+        }
+        return trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 struct RightyConfig: Codable, Equatable {
@@ -27,6 +243,38 @@ struct RightyConfig: Codable, Equatable {
     var showCommonDirectoryMenu: Bool
     var confirmPermanentDelete: Bool
     var builtinTypesVersion: Int
+    // v1.1 新增：发送文件到、文件(夹)图标、自定义进入 App、右键菜单分组折叠、剪切隐藏选项
+    var enableCopyToMenu: Bool
+    var enableMoveToMenu: Bool
+    var copyToDirs: [CommonDir]
+    var moveToDirs: [CommonDir]
+    var enableFileIconMenu: Bool
+    var folderIcons: [FolderIconItem]
+    var customOpenApps: [CustomOpenApp]
+    var menuGrouping: MenuGroupingConfig
+    var hideFilesWhenCutting: Bool
+    var autoRenameCreatedFile: Bool
+    var showMenuBarIcon: Bool
+    var diskScope: DiskScope
+    var blacklistedDirs: [String]
+    var terminalOpenModes: [String: TerminalOpenMode]
+    var copyRealPath: Bool
+    var enableSoundFeedback: Bool
+    var cloudMenu: CloudMenuConfig
+    var appearance: AppAppearance
+
+    static let defaultTerminalOpenModes: [String: TerminalOpenMode] = [
+        "terminal": .newWindow,
+        "openITerm2": .newTab,
+        "openGhostty": .newTab,
+        "openWarp": .newTab,
+        "openTabby": .newTab,
+        "openHyper": .newTab,
+    ]
+
+    func terminalOpenMode(for key: String) -> TerminalOpenMode {
+        terminalOpenModes[key] ?? Self.defaultTerminalOpenModes[key] ?? .newTab
+    }
 
     init(
         commonDirs: [CommonDir],
@@ -36,7 +284,25 @@ struct RightyConfig: Codable, Equatable {
         autoOpenCreatedFile: Bool = false,
         showCommonDirectoryMenu: Bool = true,
         confirmPermanentDelete: Bool = true,
-        builtinTypesVersion: Int = RightyConfig.currentBuiltinTypesVersion
+        builtinTypesVersion: Int = RightyConfig.currentBuiltinTypesVersion,
+        enableCopyToMenu: Bool = true,
+        enableMoveToMenu: Bool = true,
+        copyToDirs: [CommonDir]? = nil,
+        moveToDirs: [CommonDir]? = nil,
+        enableFileIconMenu: Bool = true,
+        folderIcons: [FolderIconItem] = BuiltinFolderIcons.defaultItems,
+        customOpenApps: [CustomOpenApp] = [],
+        menuGrouping: MenuGroupingConfig = MenuGroupingConfig(),
+        hideFilesWhenCutting: Bool = false,
+        autoRenameCreatedFile: Bool = false,
+        showMenuBarIcon: Bool = true,
+        diskScope: DiskScope = .systemAndExternal,
+        blacklistedDirs: [String] = [],
+        terminalOpenModes: [String: TerminalOpenMode] = RightyConfig.defaultTerminalOpenModes,
+        copyRealPath: Bool = false,
+        enableSoundFeedback: Bool = false,
+        cloudMenu: CloudMenuConfig = CloudMenuConfig(),
+        appearance: AppAppearance = .system
     ) {
         self.commonDirs = commonDirs
         self.newFileTypes = newFileTypes
@@ -46,24 +312,73 @@ struct RightyConfig: Codable, Equatable {
         self.showCommonDirectoryMenu = showCommonDirectoryMenu
         self.confirmPermanentDelete = confirmPermanentDelete
         self.builtinTypesVersion = builtinTypesVersion
+        self.enableCopyToMenu = enableCopyToMenu
+        self.enableMoveToMenu = enableMoveToMenu
+        self.copyToDirs = copyToDirs ?? Self.defaultSendToDirs()
+        self.moveToDirs = moveToDirs ?? Self.defaultSendToDirs()
+        self.enableFileIconMenu = enableFileIconMenu
+        self.folderIcons = folderIcons
+        self.customOpenApps = customOpenApps
+        self.menuGrouping = menuGrouping
+        self.hideFilesWhenCutting = hideFilesWhenCutting
+        self.autoRenameCreatedFile = autoRenameCreatedFile
+        self.showMenuBarIcon = showMenuBarIcon
+        self.diskScope = diskScope
+        self.blacklistedDirs = blacklistedDirs
+        self.terminalOpenModes = terminalOpenModes
+        self.copyRealPath = copyRealPath
+        self.enableSoundFeedback = enableSoundFeedback
+        self.cloudMenu = cloudMenu
+        self.appearance = appearance
+    }
+
+    static func defaultSendToDirs() -> [CommonDir] {
+        let home = ConfigStore.realHomeDirectory
+        return [
+            CommonDir(name: "桌面", path: home + "/Desktop"),
+            CommonDir(name: "下载", path: home + "/Downloads"),
+            CommonDir(name: "文稿", path: home + "/Documents"),
+        ]
     }
 
     // 旧版本的 config.json 里可能没有新字段，这边按默认值补上
     private enum CodingKeys: String, CodingKey {
         case commonDirs, newFileTypes, toolboxItems, showMenuIcons, autoOpenCreatedFile
         case showCommonDirectoryMenu, confirmPermanentDelete, builtinTypesVersion
+        case enableCopyToMenu, enableMoveToMenu, copyToDirs, moveToDirs
+        case enableFileIconMenu, folderIcons, customOpenApps, menuGrouping, hideFilesWhenCutting
+        case autoRenameCreatedFile, showMenuBarIcon, diskScope, blacklistedDirs
+        case terminalOpenModes, copyRealPath, enableSoundFeedback, cloudMenu, appearance
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        commonDirs = try container.decodeIfPresent([CommonDir].self, forKey: .commonDirs) ?? RightyConfig.default.commonDirs
-        newFileTypes = try container.decodeIfPresent([NewFileType].self, forKey: .newFileTypes) ?? RightyConfig.default.newFileTypes
-        toolboxItems = try container.decodeIfPresent([ToolboxItem].self, forKey: .toolboxItems) ?? RightyConfig.default.toolboxItems
-        showMenuIcons = try container.decodeIfPresent(Bool.self, forKey: .showMenuIcons) ?? true
-        autoOpenCreatedFile = try container.decodeIfPresent(Bool.self, forKey: .autoOpenCreatedFile) ?? false
-        showCommonDirectoryMenu = try container.decodeIfPresent(Bool.self, forKey: .showCommonDirectoryMenu) ?? true
-        confirmPermanentDelete = try container.decodeIfPresent(Bool.self, forKey: .confirmPermanentDelete) ?? true
-        builtinTypesVersion = try container.decodeIfPresent(Int.self, forKey: .builtinTypesVersion) ?? 1
+        commonDirs = (try? container.decodeIfPresent([CommonDir].self, forKey: .commonDirs)) ?? RightyConfig.default.commonDirs
+        newFileTypes = (try? container.decodeIfPresent([NewFileType].self, forKey: .newFileTypes)) ?? RightyConfig.default.newFileTypes
+        toolboxItems = (try? container.decodeIfPresent([ToolboxItem].self, forKey: .toolboxItems)) ?? RightyConfig.default.toolboxItems
+        showMenuIcons = (try? container.decodeIfPresent(Bool.self, forKey: .showMenuIcons)) ?? true
+        autoOpenCreatedFile = (try? container.decodeIfPresent(Bool.self, forKey: .autoOpenCreatedFile)) ?? false
+        showCommonDirectoryMenu = (try? container.decodeIfPresent(Bool.self, forKey: .showCommonDirectoryMenu)) ?? true
+        confirmPermanentDelete = (try? container.decodeIfPresent(Bool.self, forKey: .confirmPermanentDelete)) ?? true
+        builtinTypesVersion = (try? container.decodeIfPresent(Int.self, forKey: .builtinTypesVersion)) ?? 1
+        enableCopyToMenu = (try? container.decodeIfPresent(Bool.self, forKey: .enableCopyToMenu)) ?? true
+        enableMoveToMenu = (try? container.decodeIfPresent(Bool.self, forKey: .enableMoveToMenu)) ?? true
+        copyToDirs = (try? container.decodeIfPresent([CommonDir].self, forKey: .copyToDirs)) ?? Self.defaultSendToDirs()
+        moveToDirs = (try? container.decodeIfPresent([CommonDir].self, forKey: .moveToDirs)) ?? Self.defaultSendToDirs()
+        enableFileIconMenu = (try? container.decodeIfPresent(Bool.self, forKey: .enableFileIconMenu)) ?? true
+        folderIcons = (try? container.decodeIfPresent([FolderIconItem].self, forKey: .folderIcons)) ?? BuiltinFolderIcons.defaultItems
+        customOpenApps = (try? container.decodeIfPresent([CustomOpenApp].self, forKey: .customOpenApps)) ?? []
+        menuGrouping = (try? container.decodeIfPresent(MenuGroupingConfig.self, forKey: .menuGrouping)) ?? MenuGroupingConfig()
+        hideFilesWhenCutting = (try? container.decodeIfPresent(Bool.self, forKey: .hideFilesWhenCutting)) ?? false
+        autoRenameCreatedFile = (try? container.decodeIfPresent(Bool.self, forKey: .autoRenameCreatedFile)) ?? false
+        showMenuBarIcon = (try? container.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon)) ?? true
+        diskScope = (try? container.decodeIfPresent(DiskScope.self, forKey: .diskScope)) ?? .systemAndExternal
+        blacklistedDirs = (try? container.decodeIfPresent([String].self, forKey: .blacklistedDirs)) ?? []
+        terminalOpenModes = (try? container.decodeIfPresent([String: TerminalOpenMode].self, forKey: .terminalOpenModes)) ?? RightyConfig.defaultTerminalOpenModes
+        copyRealPath = (try? container.decodeIfPresent(Bool.self, forKey: .copyRealPath)) ?? false
+        enableSoundFeedback = (try? container.decodeIfPresent(Bool.self, forKey: .enableSoundFeedback)) ?? false
+        cloudMenu = (try? container.decodeIfPresent(CloudMenuConfig.self, forKey: .cloudMenu)) ?? CloudMenuConfig()
+        appearance = (try? container.decodeIfPresent(AppAppearance.self, forKey: .appearance)) ?? .system
     }
 
     func encode(to encoder: Encoder) throws {
@@ -76,40 +391,109 @@ struct RightyConfig: Codable, Equatable {
         try container.encode(showCommonDirectoryMenu, forKey: .showCommonDirectoryMenu)
         try container.encode(confirmPermanentDelete, forKey: .confirmPermanentDelete)
         try container.encode(builtinTypesVersion, forKey: .builtinTypesVersion)
+        try container.encode(enableCopyToMenu, forKey: .enableCopyToMenu)
+        try container.encode(enableMoveToMenu, forKey: .enableMoveToMenu)
+        try container.encode(copyToDirs, forKey: .copyToDirs)
+        try container.encode(moveToDirs, forKey: .moveToDirs)
+        try container.encode(enableFileIconMenu, forKey: .enableFileIconMenu)
+        try container.encode(folderIcons, forKey: .folderIcons)
+        try container.encode(customOpenApps, forKey: .customOpenApps)
+        try container.encode(menuGrouping, forKey: .menuGrouping)
+        try container.encode(hideFilesWhenCutting, forKey: .hideFilesWhenCutting)
+        try container.encode(autoRenameCreatedFile, forKey: .autoRenameCreatedFile)
+        try container.encode(showMenuBarIcon, forKey: .showMenuBarIcon)
+        try container.encode(diskScope, forKey: .diskScope)
+        try container.encode(blacklistedDirs, forKey: .blacklistedDirs)
+        try container.encode(terminalOpenModes, forKey: .terminalOpenModes)
+        try container.encode(copyRealPath, forKey: .copyRealPath)
+        try container.encode(enableSoundFeedback, forKey: .enableSoundFeedback)
+        try container.encode(cloudMenu, forKey: .cloudMenu)
+        try container.encode(appearance, forKey: .appearance)
     }
 
-    // 升级内置类型：按新版默认值调整内置项的勾选，补上缺少的类型，再把内置项排到前面
+    // 版本升级时补齐新增的内置项，保留用户原来的开关和排序
     func mergingNewBuiltinTypes() -> RightyConfig {
-        guard builtinTypesVersion < RightyConfig.currentBuiltinTypesVersion else { return self }
         var merged = self
-        let defaults = RightyConfig.default.newFileTypes
-        let defaultByExt = Dictionary(uniqueKeysWithValues: defaults.map { ($0.ext.lowercased(), $0) })
 
-        for index in merged.newFileTypes.indices {
-            if let type = defaultByExt[merged.newFileTypes[index].ext.lowercased()] {
-                merged.newFileTypes[index].enabled = type.enabled
+        if builtinTypesVersion < RightyConfig.currentBuiltinTypesVersion {
+            let defaults = RightyConfig.default.newFileTypes
+            var existing = Set(merged.newFileTypes.map { $0.normalizedExt.lowercased() })
+            for type in defaults {
+                let key = type.normalizedExt.lowercased()
+                guard !key.isEmpty, !existing.contains(key) else { continue }
+                merged.newFileTypes.append(type)
+                existing.insert(key)
             }
+            // 升级旧配置时给未绑模板的 RTF 项补上内置空白模板
+            for idx in merged.newFileTypes.indices {
+                if merged.newFileTypes[idx].normalizedExt.lowercased() == "rtf",
+                   (merged.newFileTypes[idx].templatePath ?? "").isEmpty {
+                    merged.newFileTypes[idx].templatePath = "builtin:Blank.rtf"
+                }
+            }
+            merged.builtinTypesVersion = RightyConfig.currentBuiltinTypesVersion
         }
 
-        var existing = Set(merged.newFileTypes.map { $0.ext.lowercased() })
-        for type in defaults where !existing.contains(type.ext.lowercased()) {
-            merged.newFileTypes.append(type)
-            existing.insert(type.ext.lowercased())
-        }
-
-        let order = Dictionary(uniqueKeysWithValues: defaults.enumerated().map { ($1.ext.lowercased(), $0) })
-        merged.newFileTypes = merged.newFileTypes.enumerated().sorted { lhs, rhs in
-            let l = order[lhs.element.ext.lowercased()] ?? Int.max
-            let r = order[rhs.element.ext.lowercased()] ?? Int.max
-            return l == r ? lhs.offset < rhs.offset : l < r
-        }.map(\.element)
-
-        merged.builtinTypesVersion = RightyConfig.currentBuiltinTypesVersion
+        merged.toolboxItems = Self.reconcileToolboxItems(merged.toolboxItems)
+        merged.folderIcons = Self.reconcileFolderIcons(merged.folderIcons)
         return merged
     }
 
+    static func reconcileFolderIcons(_ items: [FolderIconItem]) -> [FolderIconItem] {
+        let validBuiltinKeys = Set(BuiltinFolderIcons.all.map(\.key))
+        var seenBuiltin = Set<String>()
+        var result: [FolderIconItem] = []
+
+        for item in items {
+            if item.isBuiltin {
+                guard validBuiltinKeys.contains(item.key), !seenBuiltin.contains(item.key) else { continue }
+                seenBuiltin.insert(item.key)
+                result.append(item)
+            } else {
+                result.append(item)
+            }
+        }
+
+        let defaults = BuiltinFolderIcons.defaultItems
+        for defaultItem in defaults where !seenBuiltin.contains(defaultItem.key) {
+            result.append(defaultItem)
+            seenBuiltin.insert(defaultItem.key)
+        }
+        return result
+    }
+
+    static func reconcileToolboxItems(_ items: [ToolboxItem]) -> [ToolboxItem] {
+        let validKeys = Set(ToolboxCatalog.descriptors.map(\.key))
+        var seen = Set<String>()
+        var result: [ToolboxItem] = []
+
+        for item in items where validKeys.contains(item.key) && !seen.contains(item.key) {
+            seen.insert(item.key)
+            result.append(item)
+        }
+
+        // 将缺失的新增内置工具尽量插在默认前驱之后，保持合理分组位置
+        let defaults = ToolboxCatalog.defaultItems
+        for (defaultIndex, defaultItem) in defaults.enumerated() where !seen.contains(defaultItem.key) {
+            var insertAt = result.endIndex
+            if defaultIndex > 0 {
+                for prevIndex in stride(from: defaultIndex - 1, through: 0, by: -1) {
+                    let prevKey = defaults[prevIndex].key
+                    if let existingIndex = result.firstIndex(where: { $0.key == prevKey }) {
+                        insertAt = existingIndex + 1
+                        break
+                    }
+                }
+            }
+            result.insert(defaultItem, at: insertAt)
+            seen.insert(defaultItem.key)
+        }
+
+        return result
+    }
+
     static var `default`: RightyConfig {
-        let home = NSHomeDirectory()
+        let home = ConfigStore.realHomeDirectory
         return RightyConfig(
             commonDirs: [
                 CommonDir(name: "桌面", path: home + "/Desktop"),
@@ -119,7 +503,7 @@ struct RightyConfig: Codable, Equatable {
             newFileTypes: [
                 // 默认只勾常用的几个
                 NewFileType(name: "文本文件 (.txt)", ext: "txt"),
-                NewFileType(name: "RTF 文档 (.rtf)", ext: "rtf"),
+                NewFileType(name: "RTF 文档 (.rtf)", ext: "rtf", templatePath: "builtin:Blank.rtf"),
                 NewFileType(name: "XML (.xml)", ext: "xml"),
                 NewFileType(name: "Word 文档 (.docx)", ext: "docx", templatePath: "builtin:Blank.docx"),
                 NewFileType(name: "Excel 表格 (.xlsx)", ext: "xlsx", templatePath: "builtin:Blank.xlsx"),
@@ -153,6 +537,12 @@ enum CommandAction: String, Codable {
     case createFile
     case createFileViaPanel
     case toolbox
+    case copyToDirectory
+    case moveToDirectory
+    case pasteCutFiles
+    case setFileIcon
+    case clearFileIcon
+    case openCustomApp
 }
 
 struct PendingCommand: Codable, Equatable {
@@ -161,6 +551,8 @@ struct PendingCommand: Codable, Equatable {
     var ext: String?
     var templatePath: String?
     var toolboxKey: String?
+    var iconPath: String?
+    var isTerminalApp: Bool?
     // 右键时的原始上下文，主程序靠这几个字段找目标目录
     var selectedPaths: [String]?
     var targetedPath: String?
@@ -179,12 +571,31 @@ extension Notification.Name {
 // 扩展跑在沙盒里，NSHomeDirectory() 拿到的是容器目录，所以用 getpwuid 取真实主目录。
 enum ConfigStore {
     static let appFolderName = "Righty"
+    static let mainAppBundleID = "com.dzwin.righty"
+    static let extensionBundleID = "com.dzwin.righty.finder"
+    private static let drainLock = NSLock()
 
-    static var realHomeDirectory: String {
-        if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir {
+    // 用线程安全的 getpwuid_r 取一次真实主目录（扩展沙盒内 NSHomeDirectory() 指向容器）
+    static let realHomeDirectory: String = {
+        var pw = passwd()
+        var result: UnsafeMutablePointer<passwd>?
+        var bufLen = Int(sysconf(_SC_GETPW_R_SIZE_MAX))
+        if bufLen <= 0 { bufLen = 16384 }
+        let buf = UnsafeMutablePointer<CChar>.allocate(capacity: bufLen)
+        defer { buf.deallocate() }
+        if getpwuid_r(getuid(), &pw, buf, bufLen, &result) == 0,
+           result != nil,
+           let dir = pw.pw_dir {
             return String(cString: dir)
         }
         return NSHomeDirectory()
+    }()
+
+    // 用 lstat 判断路径项是否存在，悬空符号链接也能识别
+    static func entryExists(atPath path: String) -> Bool {
+        guard !path.isEmpty else { return false }
+        var st = stat()
+        return lstat(path, &st) == 0
     }
 
     static var directoryURL: URL {
@@ -201,12 +612,35 @@ enum ConfigStore {
         directoryURL.appendingPathComponent("commands", isDirectory: true)
     }
 
+    static var customIconsDirectoryURL: URL {
+        directoryURL.appendingPathComponent("CustomIcons", isDirectory: true)
+    }
+
     static func load() -> RightyConfig {
-        guard let data = try? Data(contentsOf: fileURL),
-              let config = try? JSONDecoder().decode(RightyConfig.self, from: data) else {
-            return .default
+        loadWithStatus().config
+    }
+
+    // 读取配置；JSON 损坏时先备份再回退默认配置，避免直接覆写丢失
+    static func loadWithStatus() -> (config: RightyConfig, needsSave: Bool, didDecode: Bool) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: fileURL.path) else {
+            return (.default, true, true)
         }
-        return config.mergingNewBuiltinTypes()
+        do {
+            let data = try Data(contentsOf: fileURL)
+            let decoded = try JSONDecoder().decode(RightyConfig.self, from: data)
+            let merged = decoded.mergingNewBuiltinTypes()
+            return (merged, merged != decoded, true)
+        } catch {
+            // 备份损坏的 config.json，防止启动自动保存永久擦除用户数据
+            let ts = Int(Date().timeIntervalSince1970)
+            let backupURL = directoryURL.appendingPathComponent("config.json.corrupt-\(ts)")
+            if !fm.fileExists(atPath: backupURL.path) {
+                try? fm.copyItem(at: fileURL, to: backupURL)
+            }
+            AppLog.write("配置解码失败，已备份至 \(backupURL.lastPathComponent) 并回退默认配置: \(error.localizedDescription)")
+            return (.default, false, false)
+        }
     }
 
     static func save(_ config: RightyConfig) {
@@ -236,20 +670,43 @@ enum ConfigStore {
         }
     }
 
-    // 按文件名（时间戳）顺序取走并删除队列里的动作
+    // 按文件名（时间戳）顺序取走并删除队列里的动作（加锁并先原子改名认领，避免并发重复消费）
     static func drainCommands() -> [PendingCommand] {
+        drainLock.lock()
+        defer { drainLock.unlock() }
+
         let fileManager = FileManager.default
         guard let names = try? fileManager.contentsOfDirectory(atPath: commandsDirectoryURL.path) else {
             return []
         }
         var commands: [PendingCommand] = []
-        for name in names.sorted() where name.hasSuffix(".json") {
-            let url = commandsDirectoryURL.appendingPathComponent(name)
-            if let data = try? Data(contentsOf: url),
-               let command = try? JSONDecoder().decode(PendingCommand.self, from: data) {
-                commands.append(command)
+        let now = Date()
+        for name in names.sorted() {
+            // 清理超过 2 分钟未删掉的残留临时队列文件
+            if name.contains(".processing-") {
+                let staleURL = commandsDirectoryURL.appendingPathComponent(name)
+                if let mtime = (try? fileManager.attributesOfItem(atPath: staleURL.path)[.modificationDate]) as? Date,
+                   now.timeIntervalSince(mtime) > 120 {
+                    try? fileManager.removeItem(at: staleURL)
+                }
+                continue
             }
-            try? fileManager.removeItem(at: url)
+            guard name.hasSuffix(".json") else { continue }
+            let sourceURL = commandsDirectoryURL.appendingPathComponent(name)
+            let claimedURL = commandsDirectoryURL.appendingPathComponent("\(name).processing-\(UUID().uuidString)")
+            do {
+                try fileManager.moveItem(at: sourceURL, to: claimedURL)
+            } catch {
+                continue
+            }
+            do {
+                let data = try Data(contentsOf: claimedURL)
+                let command = try JSONDecoder().decode(PendingCommand.self, from: data)
+                commands.append(command)
+            } catch {
+                AppLog.write("动作队列解码失败，已丢弃 \(name): \(error.localizedDescription)")
+            }
+            try? fileManager.removeItem(at: claimedURL)
         }
         return commands
     }

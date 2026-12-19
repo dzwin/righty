@@ -14,13 +14,23 @@ settings:
     CODE_SIGN_IDENTITY: "-"
     DEVELOPMENT_TEAM: ""
     ENABLE_HARDENED_RUNTIME: "NO"
+  configs:
+    Release:
+      # Release 不注入 get-task-allow 调试权限
+      CODE_SIGN_INJECT_BASE_ENTITLEMENTS: "NO"
 targets:
   Righty:
     type: application
     platform: macOS
     sources:
       - path: Righty
+        excludes:
+          - "FolderIcons"
       - path: Shared
+      # 512px 内置文件夹图标保持文件夹引用，避免被压扁或重名冲突
+      - path: Righty/FolderIcons
+        type: folder
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.dzwin.righty
@@ -32,8 +42,8 @@ targets:
       properties:
         CFBundleDisplayName: 小右键
         CFBundleName: 小右键
-        CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSMinimumSystemVersion: "14.0"
         CFBundleLocalizations:
           - zh-Hans
@@ -44,6 +54,14 @@ targets:
         # 菜单栏应用，不显示 Dock 图标
         LSUIElement: true
         NSAppleEventsUsageDescription: 小右键需要通过访达获取当前窗口所在目录，用于在右键位置执行新建文件、进入终端等操作。
+        NSServices:
+          - NSMenuItem:
+              default: 小右键：转换成二维码
+            NSMessage: generateQRCodeService
+            NSPortName: 小右键
+            NSSendTypes:
+              - public.utf8-plain-text
+              - NSStringPboardType
     dependencies:
       - target: RightyExt
         embed: true
@@ -64,24 +82,25 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.dzwin.righty.finder
         PRODUCT_NAME: RightyExt
         SKIP_INSTALL: "YES"
-    # FinderSync 必须带 app-sandbox，不然不会被注册。
-    # 临时例外用来读写用户目录（以后上 App Store 得去掉）。
+    # FinderSync 必须开沙盒；这里只申请全盘只读（读图标/属性）和配置目录读写（入队动作）
     entitlements:
       path: RightyExt/RightyExt.entitlements
       properties:
         com.apple.security.app-sandbox: true
         com.apple.security.files.user-selected.read-write: true
-        com.apple.security.temporary-exception.files.absolute-path.read-write:
+        com.apple.security.temporary-exception.files.absolute-path.read-only:
           - "/"
+        com.apple.security.temporary-exception.files.home-relative-path.read-write:
+          - "/Library/Application Support/Righty/"
     info:
       path: RightyExt/Info.plist
       properties:
         CFBundleDisplayName: 小右键 访达扩展
-        CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSMinimumSystemVersion: "14.0"
-        LSUIElement: true
-        NSPrincipalClass: NSApplication
+        CFBundleLocalizations:
+          - zh-Hans
         NSExtension:
           NSExtensionAttributes: {}
           NSExtensionPointIdentifier: com.apple.FinderSync

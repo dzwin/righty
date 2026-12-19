@@ -1,0 +1,183 @@
+import Foundation
+
+// MARK: - 图片与图标集转换服务
+
+extension AppModel {
+    func convertImages(to format: String, command: PendingCommand, snapshot: RightyConfig) {
+        let images = selectedURLs(command).filter { ToolboxCatalog.isImageURL($0) }
+        guard !images.isEmpty else {
+            AppLog.write("图片转换: 没有选中的图片")
+            return
+        }
+        if format == "webp" && findCWEBPTool() == nil {
+            let msg = "未检测到 cwebp 工具，请在终端执行：\nbrew install webp"
+            AppLog.write("图片转换失败: 未安装 cwebp")
+            showErrorAlert(title: "转为 webp 失败", message: msg)
+            return
+        }
+        var failures: [String] = []
+        for source in images {
+            let parent = source.deletingLastPathComponent()
+            let base = source.deletingPathExtension().lastPathComponent
+            do {
+                let output: URL
+                switch format {
+                case "webp":
+                    output = uniqueURL(in: parent, name: base + ".webp", isDirectory: false)
+                    try convertWithCWEBP(source, destination: output)
+                case "icns":
+                    output = uniqueURL(in: parent, name: base + ".icns", isDirectory: false)
+                    try convertToICNS(source, destination: output)
+                case "iconset":
+                    output = uniqueURL(in: parent, name: base + ".iconset", isDirectory: true)
+                    try convertToMacIconset(source, destination: output)
+                case "appiconset":
+                    output = uniqueURL(in: parent, name: base + ".appiconset", isDirectory: true)
+                    try convertToIOSIconset(source, destination: output)
+                default:
+                    let ext = format == "jpg" ? "jpg" : format
+                    let sipsFormat = format == "jpg" ? "jpeg" : format
+                    output = uniqueURL(in: parent, name: base + "." + ext, isDirectory: false)
+                    try convertWithSips(source, format: sipsFormat, destination: output)
+                }
+                AppLog.write("图片转换: \(source.path) -> \(output.path)")
+            } catch {
+                AppLog.write("图片转换失败: \(source.path) \(error.localizedDescription)")
+                failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+        if !failures.isEmpty {
+            showErrorAlert(title: "图片转换失败", message: failures.prefix(5).joined(separator: "\n"))
+        } else {
+            playCompletionSoundIfEnabled(snapshot: snapshot)
+        }
+    }
+
+    private func convertError(_ message: String) -> NSError {
+        NSError(domain: "Righty", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    func findCWEBPTool() -> String? {
+        let tools = ["/opt/homebrew/bin/cwebp", "/usr/local/bin/cwebp"]
+        return tools.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
+    }
+
+    private func convertWithSips(_ source: URL, format: String, destination: URL, pixelSize: Int? = nil) throws {
+        var args = ["-s", "format", format]
+        if let pixelSize {
+            args += ["-z", "\(pixelSize)", "\(pixelSize)"]
+        }
+        args += [source.path, "--out", destination.path]
+        let result = Shell.run("/usr/bin/sips", args, timeout: 60)
+        guard result.status == 0, FileManager.default.fileExists(atPath: destination.path) else {
+            try? FileManager.default.removeItem(at: destination)
+            let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw convertError(output.isEmpty ? "sips 转换失败" : output)
+        }
+    }
+
+    private func convertWithCWEBP(_ source: URL, destination: URL) throws {
+        guard let tool = findCWEBPTool() else {
+            throw convertError("未安装 cwebp，可执行 brew install webp")
+        }
+        // cwebp 仅直接支持 png/jpg/jpeg/tiff/webp；遇到 HEIC/GIF/BMP/ICNS 等格式先用系统 sips 转为临时 PNG
+        let nativeSupported: Set<String> = ["png", "jpg", "jpeg", "tif", "tiff", "webp"]
+        let ext = source.pathExtension.lowercased()
+        var inputURL = source
+        var tempPNG: URL?
+        defer {
+            if let tempPNG { try? FileManager.default.removeItem(at: tempPNG) }
+        }
+        if !nativeSupported.contains(ext) {
+            let tmp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("righty-webp-\(UUID().uuidString).png")
+            try convertWithSips(source, format: "png", destination: tmp)
+            inputURL = tmp
+            tempPNG = tmp
+        }
+        let result = Shell.run(tool, [inputURL.path, "-quiet", "-o", destination.path], timeout: 60)
+        guard result.status == 0, FileManager.default.fileExists(atPath: destination.path) else {
+            try? FileManager.default.removeItem(at: destination)
+            let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw convertError(output.isEmpty ? "cwebp 转换失败" : output)
+        }
+    }
+
+    private func iconFiles() -> [(name: String, size: Int)] {
+        [
+            ("icon_16x16.png", 16), ("icon_16x16@2x.png", 32),
+            ("icon_32x32.png", 32), ("icon_32x32@2x.png", 64),
+            ("icon_128x128.png", 128), ("icon_128x128@2x.png", 256),
+            ("icon_256x256.png", 256), ("icon_256x256@2x.png", 512),
+            ("icon_512x512.png", 512), ("icon_512x512@2x.png", 1024),
+        ]
+    }
+
+    private func writeIconset(_ source: URL, to directory: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+        do {
+            for entry in iconFiles() {
+                try convertWithSips(source, format: "png", destination: directory.appendingPathComponent(entry.name), pixelSize: entry.size)
+            }
+        } catch {
+            try? fm.removeItem(at: directory)
+            throw error
+        }
+    }
+
+    private func convertToICNS(_ source: URL, destination: URL) throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent("righty-\(UUID().uuidString).iconset", isDirectory: true)
+        defer { try? fm.removeItem(at: temp) }
+        try writeIconset(source, to: temp)
+        let result = Shell.run("/usr/bin/iconutil", ["-c", "icns", temp.path, "-o", destination.path], timeout: 60)
+        guard result.status == 0, fm.fileExists(atPath: destination.path) else {
+            let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw convertError(output.isEmpty ? "iconutil 生成失败" : output)
+        }
+    }
+
+    private func convertToMacIconset(_ source: URL, destination: URL) throws {
+        try writeIconset(source, to: destination)
+    }
+
+    private func convertToIOSIconset(_ source: URL, destination: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: destination, withIntermediateDirectories: false)
+        do {
+            let specs: [(idiom: String, size: String, scale: String, px: Int)] = [
+                ("iphone", "20x20", "2x", 40), ("iphone", "20x20", "3x", 60),
+                ("iphone", "29x29", "2x", 58), ("iphone", "29x29", "3x", 87),
+                ("iphone", "40x40", "2x", 80), ("iphone", "40x40", "3x", 120),
+                ("iphone", "60x60", "2x", 120), ("iphone", "60x60", "3x", 180),
+                ("ipad", "20x20", "1x", 20), ("ipad", "20x20", "2x", 40),
+                ("ipad", "29x29", "1x", 29), ("ipad", "29x29", "2x", 58),
+                ("ipad", "40x40", "1x", 40), ("ipad", "40x40", "2x", 80),
+                ("ipad", "76x76", "1x", 76), ("ipad", "76x76", "2x", 152),
+                ("ipad", "83.5x83.5", "2x", 167), ("ios-marketing", "1024x1024", "1x", 1024),
+            ]
+            let pixels = Set(specs.map(\.px)).sorted()
+            for px in pixels {
+                try convertWithSips(source, format: "png", destination: destination.appendingPathComponent("icon-\(px).png"), pixelSize: px)
+            }
+            let images: [[String: String]] = specs.map { spec in
+                [
+                    "idiom": spec.idiom,
+                    "size": spec.size,
+                    "scale": spec.scale,
+                    "filename": "icon-\(spec.px).png",
+                ]
+            }
+            let contents: [String: Any] = [
+                "images": images,
+                "info": ["author": "xcode", "version": 1],
+            ]
+            let data = try JSONSerialization.data(withJSONObject: contents, options: [.prettyPrinted])
+            try data.write(to: destination.appendingPathComponent("Contents.json"))
+        } catch {
+            try? fm.removeItem(at: destination)
+            throw error
+        }
+    }
+}

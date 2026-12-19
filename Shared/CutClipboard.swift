@@ -1,0 +1,90 @@
+import AppKit
+import Foundation
+
+struct CutClipboardState: Codable, Equatable {
+    var paths: [String]
+    var pasteboardChangeCount: Int
+    var hiddenByCut: Bool
+    var createdAt: TimeInterval = Date().timeIntervalSince1970
+}
+
+// 跨进程共享的剪切板状态（主程序写入、访达扩展读取以决定是否展示「粘贴」）
+enum CutClipboardStore {
+    private static let lock = NSLock()
+
+    static var stateFileURL: URL {
+        ConfigStore.directoryURL.appendingPathComponent("cut_state.json")
+    }
+
+    static func save(paths: [String], pasteboardChangeCount: Int, hiddenByCut: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        let state = CutClipboardState(
+            paths: paths,
+            pasteboardChangeCount: pasteboardChangeCount,
+            hiddenByCut: hiddenByCut
+        )
+        do {
+            try FileManager.default.createDirectory(at: ConfigStore.directoryURL, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let data = try encoder.encode(state)
+            try data.write(to: stateFileURL, options: .atomic)
+        } catch {
+            NSLog("Righty: 保存剪切状态失败: \(error)")
+        }
+    }
+
+    static func load() -> CutClipboardState? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: stateFileURL),
+              let state = try? JSONDecoder().decode(CutClipboardState.self, from: data) else {
+            return nil
+        }
+        return state
+    }
+
+    static func clear() {
+        lock.lock()
+        defer { lock.unlock() }
+        try? FileManager.default.removeItem(at: stateFileURL)
+    }
+
+    // 剪贴板还没被覆盖、且源文件仍在时返回当前剪切状态
+    static func activeState(currentPasteboardChangeCount: Int? = nil) -> CutClipboardState? {
+        guard access(stateFileURL.path, F_OK) == 0 else { return nil }
+        guard var state = load() else { return nil }
+        let changeCount = currentPasteboardChangeCount ?? NSPasteboard.general.changeCount
+        guard state.pasteboardChangeCount == changeCount else {
+            return nil
+        }
+        state.paths = state.paths.filter { ConfigStore.entryExists(atPath: $0) }
+        return state.paths.isEmpty ? nil : state
+    }
+
+    // 返回当前因剪切被隐藏的路径，退出 App 前用来恢复可见
+    static func allHiddenCutPaths() -> [String] {
+        guard access(stateFileURL.path, F_OK) == 0 else { return [] }
+        guard let state = load(), state.hiddenByCut else { return [] }
+        return state.paths.filter { ConfigStore.entryExists(atPath: $0) }
+    }
+
+    // 剪贴板被别的内容覆盖后，把之前剪切时隐藏的文件找出来恢复可见
+    static func reclaimAbandonedHiddenPaths(
+        currentPasteboardChangeCount: Int? = nil,
+        clearStateImmediately: Bool = true
+    ) -> [String] {
+        guard access(stateFileURL.path, F_OK) == 0 else { return [] }
+        guard let state = load() else { return [] }
+        let changeCount = currentPasteboardChangeCount ?? NSPasteboard.general.changeCount
+        guard state.pasteboardChangeCount != changeCount else {
+            return []
+        }
+        if clearStateImmediately || !state.hiddenByCut {
+            clear()
+        }
+        guard state.hiddenByCut else { return [] }
+        return state.paths.filter { ConfigStore.entryExists(atPath: $0) }
+    }
+}
