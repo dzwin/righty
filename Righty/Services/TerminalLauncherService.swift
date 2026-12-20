@@ -11,69 +11,44 @@ extension AppModel {
             return
         }
         let mode = snapshot.terminalOpenMode(for: "terminal")
-        let wasRunning = NSWorkspace.shared.runningApplications.contains {
-            $0.bundleIdentifier == "com.apple.Terminal" && !$0.isTerminated
-        }
-        let script: String
-        if !wasRunning {
-            // 冷启动时 Terminal.app 会自动创建一个默认窗口，直接复用它避免同时弹出两个窗口
-            script = """
-            on run argv
-                set targetDir to item 1 of argv
-                tell application "Terminal"
-                    activate
-                    if (count of windows) > 0 then
-                        do script (" cd " & quoted form of targetDir & " && clear") in front window
-                    else
-                        do script (" cd " & quoted form of targetDir & " && clear")
-                    end if
-                end tell
-            end run
-            """
-        } else {
-            switch mode {
-            case .newWindow:
-                // 先 do script 再 activate，避免 Terminal 已运行但无窗口时 activate 额外触发空窗口
-                script = """
-                on run argv
-                    set targetDir to item 1 of argv
-                    tell application "Terminal"
-                        do script (" cd " & quoted form of targetDir & " && clear")
-                        activate
-                    end tell
-                end run
-                """
-            case .newTab:
-                script = """
-                on run argv
-                    set targetDir to item 1 of argv
-                    tell application "Terminal"
-                        if (count of windows) > 0 then
-                            do script in new tab (" cd " & quoted form of targetDir & " && clear")
-                        else
-                            do script (" cd " & quoted form of targetDir & " && clear")
-                        end if
-                        activate
-                    end tell
-                end run
-                """
-            }
-        }
 
-        let osa = AppleScriptRunner.run(script, arguments: [directory.path])
-        if osa.status == 0 {
-            AppLog.write("进入终端: mode=\(mode.rawValue) path=\(directory.path) status=0")
+        // 新标签页只能借助 AppleScript；新窗口直接交给系统 open，由 Terminal 以该目录作为工作目录启动，不会回显 cd 命令
+        if mode == .newTab, openInNewTerminalTab(directory) {
+            AppLog.write("进入终端: mode=newTab path=\(directory.path) status=0")
             return
         }
 
-        // 若未授予 Terminal 自动化权限或旧版不支持 do script in new tab，自动降级为 open -a
-        let fallback = Shell.run("/usr/bin/open", ["-a", "Terminal", directory.path])
-        let output = fallback.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        AppLog.write("进入终端(fallback): mode=\(mode.rawValue) path=\(directory.path) osaStatus=\(osa.status) status=\(fallback.status) out=\(output)")
-        if fallback.status != 0 {
+        let result = Shell.run("/usr/bin/open", ["-a", "Terminal", directory.path])
+        let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        AppLog.write("进入终端: mode=\(mode.rawValue) path=\(directory.path) status=\(result.status) out=\(output)")
+        if result.status != 0 {
             showErrorAlert(title: "进入终端失败", message: output.isEmpty ? directory.path : output)
         }
     }
+
+    /// 在已有的 Terminal 窗口里新开标签页。终端未运行或没有窗口时返回 false，由调用方改用 open 新开窗口。
+    private func openInNewTerminalTab(_ directory: URL) -> Bool {
+        let running = NSWorkspace.shared.runningApplications.contains {
+            $0.bundleIdentifier == "com.apple.Terminal" && !$0.isTerminated
+        }
+        guard running else { return false }
+        let script = """
+        on run argv
+            set targetDir to item 1 of argv
+            tell application "Terminal"
+                if (count of windows) is 0 then return "none"
+                activate
+                do script in new tab (" cd " & quoted form of targetDir & " && \(Self.terminalResetCommand)")
+                return "ok"
+            end tell
+        end run
+        """
+        let osa = AppleScriptRunner.run(script, arguments: [directory.path])
+        return osa.status == 0 && osa.output.contains("ok")
+    }
+
+    /// 清屏并清掉滚动缓冲区，上滑也看不到启动时敲入的 cd 命令
+    static let terminalResetCommand = #"printf '\\033[H\\033[2J\\033[3J'"#
 
     func openTerminalApp(key: String? = nil, appURL: URL, directory: URL, mode: TerminalOpenMode, displayName: String) {
         let lowerName = appURL.deletingPathExtension().lastPathComponent.lowercased()
@@ -103,12 +78,12 @@ extension AppModel {
                         activate
                         if (count of windows) > 0 then
                             tell current session of current window
-                                write text (" cd " & quoted form of targetDir & " && clear")
+                                write text (" cd " & quoted form of targetDir & " && \(Self.terminalResetCommand)")
                             end tell
                         else
                             set newWin to (create window with default profile)
                             tell current session of newWin
-                                write text (" cd " & quoted form of targetDir & " && clear")
+                                write text (" cd " & quoted form of targetDir & " && \(Self.terminalResetCommand)")
                             end tell
                         end if
                     end tell
@@ -123,7 +98,7 @@ extension AppModel {
                         tell application "iTerm"
                             set newWin to (create window with default profile)
                             tell current session of newWin
-                                write text (" cd " & quoted form of targetDir & " && clear")
+                                write text (" cd " & quoted form of targetDir & " && \(Self.terminalResetCommand)")
                             end tell
                             activate
                         end tell
@@ -138,13 +113,13 @@ extension AppModel {
                                 tell current window
                                     create tab with default profile
                                     tell current session
-                                        write text (" cd " & quoted form of targetDir & " && clear")
+                                        write text (" cd " & quoted form of targetDir & " && \(Self.terminalResetCommand)")
                                     end tell
                                 end tell
                             else
                                 set newWin to (create window with default profile)
                                 tell current session of newWin
-                                    write text (" cd " & quoted form of targetDir & " && clear")
+                                    write text (" cd " & quoted form of targetDir & " && \(Self.terminalResetCommand)")
                                 end tell
                             end if
                             activate
