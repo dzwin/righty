@@ -19,7 +19,7 @@ extension AppModel {
                 set targetDir to item 1 of argv
                 tell application "Terminal"
                     activate
-                    do script "cd " & quoted form of targetDir
+                    do script " cd " & quoted form of targetDir & " && clear"
                 end tell
             end run
             """
@@ -30,9 +30,9 @@ extension AppModel {
                 tell application "Terminal"
                     activate
                     if (count of windows) > 0 then
-                        do script in new tab ("cd " & quoted form of targetDir)
+                        do script in new tab (" cd " & quoted form of targetDir & " && clear")
                     else
-                        do script "cd " & quoted form of targetDir
+                        do script " cd " & quoted form of targetDir & " && clear"
                     end if
                 end tell
             end run
@@ -84,7 +84,7 @@ extension AppModel {
                             activate
                             set newWin to (create window with default profile)
                             tell current session of newWin
-                                write text ("cd " & quoted form of targetDir)
+                                write text (" cd " & quoted form of targetDir & " && clear")
                             end tell
                         end tell
                     end run
@@ -97,12 +97,12 @@ extension AppModel {
                             activate
                             if (count of windows) > 0 then
                                 tell current session of current window
-                                    write text ("cd " & quoted form of targetDir)
+                                    write text (" cd " & quoted form of targetDir & " && clear")
                                 end tell
                             else
                                 set newWin to (create window with default profile)
                                 tell current session of newWin
-                                    write text ("cd " & quoted form of targetDir)
+                                    write text (" cd " & quoted form of targetDir & " && clear")
                                 end tell
                             end if
                         end tell
@@ -119,13 +119,13 @@ extension AppModel {
                             tell current window
                                 create tab with default profile
                                 tell current session
-                                    write text ("cd " & quoted form of targetDir)
+                                    write text (" cd " & quoted form of targetDir & " && clear")
                                 end tell
                             end tell
                         else
                             set newWin to (create window with default profile)
                             tell current session of newWin
-                                write text ("cd " & quoted form of targetDir)
+                                write text (" cd " & quoted form of targetDir & " && clear")
                             end tell
                         end if
                     end tell
