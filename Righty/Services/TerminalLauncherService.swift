@@ -11,32 +11,53 @@ extension AppModel {
             return
         }
         let mode = snapshot.terminalOpenMode(for: "terminal")
+        let wasRunning = NSWorkspace.shared.runningApplications.contains {
+            $0.bundleIdentifier == "com.apple.Terminal" && !$0.isTerminated
+        }
         let script: String
-        switch mode {
-        case .newWindow:
-            script = """
-            on run argv
-                set targetDir to item 1 of argv
-                tell application "Terminal"
-                    activate
-                    do script " cd " & quoted form of targetDir & " && clear"
-                end tell
-            end run
-            """
-        case .newTab:
+        if !wasRunning {
+            // 冷启动时 Terminal.app 会自动创建一个默认窗口，直接复用它避免同时弹出两个窗口
             script = """
             on run argv
                 set targetDir to item 1 of argv
                 tell application "Terminal"
                     activate
                     if (count of windows) > 0 then
-                        do script in new tab (" cd " & quoted form of targetDir & " && clear")
+                        do script (" cd " & quoted form of targetDir & " && clear") in front window
                     else
-                        do script " cd " & quoted form of targetDir & " && clear"
+                        do script (" cd " & quoted form of targetDir & " && clear")
                     end if
                 end tell
             end run
             """
+        } else {
+            switch mode {
+            case .newWindow:
+                // 先 do script 再 activate，避免 Terminal 已运行但无窗口时 activate 额外触发空窗口
+                script = """
+                on run argv
+                    set targetDir to item 1 of argv
+                    tell application "Terminal"
+                        do script (" cd " & quoted form of targetDir & " && clear")
+                        activate
+                    end tell
+                end run
+                """
+            case .newTab:
+                script = """
+                on run argv
+                    set targetDir to item 1 of argv
+                    tell application "Terminal"
+                        if (count of windows) > 0 then
+                            do script in new tab (" cd " & quoted form of targetDir & " && clear")
+                        else
+                            do script (" cd " & quoted form of targetDir & " && clear")
+                        end if
+                        activate
+                    end tell
+                end run
+                """
+            }
         }
 
         let osa = AppleScriptRunner.run(script, arguments: [directory.path])
@@ -74,53 +95,15 @@ extension AppModel {
                 $0.bundleIdentifier == "com.googlecode.iterm2" && !$0.isTerminated
             }
             let script: String
-            switch mode {
-            case .newWindow:
-                if wasRunning {
-                    script = """
-                    on run argv
-                        set targetDir to item 1 of argv
-                        tell application "iTerm"
-                            activate
-                            set newWin to (create window with default profile)
-                            tell current session of newWin
-                                write text (" cd " & quoted form of targetDir & " && clear")
-                            end tell
-                        end tell
-                    end run
-                    """
-                } else {
-                    script = """
-                    on run argv
-                        set targetDir to item 1 of argv
-                        tell application "iTerm"
-                            activate
-                            if (count of windows) > 0 then
-                                tell current session of current window
-                                    write text (" cd " & quoted form of targetDir & " && clear")
-                                end tell
-                            else
-                                set newWin to (create window with default profile)
-                                tell current session of newWin
-                                    write text (" cd " & quoted form of targetDir & " && clear")
-                                end tell
-                            end if
-                        end tell
-                    end run
-                    """
-                }
-            case .newTab:
+            if !wasRunning {
                 script = """
                 on run argv
                     set targetDir to item 1 of argv
                     tell application "iTerm"
                         activate
                         if (count of windows) > 0 then
-                            tell current window
-                                create tab with default profile
-                                tell current session
-                                    write text (" cd " & quoted form of targetDir & " && clear")
-                                end tell
+                            tell current session of current window
+                                write text (" cd " & quoted form of targetDir & " && clear")
                             end tell
                         else
                             set newWin to (create window with default profile)
@@ -131,6 +114,44 @@ extension AppModel {
                     end tell
                 end run
                 """
+            } else {
+                switch mode {
+                case .newWindow:
+                    script = """
+                    on run argv
+                        set targetDir to item 1 of argv
+                        tell application "iTerm"
+                            set newWin to (create window with default profile)
+                            tell current session of newWin
+                                write text (" cd " & quoted form of targetDir & " && clear")
+                            end tell
+                            activate
+                        end tell
+                    end run
+                    """
+                case .newTab:
+                    script = """
+                    on run argv
+                        set targetDir to item 1 of argv
+                        tell application "iTerm"
+                            if (count of windows) > 0 then
+                                tell current window
+                                    create tab with default profile
+                                    tell current session
+                                        write text (" cd " & quoted form of targetDir & " && clear")
+                                    end tell
+                                end tell
+                            else
+                                set newWin to (create window with default profile)
+                                tell current session of newWin
+                                    write text (" cd " & quoted form of targetDir & " && clear")
+                                end tell
+                            end if
+                            activate
+                        end tell
+                    end run
+                    """
+                }
             }
             let osa = AppleScriptRunner.run(script, arguments: [directory.path])
             if osa.status == 0 {
