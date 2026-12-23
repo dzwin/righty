@@ -44,10 +44,11 @@ final class AppModel: ObservableObject {
     private var pendingConfigSaveWorkItem: DispatchWorkItem?
     private var pendingSaveConfig: RightyConfig?
     private var pendingSaveNotifyFinder = false
+    private var inFlightConfigSaves = 0
     private var distributedObservers: [NSObjectProtocol] = []
     private var localObservers: [NSObjectProtocol] = []
     private var isReloadingConfig = false
-    private var isPostingConfigChanged = false
+    private var postingConfigChangedCount = 0
 
     init() {
         let loadedResult = ConfigStore.loadWithStatus()
@@ -105,11 +106,15 @@ final class AppModel: ObservableObject {
             self.pendingSaveConfig = nil
             self.pendingSaveNotifyFinder = false
             self.pendingConfigSaveWorkItem = nil
+            self.inFlightConfigSaves += 1
             self.configSaveQueue.async { [weak self] in
                 ConfigStore.save(configToWrite)
-                guard shouldNotify else { return }
                 DispatchQueue.main.async {
-                    self?.postConfigChangedNotification()
+                    guard let self else { return }
+                    self.inFlightConfigSaves = max(0, self.inFlightConfigSaves - 1)
+                    if shouldNotify {
+                        self.postConfigChangedNotification()
+                    }
                 }
             }
         }
@@ -132,7 +137,7 @@ final class AppModel: ObservableObject {
     }
 
     private func postConfigChangedNotification() {
-        isPostingConfigChanged = true
+        postingConfigChangedCount += 1
         DistributedNotificationCenter.default().postNotificationName(
             .rightyConfigChanged,
             object: nil,
@@ -140,7 +145,8 @@ final class AppModel: ObservableObject {
             deliverImmediately: true
         )
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            self?.isPostingConfigChanged = false
+            guard let self else { return }
+            self.postingConfigChangedCount = max(0, self.postingConfigChangedCount - 1)
         }
     }
 
@@ -262,7 +268,7 @@ final class AppModel: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            guard let self, !self.isPostingConfigChanged else { return }
+            guard let self, self.postingConfigChangedCount == 0 else { return }
             self.reloadConfigFromDisk()
         })
 
@@ -289,8 +295,8 @@ final class AppModel: ObservableObject {
     }
 
     private func reloadConfigFromDisk() {
-        // 若内存中有待落盘的本地编辑，优先以当前内存状态为准，避免旧盘面覆盖新修改
-        guard pendingSaveConfig == nil else { return }
+        // 若内存中有待落盘或正在后台落盘的本地编辑，优先以当前内存状态为准，避免旧盘面覆盖新修改
+        guard pendingSaveConfig == nil, inFlightConfigSaves == 0 else { return }
         let result = ConfigStore.loadWithStatus()
         guard result.didDecode else { return }
         if result.config != config {
@@ -367,7 +373,8 @@ final class AppModel: ObservableObject {
     private func execute(_ command: PendingCommand, snapshot: RightyConfig) {
         switch command.action {
         case .openDirectory:
-            guard let path = command.path, !path.isEmpty else { return }
+            guard let rawPath = command.path, !rawPath.isEmpty else { return }
+            let path = MenuModelBuilder.expandTildePath(rawPath)
             guard FileManager.default.fileExists(atPath: path) else {
                 AppLog.write("打开目录失败: 目录不存在 path=\(path)")
                 showErrorAlert(title: "无法打开目录", message: "目标目录不存在或外置磁盘尚未挂载：\n\(path)")
@@ -382,7 +389,7 @@ final class AppModel: ObservableObject {
 
         case .createFile:
             guard let directory = resolveWorkDirectory(command) else {
-                AppLog.write("新建文件失败: 无法确定目录 selected=\(command.selectedPaths ?? []) targeted=\(command.targetedPath ?? "nil")")
+                AppLog.write("新建文件失败: 无法确定目录 selected=\(AppLog.summarize(paths: command.selectedPaths ?? [])) targeted=\(command.targetedPath ?? "nil")")
                 showErrorAlert(title: "新建文件失败", message: "无法确定当前访达目录。若在窗口空白处右键，请在「系统设置 → 隐私与安全性 → 自动化」中允许小右键控制访达。")
                 return
             }
@@ -394,7 +401,7 @@ final class AppModel: ObservableObject {
 
         case .createFileViaPanel:
             guard let directory = resolveWorkDirectory(command) else {
-                AppLog.write("新建文件失败: 无法确定目录 selected=\(command.selectedPaths ?? []) targeted=\(command.targetedPath ?? "nil")")
+                AppLog.write("新建文件失败: 无法确定目录 selected=\(AppLog.summarize(paths: command.selectedPaths ?? [])) targeted=\(command.targetedPath ?? "nil")")
                 showErrorAlert(title: "新建文件失败", message: "无法确定当前访达目录。若在窗口空白处右键，请在「系统设置 → 隐私与安全性 → 自动化」中允许小右键控制访达。")
                 return
             }
@@ -547,7 +554,7 @@ final class AppModel: ObservableObject {
             AppLog.write("查询访达当前目录失败: status=\(result.status) out=\(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
             return nil
         }
-        let path = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let path = result.output.trimmingCharacters(in: .newlines)
         return path.isEmpty ? nil : path
     }
 

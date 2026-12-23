@@ -90,7 +90,7 @@ struct DirectoryGlassRow: View {
     @State private var hovering = false
 
     private var trimmedPath: String {
-        dir.path.trimmingCharacters(in: .whitespacesAndNewlines)
+        MenuModelBuilder.expandTildePath(dir.path)
     }
 
     private var exists: Bool {
@@ -99,12 +99,12 @@ struct DirectoryGlassRow: View {
     }
 
     var body: some View {
-        let _ = model.assetRefreshToken
+        let refreshToken = model.assetRefreshToken
         HStack(spacing: 12) {
             DragHandle()
                 .opacity(hovering ? 0.9 : 0.35)
 
-            DirIcon(path: trimmedPath)
+            DirIcon(path: trimmedPath, refreshToken: refreshToken)
 
             VStack(alignment: .leading, spacing: 2) {
                 EditableGlassTextField(
@@ -120,6 +120,9 @@ struct DirectoryGlassRow: View {
                     sanitize: { raw in
                         let expanded = MenuModelBuilder.expandTildePath(raw)
                         UIAssetCache.shared.evictFileExists(forPath: expanded)
+                        DispatchQueue.main.async {
+                            model.assetRefreshToken &+= 1
+                        }
                         return expanded
                     }
                 )
@@ -168,9 +171,11 @@ struct DirectoryGlassRow: View {
 
 struct DirIcon: View {
     let path: String
+    var refreshToken: Int = 0
 
     private var image: NSImage {
-        let trimmed = path.trimmingCharacters(in: .whitespaces)
+        let _ = refreshToken
+        let trimmed = MenuModelBuilder.expandTildePath(path)
         if !trimmed.isEmpty, UIAssetCache.shared.fileExists(atPath: trimmed) {
             return UIAssetCache.shared.icon(forFilePath: trimmed)
         }

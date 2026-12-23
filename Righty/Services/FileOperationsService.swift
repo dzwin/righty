@@ -262,20 +262,28 @@ extension AppModel {
         }
     }
 
+    private static let protectedSystemPaths: Set<String> = [
+        "/", "/System", "/Library", "/Applications", "/Users", "/Volumes",
+    ]
+
+    private func isProtectedCriticalPath(_ url: URL) -> Bool {
+        let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let realHome = URL(fileURLWithPath: ConfigStore.realHomeDirectory).resolvingSymlinksInPath().standardizedFileURL.path
+        let isVolume = (try? url.resourceValues(forKeys: [.isVolumeKey]).isVolume) == true
+        return isVolume || resolved == realHome || Self.protectedSystemPaths.contains(resolved)
+    }
+
     func dissolveFolders(_ command: PendingCommand, snapshot: RightyConfig) {
-        let folders = selectedURLs(command).filter { ToolboxCatalog.isDirectoryURL($0) }
+        let folders = selectedURLs(command).filter { MenuModelBuilder.isPlainFolderEntry($0) }
         guard !folders.isEmpty else {
             AppLog.write("解散文件夹: 没有选中普通文件夹")
             return
         }
         let fm = FileManager.default
-        let realHome = URL(fileURLWithPath: ConfigStore.realHomeDirectory).resolvingSymlinksInPath().standardizedFileURL.path
         var failures: [String] = []
         for folder in folders {
-            let resolvedFolder = folder.resolvingSymlinksInPath().standardizedFileURL.path
-            let isVolume = (try? folder.resourceValues(forKeys: [.isVolumeKey]).isVolume) == true
-            if isVolume || resolvedFolder == "/" || resolvedFolder == realHome {
-                failures.append("\(folder.lastPathComponent)：系统根目录、卷宗或用户主目录不允许解散")
+            if isProtectedCriticalPath(folder) {
+                failures.append("\(folder.lastPathComponent)：系统目录、卷宗或用户主目录不允许解散")
                 continue
             }
             let parent = folder.deletingLastPathComponent()
@@ -345,7 +353,8 @@ extension AppModel {
         guard !urls.isEmpty else { return }
 
         if let destinationPath, !destinationPath.isEmpty {
-            _ = performTransfer(urls: urls, to: URL(fileURLWithPath: destinationPath, isDirectory: true), isMove: isMove, snapshot: snapshot)
+            let expanded = MenuModelBuilder.expandTildePath(destinationPath)
+            _ = performTransfer(urls: urls, to: URL(fileURLWithPath: expanded, isDirectory: true), isMove: isMove, snapshot: snapshot)
             return
         }
 
@@ -393,9 +402,10 @@ extension AppModel {
             if isMove && srcParentLower == destLower {
                 continue
             }
-            let rv = try? source.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
-            let srcIsDir = rv?.isDirectory == true
-            let srcIsPkg = rv?.isPackage == true
+            let rv = try? source.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isPackageKey])
+            let srcIsSymlink = rv?.isSymbolicLink == true
+            let srcIsDir = !srcIsSymlink && rv?.isDirectory == true
+            let srcIsPkg = !srcIsSymlink && rv?.isPackage == true
             let target = uniqueURL(
                 in: destination,
                 name: source.lastPathComponent,
@@ -523,8 +533,17 @@ extension AppModel {
     // MARK: - 删除 / 权限 / 隐藏 / 锁定 / 扩展名
 
     func confirmAndDelete(_ command: PendingCommand, snapshot: RightyConfig) {
-        let urls = selectedURLs(command)
-        guard !urls.isEmpty else { return }
+        let all = selectedURLs(command)
+        guard !all.isEmpty else { return }
+        let blocked = all.filter { isProtectedCriticalPath($0) }
+        let urls = all.filter { !isProtectedCriticalPath($0) }
+        if !blocked.isEmpty {
+            AppLog.write("彻底删除已拦截受保护目录: \(AppLog.summarize(paths: blocked.map(\.path)))")
+            if urls.isEmpty {
+                showErrorAlert(title: "无法彻底删除", message: "系统根目录、卷宗、系统关键目录或用户主目录不允许彻底删除。")
+                return
+            }
+        }
         DispatchQueue.main.async {
             if snapshot.confirmPermanentDelete {
                 let alert = NSAlert()
@@ -570,7 +589,7 @@ extension AppModel {
         guard !urls.isEmpty else { return }
         var failures: [String] = []
         for url in urls {
-            let result = Shell.run("/bin/chmod", ["-R", "u+w", url.path], timeout: 60)
+            let result = Shell.run("/bin/chmod", ["-R", "u+w", "--", url.path], timeout: 60)
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.write("授予写权限: \(url.path) status=\(result.status) out=\(output)")
             if result.status != 0 {
@@ -656,7 +675,7 @@ extension AppModel {
             return
         }
         let allLocked = targets.allSatisfy {
-            (try? $0.resourceValues(forKeys: [.isUserImmutableKey]).isUserImmutable) == true
+            MenuModelBuilder.isLockedEntry(atPath: $0.path)
         }
         setLocked(!allLocked, targets: targets, snapshot: snapshot)
     }
@@ -753,7 +772,7 @@ extension AppModel {
         // 使用 -- 分隔选项与文件路径，避免以 - 开头的文件名被误判为参数
         let result = Shell.run("/usr/bin/lpr", ["--"] + files.map(\.path), timeout: 30)
         let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        AppLog.write("打印文件: \(files.map(\.path)) status=\(result.status) out=\(output)")
+        AppLog.write("打印文件: \(AppLog.summarize(paths: files.map(\.path))) status=\(result.status) out=\(output)")
         if result.status != 0 {
             showErrorAlert(title: "打印失败", message: output.isEmpty ? "请检查系统设置中是否已配置默认打印机。" : output)
         }
@@ -764,7 +783,7 @@ extension AppModel {
         guard !urls.isEmpty else { return }
         let proposals = GarbledNameFixer.propose(for: urls)
         guard !proposals.isEmpty else {
-            AppLog.write("修复乱码文件名: 未检测到乱码 \(urls.map(\.lastPathComponent))")
+            AppLog.write("修复乱码文件名: 未检测到乱码 \(AppLog.summarize(paths: urls.map(\.lastPathComponent)))")
             showErrorAlert(title: "未检测到乱码文件名", message: "所选项目已是正常字符编码，或暂不支持该编码的自动还原。")
             return
         }

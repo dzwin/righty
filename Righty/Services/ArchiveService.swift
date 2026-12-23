@@ -53,8 +53,34 @@ extension AppModel {
             try fm.removeItem(at: dir)
         } catch {
             // 压缩包内可能包含 0555/0444 只读目录导致首次删除失败，补写权限后二次清理
-            _ = Shell.run("/bin/chmod", ["-R", "u+rwx", dir.path], timeout: 15)
+            _ = Shell.run("/bin/chmod", ["-R", "u+rwx", "--", dir.path], timeout: 15)
             try? fm.removeItem(at: dir)
+        }
+    }
+
+    private static func isSymbolicLink(atPath path: String) -> Bool {
+        var st = stat()
+        return lstat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK
+    }
+
+    // 单个项目打包为 zip：符号链接改用 zip -y 保留链接本身，避免 ditto 解引用或在悬空链接上失败
+    private static func compressSingleItemToZip(source: URL, dest: URL, parent: URL) -> ShellResult {
+        if isSymbolicLink(atPath: source.path) {
+            return Shell.run("/usr/bin/zip", ["-r", "-y", "-q", dest.path, "--", source.lastPathComponent], workingDirectory: parent, timeout: archiveCommandTimeout)
+        }
+        var isDir: ObjCBool = false
+        FileManager.default.fileExists(atPath: source.path, isDirectory: &isDir)
+        var args = ["-c", "-k", "--sequesterRsrc"]
+        if isDir.boolValue { args.append("--keepParent") }
+        args += [source.path, dest.path]
+        return Shell.run("/usr/bin/ditto", args, timeout: archiveCommandTimeout)
+    }
+
+    private static func clearDirectoryContents(_ dir: URL) {
+        if let partial = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+            for item in partial {
+                removeDirectoryForcefully(item)
+            }
         }
     }
 
@@ -73,12 +99,7 @@ extension AppModel {
             if urls.count == 1 {
                 let source = urls[0]
                 dest = uniqueURL(in: parent, name: source.lastPathComponent + ".zip", isDirectory: false)
-                var isDir: ObjCBool = false
-                fm.fileExists(atPath: source.path, isDirectory: &isDir)
-                var args = ["-c", "-k", "--sequesterRsrc"]
-                if isDir.boolValue { args.append("--keepParent") }
-                args += [source.path, dest.path]
-                result = Shell.run("/usr/bin/ditto", args, timeout: Self.archiveCommandTimeout)
+                result = Self.compressSingleItemToZip(source: source, dest: dest, parent: parent)
             } else {
                 dest = uniqueURL(in: parent, name: "归档.zip", isDirectory: false)
                 let names = urls.map(\.lastPathComponent)
@@ -117,12 +138,7 @@ extension AppModel {
         for source in all {
             let parent = source.deletingLastPathComponent()
             let dest = uniqueURL(in: parent, name: source.lastPathComponent + ".zip", isDirectory: false)
-            var isDir: ObjCBool = false
-            fm.fileExists(atPath: source.path, isDirectory: &isDir)
-            var args = ["-c", "-k", "--sequesterRsrc"]
-            if isDir.boolValue { args.append("--keepParent") }
-            args += [source.path, dest.path]
-            let result = Shell.run("/usr/bin/ditto", args, timeout: Self.archiveCommandTimeout)
+            let result = Self.compressSingleItemToZip(source: source, dest: dest, parent: parent)
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.write("压缩到单独 zip: \(dest.path) status=\(result.status)")
             if result.status != 0 {
@@ -232,7 +248,12 @@ extension AppModel {
         for (parent, urls) in groups {
             let baseName = urls.count == 1 ? urls[0].lastPathComponent : "归档"
             let dest = uniqueURL(in: parent, name: baseName + ".tar.gz", isDirectory: false)
-            let args = ["-czf", dest.path, "-C", parent.path, "--"] + urls.map(\.lastPathComponent)
+            // bsdtar 会把以 @ 开头的操作数当成归档合并指令（即使在 -- 之后），前缀 ./ 可安全按普通文件打包
+            let names = urls.map { url -> String in
+                let name = url.lastPathComponent
+                return name.hasPrefix("@") ? "./\(name)" : name
+            }
+            let args = ["-czf", dest.path, "-C", parent.path, "--"] + names
             let result = Shell.run("/usr/bin/bsdtar", args, timeout: Self.archiveCommandTimeout)
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.write("压缩为 tar.gz: \(dest.path) status=\(result.status)")
@@ -391,9 +412,19 @@ extension AppModel {
         }
     }
 
+    private static let archiveWrongPasswordCode = 401
+
     private func isPasswordError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.code == Self.archiveWrongPasswordCode {
+            return true
+        }
         let msg = error.localizedDescription.lowercased()
-        return msg.contains("password") || msg.contains("encrypted") || msg.contains("incorrect password") || msg.contains("wrong password")
+        return msg.contains("password")
+            || msg.contains("encrypted")
+            || msg.contains("incorrect password")
+            || msg.contains("wrong password")
+            || msg.contains("密码错误")
     }
 
     private func extractAnyArchiveSafely(_ archive: URL, into destination: URL, forceSubfolder: Bool) throws -> URL {
@@ -415,9 +446,7 @@ extension AppModel {
                     guard let password = promptArchivePassword(message: promptHint) else {
                         throw NSError(domain: "Righty", code: 999, userInfo: [NSLocalizedDescriptionKey: "已取消"])
                     }
-                    if let partial = try? fm.contentsOfDirectory(at: stagingDir, includingPropertiesForKeys: nil) {
-                        for p in partial { Self.removeDirectoryForcefully(p) }
-                    }
+                    Self.clearDirectoryContents(stagingDir)
                     do {
                         try runExtractEngine(archive: archive, into: stagingDir, password: password)
                         succeeded = true
@@ -456,18 +485,19 @@ extension AppModel {
                 try fm.moveItem(at: single, to: directTarget)
                 return directTarget
             }
-            // 单个顶层目录撞名时直接改名移出（如 photos 2/），避免套娃成 photos 2/photos/
-            let rv = try? single.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
-            if rv?.isDirectory == true {
-                let uniqueDir = uniqueURL(
-                    in: destination,
-                    name: single.lastPathComponent,
-                    isDirectory: true,
-                    preservePackageExtension: rv?.isPackage == true
-                )
-                try fm.moveItem(at: single, to: uniqueDir)
-                return uniqueDir
-            }
+            // 单个顶层条目撞名时直接顺延编号移出（如 photos 2/ 或 report 2.txt），避免套娃目录
+            let rv = try? single.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isPackageKey])
+            let isSymlink = rv?.isSymbolicLink == true
+            let isDir = !isSymlink && rv?.isDirectory == true
+            let isPkg = !isSymlink && rv?.isPackage == true
+            let uniqueTarget = uniqueURL(
+                in: destination,
+                name: single.lastPathComponent,
+                isDirectory: isDir,
+                preservePackageExtension: isPkg
+            )
+            try fm.moveItem(at: single, to: uniqueTarget)
+            return uniqueTarget
         }
 
         let folderName = ToolboxCatalog.archiveBaseName(for: archive)
@@ -506,6 +536,10 @@ extension AppModel {
                 let safePath = Self.escapeInfoZipWildcards(archive.path)
                 let res = Shell.run("/usr/bin/unzip", ["-P", password, "-o", "-q", safePath, "-d", stagingDir.path], timeout: timeout)
                 if res.status == 0 { return }
+                // Info-ZIP 静默模式（-q）下密码错误返回退出码 82 且无文本输出
+                if res.status == 82 {
+                    throw NSError(domain: "Righty", code: Self.archiveWrongPasswordCode, userInfo: [NSLocalizedDescriptionKey: "密码错误"])
+                }
                 try fail("密码错误或 zip 解压失败", res)
             }
             throw NSError(domain: "Righty", code: 1, userInfo: [NSLocalizedDescriptionKey: "解压加密 \(ext) 需要 7zz，请执行 brew install sevenzip"])
@@ -518,6 +552,7 @@ extension AppModel {
             let res = Shell.run("/usr/bin/bsdtar", ["--no-same-owner", "-xf", archive.path, "-C", stagingDir.path], timeout: timeout)
             if res.status == 0 { return }
             if let sevenZip {
+                Self.clearDirectoryContents(stagingDir)
                 let res7 = Shell.run(sevenZip, ["x", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout)
                 if res7.status == 0 { return }
             }
@@ -554,9 +589,7 @@ extension AppModel {
             if let sevenZip {
                 let dittoRes = Shell.run("/usr/bin/ditto", ["-x", "-k", archive.path, stagingDir.path], timeout: timeout)
                 if dittoRes.status == 0 { return }
-                if let partial = try? FileManager.default.contentsOfDirectory(at: stagingDir, includingPropertiesForKeys: nil) {
-                    for p in partial { Self.removeDirectoryForcefully(p) }
-                }
+                Self.clearDirectoryContents(stagingDir)
                 let res7 = Shell.run(sevenZip, ["x", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout)
                 if res7.status == 0 { return }
                 try fail("zip 解压失败", res7)
@@ -627,7 +660,14 @@ extension AppModel {
         let doneSem = DispatchSemaphore(value: 0)
         proc.terminationHandler = { _ in doneSem.signal() }
 
-        try proc.run()
+        do {
+            try proc.run()
+        } catch {
+            try? errPipe.fileHandleForReading.close()
+            try? errPipe.fileHandleForWriting.close()
+            try? fm.removeItem(at: outFile)
+            throw error
+        }
         // 关闭父进程侧的 stderr 写端，确保读端在子进程退出后能收到 EOF
         try? errPipe.fileHandleForWriting.close()
 
@@ -647,7 +687,7 @@ extension AppModel {
             errLock.lock()
             let copy = errData
             errLock.unlock()
-            return String(data: copy, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return String(decoding: copy, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
         if doneSem.wait(timeout: .now() + timeout) == .timedOut {

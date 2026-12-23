@@ -31,6 +31,10 @@ struct GeneralPage: View {
             model.refreshLaunchAtLoginState()
             model.refreshAccessibilityState()
         }
+        .onDisappear {
+            copyResetWorkItem?.cancel()
+            copyResetWorkItem = nil
+        }
     }
 
     // MARK: 1. 外观与启动
@@ -283,7 +287,7 @@ struct GeneralPage: View {
                             .foregroundStyle(UI.secondary)
                             .textSelection(.enabled)
                     }
-                    Spacer()
+                    Spacer(minLength: 10)
                     if !has7z {
                         GlassButton(
                             title: copiedEngineKey == "7z" ? "已复制" : "复制命令",
@@ -308,7 +312,7 @@ struct GeneralPage: View {
                             .foregroundStyle(UI.secondary)
                             .textSelection(.enabled)
                     }
-                    Spacer()
+                    Spacer(minLength: 10)
                     if !hasWebP {
                         GlassButton(
                             title: copiedEngineKey == "webp" ? "已复制" : "复制命令",

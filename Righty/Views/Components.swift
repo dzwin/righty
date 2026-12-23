@@ -344,10 +344,15 @@ struct EditableGlassTextField: View {
             }
         }
         .onHover { hovering = $0 }
-        .onDisappear {
+        .onReceive(NotificationCenter.default.publisher(for: .rightyCommitInlineEdits)) { _ in
             if isEditing {
                 commitEditing()
             }
+        }
+        .onDisappear {
+            // 行被删除或页面重置触发 onDisappear 时仅清理本地编辑态，避免写入已失效的 ForEach 绑定
+            isEditing = false
+            focused = false
         }
     }
 }

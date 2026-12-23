@@ -225,7 +225,7 @@ final class CloudMenuMonitor: NSObject {
         }
 
         let parts = result.output.components(separatedBy: "\n---SEL---\n")
-        let targetRaw = (parts.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetRaw = (parts.first ?? "").trimmingCharacters(in: .newlines)
         guard !targetRaw.isEmpty, FileManager.default.fileExists(atPath: targetRaw) else {
             AppLog.write("云盘快捷菜单查询访达目录无效: raw=\(targetRaw)")
             return nil
@@ -235,8 +235,8 @@ final class CloudMenuMonitor: NSObject {
         var selected: [URL] = []
         if parts.count > 1 {
             for line in parts[1].components(separatedBy: .newlines) {
-                let path = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                if ConfigStore.entryExists(atPath: path) {
+                let path = line.trimmingCharacters(in: .newlines)
+                if !path.isEmpty, ConfigStore.entryExists(atPath: path) {
                     selected.append(URL(fileURLWithPath: path))
                 }
             }
@@ -388,7 +388,7 @@ final class CloudMenuMonitor: NSObject {
                 let item = NSMenuItem(title: dir.name, action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
                 item.target = self
                 if showIcons {
-                    item.image = sized16(UIAssetCache.shared.icon(forFilePath: dir.path))
+                    item.image = sized16(UIAssetCache.shared.icon(forFilePath: MenuModelBuilder.expandTildePath(dir.path)))
                 }
                 var cmd = baseCommand(action: .openDirectory, selected: selected, targeted: targeted)
                 cmd.path = dir.path

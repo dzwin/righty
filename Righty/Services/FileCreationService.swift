@@ -118,8 +118,9 @@ extension AppModel {
             return
         }
 
-        let matched = snapshot.newFileTypes.first {
-            $0.normalizedExt.caseInsensitiveCompare(url.pathExtension) == .orderedSame
+        let ext = url.pathExtension
+        let matched = ext.isEmpty ? nil : snapshot.newFileTypes.first {
+            $0.normalizedExt.caseInsensitiveCompare(ext) == .orderedSame
         }
         let fileManager = FileManager.default
         let tempURL = url.deletingLastPathComponent()

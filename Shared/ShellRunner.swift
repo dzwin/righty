@@ -87,15 +87,7 @@ enum Shell {
             return ShellResult(output: "SHELL_ERROR(\(executable)): \(error.localizedDescription)", status: -1)
         }
 
-        if let data = stdinData, let inPipe {
-            try? inPipe.fileHandleForReading.close()
-            if !data.isEmpty {
-                try? inPipe.fileHandleForWriting.write(contentsOf: data)
-            }
-            try? inPipe.fileHandleForWriting.close()
-        }
-
-        // 关闭父进程写端并异步读完管道，防止输出超过 64KB 缓冲区时卡住
+        // 关闭父进程输出写端并先启动异步读取，避免大 stdin 或大输出互相卡住
         try? pipe.fileHandleForWriting.close()
         let readGroup = DispatchGroup()
         let dataLock = NSLock()
@@ -109,11 +101,21 @@ enum Shell {
             readGroup.leave()
         }
 
+        if let data = stdinData, let inPipe {
+            try? inPipe.fileHandleForReading.close()
+            readQueue.async {
+                if !data.isEmpty {
+                    try? inPipe.fileHandleForWriting.write(contentsOf: data)
+                }
+                try? inPipe.fileHandleForWriting.close()
+            }
+        }
+
         func snapshotOutput() -> String {
             dataLock.lock()
             let copy = collectedData
             dataLock.unlock()
-            return String(data: copy, encoding: .utf8) ?? ""
+            return String(decoding: copy, as: UTF8.self)
         }
 
         let waitResult: DispatchTimeoutResult
@@ -133,6 +135,8 @@ enum Shell {
             }
             if readGroup.wait(timeout: .now() + 1.0) == .timedOut {
                 try? pipe.fileHandleForReading.close()
+            } else {
+                try? pipe.fileHandleForReading.close()
             }
             let partial = snapshotOutput()
             return ShellResult(
@@ -142,9 +146,8 @@ enum Shell {
             )
         }
 
-        if readGroup.wait(timeout: .now() + 2.0) == .timedOut {
-            try? pipe.fileHandleForReading.close()
-        }
+        _ = readGroup.wait(timeout: .now() + 2.0)
+        try? pipe.fileHandleForReading.close()
         return ShellResult(
             output: snapshotOutput(),
             status: process.terminationStatus,

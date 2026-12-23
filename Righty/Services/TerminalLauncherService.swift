@@ -259,7 +259,7 @@ extension AppModel {
         }
         let result = Shell.run("/usr/bin/open", ["-a", appURL.path] + targets.map(\.path))
         let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        AppLog.write("\(descriptor.name): paths=\(targets.map(\.path)) status=\(result.status) out=\(output)")
+        AppLog.write("\(descriptor.name): paths=\(AppLog.summarize(paths: targets.map(\.path))) status=\(result.status) out=\(output)")
         if result.status != 0 {
             showErrorAlert(title: "\(descriptor.name)失败", message: output.isEmpty ? "无法启动 \(appURL.lastPathComponent)" : output)
         }
@@ -300,7 +300,7 @@ extension AppModel {
         }
         let result = Shell.run("/usr/bin/open", ["-a", appPath] + targets.map(\.path))
         let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        AppLog.write("自定义 App(\(URL(fileURLWithPath: appPath).lastPathComponent)): paths=\(targets.map(\.path)) status=\(result.status)")
+        AppLog.write("自定义 App(\(URL(fileURLWithPath: appPath).lastPathComponent)): paths=\(AppLog.summarize(paths: targets.map(\.path))) status=\(result.status)")
         if result.status != 0 {
             showErrorAlert(title: "打开应用失败", message: output.isEmpty ? appPath : output)
         }

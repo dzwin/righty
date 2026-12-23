@@ -16,7 +16,7 @@ enum RightyMain {
     }
 }
 
-final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private var model: AppModel!
     private var statusItem: NSStatusItem?
     private var statusMenu: NSMenu?
@@ -83,10 +83,17 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return true
     }
 
-    // 退出前落盘未写完的配置并恢复剪切时隐藏的文件
+    // 退出前提交行内编辑、落盘未写完的配置并恢复剪切时隐藏的文件
     func applicationWillTerminate(_ notification: Notification) {
+        NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
         model?.flushPendingConfigSave()
         model?.reclaimAllCutHiddenFilesSynchronouslyOnQuit()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let closed = notification.object as? NSWindow, closed === mainWindow {
+            NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
+        }
     }
 
     static func nsAppearance(for mode: AppAppearance) -> NSAppearance? {
@@ -133,6 +140,7 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window.contentViewController = hostingController
         window.minSize = NSSize(width: 980, height: 640)
         window.isReleasedWhenClosed = false
+        window.delegate = self
 
         if !window.setFrameUsingName("RightyLiquidGlassWindow") {
             window.setContentSize(NSSize(width: 1080, height: 720))

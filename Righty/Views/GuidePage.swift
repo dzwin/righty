@@ -35,6 +35,10 @@ struct GuidePage: View {
         .onAppear {
             model.refreshExtensionState()
         }
+        .onDisappear {
+            copyResetWorkItem?.cancel()
+            copyResetWorkItem = nil
+        }
     }
 
     private var heroCard: some View {

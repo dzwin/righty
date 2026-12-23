@@ -508,7 +508,7 @@ private struct ToolboxGlassRow: View {
                 .toggleStyle(.switch)
                 .controlSize(.mini)
 
-            ToolboxRowIcon(key: item.key)
+            ToolboxRowIcon(key: item.key, refreshToken: model.assetRefreshToken)
                 .opacity(item.enabled ? 1.0 : 0.55)
 
             VStack(alignment: .leading, spacing: 1) {
@@ -596,8 +596,10 @@ private struct ToolboxGlassRow: View {
 
 struct ToolboxRowIcon: View {
     let key: String
+    var refreshToken: Int = 0
 
     var body: some View {
+        let _ = refreshToken
         if let descriptor = ToolboxCatalog.descriptor(for: key),
            descriptor.appBundleID != nil || descriptor.appName != nil,
            let appURL = UIAssetCache.shared.appURL(for: descriptor) {

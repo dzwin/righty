@@ -56,6 +56,7 @@ struct SidebarView: View {
                             selected: section == item,
                             badgeCount: badgeCount(for: item)
                         ) {
+                            NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
                             withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
                                 section = item
                             }

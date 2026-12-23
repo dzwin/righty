@@ -740,7 +740,7 @@ final class FinderSync: FIFinderSync {
 
     // 目录在访达里显示的图标（带 30 秒有界内存缓存，避免每次右键跨进程访问 IconServices）
     private func finderFolderIcon(path: String) -> NSImage? {
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = MenuModelBuilder.expandTildePath(path)
         guard !trimmed.isEmpty else { return menuCopy(menuIcon("folder")) }
         let now = Date().timeIntervalSinceReferenceDate
         cacheLock.lock()

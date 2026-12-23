@@ -436,7 +436,22 @@ struct RightyConfig: Codable, Equatable {
 
         merged.toolboxItems = Self.reconcileToolboxItems(merged.toolboxItems)
         merged.folderIcons = Self.reconcileFolderIcons(merged.folderIcons)
+        merged.blacklistedDirs = Self.reconcileBlacklistedDirs(merged.blacklistedDirs)
         return merged
+    }
+
+    static func reconcileBlacklistedDirs(_ dirs: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in dirs {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let key = MenuModelBuilder.normalizedPath(trimmed).lowercased()
+            guard !key.isEmpty, !seen.contains(key) else { continue }
+            seen.insert(key)
+            result.append(trimmed)
+        }
+        return result
     }
 
     static func reconcileFolderIcons(_ items: [FolderIconItem]) -> [FolderIconItem] {
@@ -565,6 +580,8 @@ extension Notification.Name {
     static let rightyCommand = Notification.Name("com.dzwin.righty.command")
     // 扩展改了配置文件
     static let rightyConfigChanged = Notification.Name("com.dzwin.righty.configChanged")
+    // 切换页面或关闭窗口前提交行内编辑
+    static let rightyCommitInlineEdits = Notification.Name("com.dzwin.righty.commitInlineEdits")
 }
 
 // 配置和动作队列都在 ~/Library/Application Support/Righty。

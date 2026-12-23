@@ -30,6 +30,7 @@ struct ContentView: View {
             HStack {
                 ForEach(Array(SidebarSection.allCases.enumerated()), id: \.element.id) { idx, item in
                     Button("") {
+                        NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
                         section = item
                     }
                     .keyboardShortcut(KeyEquivalent(Character("\(idx + 1)")), modifiers: .command)

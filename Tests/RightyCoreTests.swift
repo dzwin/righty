@@ -27,6 +27,10 @@ struct RightyCoreTests {
         run("MenuModelBuilder uniqueURL, tilde expansion and batch blacklist") { try testUniqueURLAndBatchBlacklist() }
         run("Shell.run caps huge output without deadlock") { try testShellOutputCap() }
         run("AppLog.summarize compacts long path lists") { try testAppLogSummarize() }
+        run("GarbledNameFixer NFD mojibake and adjacent European accents") { try testGarbledNameFixerNFDAndEuropeanWords() }
+        run("Shell.run preserves truncated UTF-8, invalid bytes and large stdin") { try testShellUTF8AndLargeStdin() }
+        run("MenuModelBuilder symlink folder guard, tilde blacklist and lstat lock") { try testMenuModelSymlinkAndTildeRules() }
+        run("CutClipboardStore cleans missing paths and Config deduplicates blacklist") { try testCutMissingCleanupAndBlacklistDedup() }
 
         print("\nSummary: \(passed) passed, \(failed) failed")
         if failed > 0 {
@@ -556,5 +560,145 @@ struct RightyCoreTests {
         let long = (1...10).map { "f\($0)" }
         let summary = AppLog.summarize(paths: long, maxVisible: 3)
         try expectEqual(summary, "[f1, f2, f3, …共 10 项]", "长列表应折叠并标明总数")
+    }
+
+    // MARK: - 17. GarbledNameFixer NFD 乱码与连续欧文重音词
+
+    private static func testGarbledNameFixerNFDAndEuropeanWords() throws {
+        let gbkEncoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+        ))
+
+        // 单字 GBK 乱码在 macOS NFD 分解后呈 ASCII+组合重音交替，必须先转 NFC 再检测
+        for original in ["拟.txt", "中文测试.txt"] {
+            guard let gbkData = original.data(using: gbkEncoding),
+                  let nfcGarbled = String(data: gbkData, encoding: .isoLatin1) else {
+                throw AssertionFailure(message: "无法构造 GBK 测试样本: \(original)")
+            }
+            let nfdGarbled = nfcGarbled.decomposedStringWithCanonicalMapping
+            try expectEqual(
+                GarbledNameFixer.repairFilename(nfdGarbled)?.0,
+                original,
+                "NFD 分解态 GBK 乱码应准确还原为「\(original)」"
+            )
+        }
+
+        // 包含相邻重音字母或弯撇号的正常欧文文件名绝不能被误改成生僻汉字或半角片假名
+        for safeEuro in [
+            "Informação.pdf",
+            "Configuração.json",
+            "créé.txt",
+            "créée.docx",
+            "l’Égal.txt",
+            "Åäö.txt",
+            "hääpäivä.jpg",
+            "Pokémon_Édition.txt",
+        ] {
+            try expect(
+                GarbledNameFixer.repairFilename(safeEuro) == nil,
+                "正常欧文文件名「\(safeEuro)」不应被误判为乱码"
+            )
+        }
+    }
+
+    // MARK: - 18. Shell.run UTF-8 截断/非 UTF-8 字节与大 stdin 防死锁
+
+    private static func testShellUTF8AndLargeStdin() throws {
+        // 超过 4 MiB 的中文 UTF-8 输出会在 4 MiB 处切开 3 字节汉字，不能整段清空为 ""
+        let cjkRes = Shell.run("/bin/sh", ["-c", "python3 -c 'import sys; sys.stdout.buffer.write(\"中\".encode(\"utf-8\") * (1500000))'"], timeout: 10)
+        try expectEqual(cjkRes.status, 0, "大段 UTF-8 输出命令应正常退出")
+        try expect(cjkRes.output.count > 1_000_000, "4 MiB 截断处切开多字节 UTF-8 时必须保留有效前文，实际长度 \(cjkRes.output.count)")
+
+        // 包含非 UTF-8 字节的错误输出同样必须保留可读信息
+        let rawRes = Shell.run("/bin/sh", ["-c", "python3 -c 'import sys; sys.stdout.buffer.write(b\"ERROR: \\xff\\xfe bad name\")'"], timeout: 10)
+        try expectEqual(rawRes.status, 0, "非 UTF-8 输出命令应正常退出")
+        try expect(rawRes.output.contains("ERROR:"), "非 UTF-8 字节不应导致整条输出丢失，实际=\(rawRes.output)")
+
+        // > 64KB 的 stdin 管道输入不能与 stdout 读取死锁
+        let payload = Data(repeating: 0x41, count: 200_000)
+        let pipeRes = Shell.run("/bin/cat", [], timeout: 10, stdinData: payload)
+        try expectEqual(pipeRes.status, 0, "大 stdin 透传应正常退出")
+        try expect(!pipeRes.timedOut, "大 stdin 透传不应超时死锁")
+        try expectEqual(pipeRes.output.count, payload.count, "大 stdin 透传应完整回显")
+    }
+
+    // MARK: - 19. MenuModelBuilder 符号链接目录防误解散、波浪号黑名单、lstat 锁状态
+
+    private static func testMenuModelSymlinkAndTildeRules() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-menu-sym-\(UUID().uuidString)", isDirectory: true)
+        let realDir = base.appendingPathComponent("real_dir", isDirectory: true)
+        let symDir = base.appendingPathComponent("link_to_dir")
+        let blockedDir = base.appendingPathComponent("blocked", isDirectory: true)
+        let siblingDir = base.appendingPathComponent("sibling", isDirectory: true)
+        try fm.createDirectory(at: realDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: blockedDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: siblingDir, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: symDir, withDestinationURL: realDir)
+        defer { try? fm.removeItem(at: base) }
+
+        // 指向目录的符号链接绝不能被识别为普通文件夹，避免「解散文件夹」清空目标目录
+        try expect(MenuModelBuilder.isPlainFolderEntry(realDir), "普通真实文件夹应识别为 plain folder")
+        try expect(!MenuModelBuilder.isPlainFolderEntry(symDir), "指向目录的符号链接不得识别为 plain folder")
+
+        let symPlan = MenuModelBuilder.buildPlan(
+            config: .default,
+            isItemContext: true,
+            selected: [symDir],
+            targeted: base,
+            appURLResolver: { _ in nil },
+            customAppExists: { _ in false }
+        )
+        let symKeys = symPlan.entries.compactMap { entry -> String? in
+            if case .builtin(let item, _) = entry { return item.key }
+            return nil
+        }
+        try expect(!symKeys.contains("dissolveFolder"), "选中目录符号链接时不得展示「解散文件夹」")
+
+        // 波浪号黑名单规则应正确展开匹配
+        let desktopPath = ConfigStore.realHomeDirectory + "/Desktop/demo.txt"
+        try expect(
+            MenuModelBuilder.isBlacklisted(selectedPaths: [desktopPath], targetedPath: nil, blacklistedDirs: ["~/Desktop"]),
+            "黑名单规则 ~/Desktop 应展开并命中桌面文件"
+        )
+
+        // 符号链接 + .. 路径应按内核真实路径解析（link_to_blocked_sub/../other -> blocked/other）
+        let blockedSub = blockedDir.appendingPathComponent("sub", isDirectory: true)
+        let blockedOther = blockedDir.appendingPathComponent("other.txt")
+        try fm.createDirectory(at: blockedSub, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: blockedOther)
+        let symToSub = siblingDir.appendingPathComponent("jump")
+        try fm.createSymbolicLink(at: symToSub, withDestinationURL: blockedSub)
+        let sneakyPath = symToSub.path + "/../other.txt"
+        try expect(
+            MenuModelBuilder.isBlacklisted(selectedPaths: [sneakyPath], targetedPath: siblingDir.path, blacklistedDirs: [blockedDir.path]),
+            "含符号链接与 .. 的路径必须按真实目标命中黑名单"
+        )
+
+        // lstat 锁定检查不跟随符号链接
+        let targetFile = realDir.appendingPathComponent("locked.txt")
+        let symToLocked = realDir.appendingPathComponent("sym_locked.txt")
+        try Data("lock".utf8).write(to: targetFile)
+        try fm.createSymbolicLink(at: symToLocked, withDestinationURL: targetFile)
+        let lockRes = Shell.run("/usr/bin/chflags", ["-h", "--", "uchg", targetFile.path], timeout: 10)
+        defer { _ = Shell.run("/usr/bin/chflags", ["-h", "--", "nouchg", targetFile.path], timeout: 10) }
+        try expectEqual(lockRes.status, 0, "测试文件加锁应成功")
+        try expect(MenuModelBuilder.isLockedEntry(atPath: targetFile.path), "已锁定文件应返回 true")
+        try expect(!MenuModelBuilder.isLockedEntry(atPath: symToLocked.path), "指向已锁定文件的未锁定符号链接应返回 false")
+    }
+
+    // MARK: - 20. CutClipboardStore 空路径清理与黑名单去重
+
+    private static func testCutMissingCleanupAndBlacklistDedup() throws {
+        defer { CutClipboardStore.clear() }
+        let missing = "/tmp/righty-nonexistent-\(UUID().uuidString).txt"
+        CutClipboardStore.save(paths: [missing], pasteboardChangeCount: 4001, hiddenByCut: false)
+        try expect(CutClipboardStore.activeState(currentPasteboardChangeCount: 4001) == nil, "所有源文件已消失时 activeState 应返回 nil")
+        try expect(CutClipboardStore.load() == nil, "所有源文件已消失时应自动清理 cut_state.json")
+
+        var cfg = RightyConfig.default
+        cfg.blacklistedDirs = ["/tmp", "/private/tmp/", "  ", "/Users/demo", "/users/demo/"]
+        let merged = cfg.mergingNewBuiltinTypes()
+        try expectEqual(merged.blacklistedDirs.count, 2, "重复与空白黑名单项应在合并时去重，实际=\(merged.blacklistedDirs)")
     }
 }

@@ -35,7 +35,7 @@ struct BuiltMenuPlan {
 
 enum MenuModelBuilder {
     static func normalizedPath(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = expandTildePath(raw)
         guard !trimmed.isEmpty else { return "" }
         let std = URL(fileURLWithPath: trimmed).standardizedFileURL.path
         // 用 realpath 逐级解析最近存在的祖先目录，避免 Foundation 对 /private/tmp 行为不一致
@@ -140,6 +140,22 @@ enum MenuModelBuilder {
         return candidate
     }
 
+    // 用 lstat 读取 UF_IMMUTABLE 标记，不跟随符号链接，与 chflags -h 保持一致
+    static func isLockedEntry(atPath path: String) -> Bool {
+        guard !path.isEmpty else { return false }
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return false }
+        return (st.st_flags & UInt32(UF_IMMUTABLE)) != 0
+    }
+
+    // 仅普通真实文件夹（排除包目录和符号链接），用于「解散文件夹」等目录结构操作
+    static func isPlainFolderEntry(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isPackageKey]) else {
+            return false
+        }
+        return values.isSymbolicLink != true && values.isDirectory == true && values.isPackage != true
+    }
+
     static func isBlacklisted(selectedPaths: [String], targetedPath: String?, blacklistedDirs: [String]) -> Bool {
         guard !blacklistedDirs.isEmpty else { return false }
         let normalizedRules = blacklistedDirs.map { normalizedPath($0).lowercased() }.filter { !$0.isEmpty }
@@ -164,10 +180,15 @@ enum MenuModelBuilder {
         // 批量选中时复用父目录的 realpath 结果，避免对同目录下数千项重复做 realpath
         var resolvedParentCache: [String: String] = [:]
         for raw in selectedPaths {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = expandTildePath(raw)
             guard !trimmed.isEmpty else { continue }
             var st = stat()
-            if lstat(trimmed, &st) == 0 && (st.st_mode & S_IFMT) != S_IFLNK {
+            let canUseParentCache = trimmed != "/"
+                && !trimmed.contains("/..")
+                && !trimmed.hasSuffix("/.")
+                && lstat(trimmed, &st) == 0
+                && (st.st_mode & S_IFMT) != S_IFLNK
+            if canUseParentCache {
                 let url = URL(fileURLWithPath: trimmed).standardizedFileURL
                 let parentRaw = url.deletingLastPathComponent().path
                 let parentResolved: String
@@ -228,7 +249,7 @@ enum MenuModelBuilder {
     ) -> BuiltMenuPlan {
         // 选中很多文件时只抽检前 200 项，防止主线程 stat 拖慢右键菜单弹出
         let sample = selected.prefix(200)
-        let hasFolder = sample.contains { ToolboxCatalog.isDirectoryURL($0) }
+        let hasFolder = sample.contains { isPlainFolderEntry($0) }
         let hasImage = sample.contains { ToolboxCatalog.isImageURL($0) }
         let hasArchive = sample.contains { ToolboxCatalog.isArchiveURL($0) }
 
@@ -261,13 +282,17 @@ enum MenuModelBuilder {
         }
 
         var groupCounts: [ToolboxGroup: Int] = [:]
+        var hasToggleLock = false
         for entry in entries {
             groupCounts[entry.group, default: 0] += 1
+            if case .builtin(let item, _) = entry, item.key == "toggleLock" {
+                hasToggleLock = true
+            }
         }
 
-        let lockTargets = isItemContext ? Array(sample) : (targeted.map { [$0] } ?? [])
+        let lockTargets = hasToggleLock ? (isItemContext ? Array(sample) : (targeted.map { [$0] } ?? [])) : []
         let allTargetsLocked = !lockTargets.isEmpty && lockTargets.allSatisfy {
-            (try? $0.resourceValues(forKeys: [.isUserImmutableKey]).isUserImmutable) == true
+            isLockedEntry(atPath: $0.path)
         }
         let singleSelectedName = (isItemContext && selected.count == 1) ? selected[0].lastPathComponent : nil
 

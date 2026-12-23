@@ -76,7 +76,11 @@ enum CutClipboardStore {
             return nil
         }
         state.paths = state.paths.filter { ConfigStore.entryExists(atPath: $0) }
-        return state.paths.isEmpty ? nil : state
+        if state.paths.isEmpty {
+            clearIfMatching(pasteboardChangeCount: state.pasteboardChangeCount)
+            return nil
+        }
+        return state
     }
 
     // 返回当前因剪切被隐藏的路径，退出 App 前用来恢复可见
