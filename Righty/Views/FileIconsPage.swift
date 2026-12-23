@@ -24,9 +24,11 @@ struct FileIconsPage: View {
 
     private func toggleAll() {
         let shouldEnable = masterCheckState != .on
-        for idx in model.config.folderIcons.indices {
-            model.config.folderIcons[idx].enabled = shouldEnable
+        var next = model.config.folderIcons
+        for idx in next.indices {
+            next[idx].enabled = shouldEnable
         }
+        model.config.folderIcons = next
     }
 
     var body: some View {

@@ -102,7 +102,7 @@ macOS 原生访达右键缺少不少日常高频功能——新建文件、直�
 | 分类 | 内置支持的应用 |
 | :--- | :--- |
 | **终端** *(支持新窗口 / 新标签页)* | 终端、iTerm2、Ghostty、Warp、Tabby、Hyper（自定义 App 亦原生适配 Kitty / WezTerm / Alacritty） |
-| **代码编辑器** | VS Code、Cursor、Windsurf、Zed、Antigravity、Fleet、Sublime Text、Sublime Merge、CotEditor、Nova、BBEdit、Emacs、Visual Studio、HBuilderX |
+| **代码编辑器** | VS Code、Cursor、Windsurf、Zed、Antigravity、Fleet、Sublime Text、Sublime Merge、CotEditor、Emacs、Visual Studio、HBuilderX |
 | **JetBrains 全家桶** | IntelliJ IDEA、WebStorm、PyCharm、GoLand、CLion、PhpStorm、Rider、DataGrip、RubyMine、Android Studio、AppCode |
 | **文档与笔记** | Obsidian、Typora、MarkText |
 

@@ -110,7 +110,7 @@ extension AppModel {
             blocks.append("…另有 \(urls.count - 5) 项")
         }
         let text = blocks.joined(separator: "\n\n")
-        AppLog.write("文件信息: \(urls.map(\.path))")
+        AppLog.write("文件信息: \(AppLog.summarize(paths: urls.map(\.path)))")
         DispatchQueue.main.async {
             let alert = NSAlert()
             alert.messageText = "文件信息"
@@ -157,11 +157,11 @@ extension AppModel {
         guard !urls.isEmpty else { return }
         DispatchQueue.main.async {
             guard let service = NSSharingService(named: .sendViaAirDrop) else {
-                AppLog.write("隔空投送: 服务不可用")
+                AppLog.writeAsync("隔空投送: 服务不可用")
                 self.showErrorAlert(title: "隔空投送不可用", message: "当前系统未启用隔空投送服务，请检查蓝牙与 Wi-Fi 状态。")
                 return
             }
-            AppLog.write("隔空投送: \(urls.map(\.path))")
+            AppLog.writeAsync("隔空投送: \(AppLog.summarize(paths: urls.map(\.path)))")
             service.perform(withItems: urls)
         }
     }
@@ -171,7 +171,7 @@ extension AppModel {
         guard !names.isEmpty else { return }
         writePasteboardString(names.joined(separator: "\n"))
         playCompletionSoundIfEnabled(snapshot: snapshot)
-        AppLog.write("拷贝名称: \(names.joined(separator: " | "))")
+        AppLog.write("拷贝名称: \(AppLog.summarize(paths: names))")
     }
 
     func copyPath(_ command: PendingCommand, snapshot: RightyConfig) {
@@ -189,25 +189,27 @@ extension AppModel {
         }
         writePasteboardString(paths.joined(separator: "\n"))
         playCompletionSoundIfEnabled(snapshot: snapshot)
-        AppLog.write("拷贝路径(real=\(snapshot.copyRealPath)): \(paths.joined(separator: " | "))")
+        AppLog.write("拷贝路径(real=\(snapshot.copyRealPath)): \(AppLog.summarize(paths: paths))")
     }
 
-    func addCommonDirectory(_ command: PendingCommand) {
+    func addCommonDirectory(_ command: PendingCommand, snapshot: RightyConfig) {
         guard let directory = resolveWorkDirectory(command) else {
             AppLog.write("添加到常用目录失败: 无法确定目录")
             showErrorAlert(title: "添加到常用目录失败", message: "无法确定当前访达目录，请确认已允许小右键控制访达。")
             return
         }
         let path = directory.path
+        let normalizedKey = MenuModelBuilder.normalizedPath(path).lowercased()
         let name = directory.lastPathComponent
         DispatchQueue.main.async {
-            if self.config.commonDirs.contains(where: { $0.path == path }) {
-                AppLog.write("添加到常用目录: 已存在 \(path)")
+            if self.config.commonDirs.contains(where: { MenuModelBuilder.normalizedPath($0.path).lowercased() == normalizedKey }) {
+                AppLog.writeAsync("添加到常用目录: 已存在 \(path)")
                 self.beep()
                 return
             }
             self.config.commonDirs.append(CommonDir(name: name.isEmpty ? path : name, path: path))
-            AppLog.write("添加到常用目录: \(path)")
+            self.playCompletionSoundIfEnabled(snapshot: snapshot)
+            AppLog.writeAsync("添加到常用目录: \(path)")
         }
     }
 
@@ -229,18 +231,25 @@ extension AppModel {
                 ? parent.appendingPathComponent(".righty-mkdir-\(UUID().uuidString)", isDirectory: true)
                 : uniqueURL(in: parent, name: name, isDirectory: true)
             var createdFolder = false
+            var movedIntoFolder = false
+            let movedDestination = workFolder.appendingPathComponent(url.lastPathComponent)
             do {
                 try fm.createDirectory(at: workFolder, withIntermediateDirectories: false)
                 createdFolder = true
-                try fm.moveItem(at: url, to: workFolder.appendingPathComponent(url.lastPathComponent))
+                try fm.moveItem(at: url, to: movedDestination)
+                movedIntoFolder = true
                 if collidesWithSelf {
                     try fm.moveItem(at: workFolder, to: exactFolder)
                 }
                 createdCount += 1
                 AppLog.write("根据文件名新建文件夹: \(collidesWithSelf ? exactFolder.path : workFolder.path)")
             } catch {
+                // 文件已移入临时目录后改名失败时，优先把文件移回原处，绝不递归删除含用户文件的目录
+                if movedIntoFolder && ConfigStore.entryExists(atPath: movedDestination.path) {
+                    try? fm.moveItem(at: movedDestination, to: url)
+                }
                 if createdFolder {
-                    try? fm.removeItem(at: workFolder)
+                    _ = Darwin.rmdir(workFolder.path)
                 }
                 AppLog.write("根据文件名新建文件夹失败: \(url.path) \(error.localizedDescription)")
                 failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
@@ -273,6 +282,7 @@ extension AppModel {
             do {
                 let children = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey])
                 var allMoved = true
+                var deferredRename: (movedURL: URL, desiredURL: URL)?
                 for child in children {
                     let childName = child.lastPathComponent
                     if childName == ".DS_Store" || childName == "Icon\r" { continue }
@@ -287,6 +297,10 @@ extension AppModel {
                     )
                     do {
                         try fm.moveItem(at: child, to: target)
+                        if childName.caseInsensitiveCompare(folder.lastPathComponent) == .orderedSame,
+                           target.lastPathComponent != childName {
+                            deferredRename = (target, parent.appendingPathComponent(childName))
+                        }
                     } catch {
                         allMoved = false
                         failures.append("\(childName)：\(error.localizedDescription)")
@@ -305,6 +319,10 @@ extension AppModel {
                         throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [
                             NSLocalizedDescriptionKey: String(cString: strerror(code)),
                         ])
+                    }
+                    // 若子项因与被解散目录自身同名被临时顺延编号，空目录移除后恢复原名
+                    if let deferredRename, !ConfigStore.entryExists(atPath: deferredRename.desiredURL.path) {
+                        try? fm.moveItem(at: deferredRename.movedURL, to: deferredRename.desiredURL)
                     }
                     AppLog.write("解散文件夹: \(folder.path) -> \(parent.path)")
                 } else {
@@ -409,19 +427,17 @@ extension AppModel {
 
     func reclaimAbandonedCutFilesIfNeeded() {
         let changeCount = NSPasteboard.general.changeCount
-        let abandoned = CutClipboardStore.reclaimAbandonedHiddenPaths(
-            currentPasteboardChangeCount: changeCount,
-            clearStateImmediately: false
-        )
-        guard !abandoned.isEmpty else { return }
+        guard let abandoned = CutClipboardStore.abandonedHiddenState(currentPasteboardChangeCount: changeCount) else {
+            return
+        }
         stopCutHiddenMonitor()
         commandQueue.async { [weak self] in
             guard let self else { return }
-            let errors = self.setHiddenFlag(false, paths: abandoned)
+            let errors = self.setHiddenFlag(false, paths: abandoned.paths)
             if errors.isEmpty {
-                CutClipboardStore.clear()
+                CutClipboardStore.clearIfMatching(pasteboardChangeCount: abandoned.stateChangeCount)
             }
-            AppLog.write("剪切状态已失效，已自动恢复原被隐藏文件可见: \(abandoned) errors=\(errors.count)")
+            AppLog.write("剪切状态已失效，已自动恢复原被隐藏文件可见: \(AppLog.summarize(paths: abandoned.paths)) errors=\(errors.count)")
         }
     }
 
@@ -456,20 +472,16 @@ extension AppModel {
         } else {
             stopCutHiddenMonitor()
         }
-        AppLog.write("剪切: \(paths) hide=\(shouldHide) changeCount=\(changeCount)")
+        AppLog.write("剪切: \(AppLog.summarize(paths: paths)) hide=\(shouldHide) changeCount=\(changeCount)")
     }
 
     func pasteCutFiles(_ command: PendingCommand, snapshot: RightyConfig) {
         let changeCount: Int = DispatchQueue.main.sync { NSPasteboard.general.changeCount }
         guard let state = CutClipboardStore.activeState(currentPasteboardChangeCount: changeCount) else {
-            let abandoned = CutClipboardStore.reclaimAbandonedHiddenPaths(
-                currentPasteboardChangeCount: changeCount,
-                clearStateImmediately: false
-            )
-            if !abandoned.isEmpty {
-                let errors = setHiddenFlag(false, paths: abandoned)
+            if let abandoned = CutClipboardStore.abandonedHiddenState(currentPasteboardChangeCount: changeCount) {
+                let errors = setHiddenFlag(false, paths: abandoned.paths)
                 if errors.isEmpty {
-                    CutClipboardStore.clear()
+                    CutClipboardStore.clearIfMatching(pasteboardChangeCount: abandoned.stateChangeCount)
                 }
             }
             stopCutHiddenMonitor()
@@ -528,7 +540,7 @@ extension AppModel {
                 }
                 NSApp.activate(ignoringOtherApps: true)
                 guard alert.runModal() == .alertFirstButtonReturn else {
-                    AppLog.write("彻底删除: 已取消")
+                    AppLog.writeAsync("彻底删除: 已取消")
                     return
                 }
             }
@@ -576,7 +588,7 @@ extension AppModel {
         let urls = selectedURLs(command)
         guard !urls.isEmpty else { return }
         let errors = setHiddenFlag(hidden, paths: urls.map(\.path))
-        AppLog.write("\(hidden ? "隐藏" : "取消隐藏")已选文件: \(urls.map(\.path))")
+        AppLog.write("\(hidden ? "隐藏" : "取消隐藏")已选文件: \(AppLog.summarize(paths: urls.map(\.path)))")
         if !errors.isEmpty {
             showErrorAlert(title: "\(hidden ? "隐藏" : "取消隐藏")失败", message: errors.prefix(3).joined(separator: "\n"))
         } else {
@@ -665,7 +677,7 @@ extension AppModel {
             }
             index = end
         }
-        AppLog.write("\(locked ? "锁定" : "取消锁定"): \(paths) errors=\(errors.count)")
+        AppLog.write("\(locked ? "锁定" : "取消锁定"): \(AppLog.summarize(paths: paths)) errors=\(errors.count)")
         if !errors.isEmpty {
             showErrorAlert(title: "\(locked ? "锁定" : "取消锁定")失败", message: errors.prefix(3).joined(separator: "\n"))
         } else {
@@ -722,7 +734,7 @@ extension AppModel {
                     failures.append(error.localizedDescription)
                 }
             }
-            AppLog.write("设置为墙纸: \(imageURL.path) screens=\(screens.count) errors=\(failures.count)")
+            AppLog.writeAsync("设置为墙纸: \(imageURL.path) screens=\(screens.count) errors=\(failures.count)")
             if !failures.isEmpty {
                 self.showErrorAlert(title: "设置为墙纸失败", message: failures.first ?? "无法更新桌面壁纸")
             } else {
@@ -770,7 +782,7 @@ extension AppModel {
             alert.addButton(withTitle: "取消")
             NSApp.activate(ignoringOtherApps: true)
             guard alert.runModal() == .alertFirstButtonReturn else {
-                AppLog.write("修复乱码文件名: 用户取消")
+                AppLog.writeAsync("修复乱码文件名: 用户取消")
                 return
             }
 
@@ -814,10 +826,13 @@ extension AppModel {
             primaryText = urls.map(\.path).joined(separator: "\n")
             subtitle = urls.count == 1 ? urls[0].lastPathComponent : "已选 \(urls.count) 项路径"
             if urls.count == 1 && !ToolboxCatalog.isDirectoryURL(urls[0]) {
-                let url = urls[0]
-                let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue ?? 0
-                if size > 0 && size <= 2900,
-                   let data = try? Data(contentsOf: url),
+                // 解析符号链接后再检查常规文件及实际大小，防止符号链接指向超大文件触发 OOM
+                let resolved = urls[0].resolvingSymlinksInPath()
+                if let rv = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                   rv.isRegularFile == true,
+                   let size = rv.fileSize,
+                   size > 0 && size <= 2900,
+                   let data = try? Data(contentsOf: resolved),
                    let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !text.isEmpty {
                     alternateContent = text

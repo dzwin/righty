@@ -30,6 +30,7 @@ extension AppModel {
                 try Data().write(to: destination, options: .withoutOverwriting)
             }
             AppLog.write("新建文件: \(destination.path)")
+            playCompletionSoundIfEnabled(snapshot: snapshot)
             if snapshot.autoOpenCreatedFile {
                 DispatchQueue.main.async {
                     NSWorkspace.shared.open(destination)
@@ -95,6 +96,7 @@ extension AppModel {
         panel.directoryURL = directory
         panel.nameFieldStringValue = "未命名"
         panel.canCreateDirectories = true
+        panel.allowsOtherFileTypes = true
         panel.delegate = savePanelDelegate
         if #available(macOS 15.0, *) {
             panel.showsContentTypes = true
@@ -136,6 +138,7 @@ extension AppModel {
                 try fileManager.moveItem(at: tempURL, to: url)
             }
             AppLog.writeAsync("新建文件(窗口): \(url.path)")
+            playCompletionSoundIfEnabled(snapshot: snapshot)
             if snapshot.autoOpenCreatedFile {
                 NSWorkspace.shared.open(url)
             }

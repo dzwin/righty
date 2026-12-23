@@ -33,8 +33,7 @@ final class FinderSync: FIFinderSync {
     private var volumeObservers: [NSObjectProtocol] = []
     private var distributedObservers: [NSObjectProtocol] = []
 
-    // 异步写日志和内存缓存，尽量让 menu(for:) 快速返回
-    private let logQueue = DispatchQueue(label: "com.dzwin.righty.finder.log", qos: .utility)
+    // 内存缓存，尽量让 menu(for:) 快速返回
     private let cacheLock = NSLock()
     private var cachedConfig: RightyConfig?
     private var cachedConfigStamp: ConfigFileStamp?
@@ -51,9 +50,7 @@ final class FinderSync: FIFinderSync {
     private let maxCacheEntries = 256
 
     private func logAsync(_ text: String) {
-        logQueue.async {
-            AppLog.write(text)
-        }
+        AppLog.writeAsync(text)
     }
 
     private func register(
@@ -268,16 +265,6 @@ final class FinderSync: FIFinderSync {
         })
     }
 
-    // 判断目标是否在外接磁盘上
-    private func isOnExternalVolume(_ url: URL) -> Bool {
-        if let rv = try? url.resourceValues(forKeys: [.volumeIsRootFileSystemKey, .volumeIsInternalKey]) {
-            if rv.volumeIsRootFileSystem == true { return false }
-            if rv.volumeIsInternal == false { return true }
-        }
-        let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path
-        return resolved.hasPrefix("/Volumes/")
-    }
-
     // MARK: - Menu
 
     override func menu(for menuKind: FIMenuKind) -> NSMenu? {
@@ -300,14 +287,15 @@ final class FinderSync: FIFinderSync {
         // 仅系统盘模式下忽略外接磁盘
         if config.diskScope == .systemOnly {
             let checkURLs = selected.isEmpty ? (targeted.map { [$0] } ?? []) : Array(selected.prefix(8))
-            if checkURLs.contains(where: { isOnExternalVolume($0) }) {
+            if checkURLs.contains(where: { MenuModelBuilder.isOnExternalVolume($0) }) {
                 return nil
             }
         }
 
         // 黑名单目录检查：位于黑名单或其子目录内时不展示小右键菜单
+        let selectedPaths = selected.map(\.path)
         if MenuModelBuilder.isBlacklisted(
-            selectedPaths: selected.map(\.path),
+            selectedPaths: selectedPaths,
             targetedPath: targeted?.path,
             blacklistedDirs: config.blacklistedDirs
         ) {
@@ -316,11 +304,11 @@ final class FinderSync: FIFinderSync {
 
         // 原样交给主程序，目录在哪边判断更准
         let context: [String: Any] = [
-            "selected": selected.map(\.path),
+            "selected": selectedPaths,
             "targeted": targeted?.path ?? "",
             "isContainer": menuKind == .contextualMenuForContainer,
         ]
-        logAsync("右键菜单: container=\(menuKind == .contextualMenuForContainer) selected=\(selected.map(\.path)) targeted=\(targeted?.path ?? "nil")")
+        logAsync("右键菜单: container=\(menuKind == .contextualMenuForContainer) selected=\(AppLog.summarize(paths: selectedPaths)) targeted=\(targeted?.path ?? "nil")")
 
         // 新建文件
         let newFileItem = NSMenuItem(title: "新建文件", action: nil, keyEquivalent: "")
@@ -714,7 +702,7 @@ final class FinderSync: FIFinderSync {
     // 入队、通知主程序，没运行时把它拉起来
     private func send(_ command: PendingCommand) {
         ConfigStore.enqueue(command)
-        logAsync("右键动作: \(command.action.rawValue) selected=\(command.selectedPaths ?? []) targeted=\(command.targetedPath ?? "nil") container=\(command.isContainer.map(String.init) ?? "-")")
+        logAsync("右键动作: \(command.action.rawValue) selected=\(AppLog.summarize(paths: command.selectedPaths ?? [])) targeted=\(command.targetedPath ?? "nil") container=\(command.isContainer.map(String.init) ?? "-")")
         DistributedNotificationCenter.default().postNotificationName(
             .rightyCommand,
             object: nil,

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 // 访达扩展与云盘菜单共用的菜单组装逻辑
@@ -63,24 +64,136 @@ enum MenuModelBuilder {
         return std
     }
 
+    static let packageDirectoryExtensions: Set<String> = [
+        "app", "iconset", "appiconset", "pages", "numbers", "key", "rtfd",
+        "xcodeproj", "xcworkspace", "framework", "bundle", "plugin", "appex",
+        "pkg", "playground", "photoslibrary", "fcpbundle", "logicx",
+    ]
+
+    static func expandTildePath(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == "~" {
+            return ConfigStore.realHomeDirectory
+        }
+        if trimmed.hasPrefix("~/") {
+            return ConfigStore.realHomeDirectory + String(trimmed.dropFirst())
+        }
+        return trimmed
+    }
+
+    // 判断目标是否在外接磁盘上
+    static func isOnExternalVolume(_ url: URL) -> Bool {
+        if let rv = try? url.resourceValues(forKeys: [.volumeIsRootFileSystemKey, .volumeIsInternalKey]) {
+            if rv.volumeIsRootFileSystem == true { return false }
+            if rv.volumeIsInternal == false { return true }
+        }
+        let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path
+        return resolved.hasPrefix("/Volumes/")
+    }
+
+    // 生成不重名的目标路径，保留 .tar.gz 等复合后缀和 .app/.iconset 等包后缀
+    static func uniqueURL(
+        in directory: URL,
+        name: String,
+        isDirectory: Bool,
+        preservePackageExtension: Bool = false
+    ) -> URL {
+        let lower = name.lowercased()
+        let ext: String
+        let stem: String
+
+        if !isDirectory, let compound = ToolboxCatalog.compoundArchiveSuffixes.first(where: { lower.hasSuffix($0) }) {
+            let rawStem = String(name.dropLast(compound.count))
+            if !rawStem.isEmpty {
+                stem = rawStem
+                ext = String(compound.dropFirst())
+            } else {
+                stem = name
+                ext = ""
+            }
+        } else {
+            let pathExt = (name as NSString).pathExtension
+            let shouldKeepExt: Bool
+            if !isDirectory {
+                // 隐藏文件如 `.env` 整个作为 stem，`.bashrc.bak` 保留 `.bak`
+                shouldKeepExt = !pathExt.isEmpty && (!name.hasPrefix(".") || name.dropFirst().contains("."))
+            } else {
+                shouldKeepExt = !pathExt.isEmpty && (preservePackageExtension || packageDirectoryExtensions.contains(pathExt.lowercased()))
+            }
+
+            if shouldKeepExt {
+                ext = pathExt
+                stem = (name as NSString).deletingPathExtension
+            } else {
+                ext = ""
+                stem = name
+            }
+        }
+
+        var candidate = directory.appendingPathComponent(name)
+        var index = 2
+        while ConfigStore.entryExists(atPath: candidate.path) {
+            let suffix = ext.isEmpty ? " \(index)" : " \(index).\(ext)"
+            candidate = directory.appendingPathComponent(stem + suffix)
+            index += 1
+        }
+        return candidate
+    }
+
     static func isBlacklisted(selectedPaths: [String], targetedPath: String?, blacklistedDirs: [String]) -> Bool {
         guard !blacklistedDirs.isEmpty else { return false }
         let normalizedRules = blacklistedDirs.map { normalizedPath($0).lowercased() }.filter { !$0.isEmpty }
         guard !normalizedRules.isEmpty else { return false }
+        if normalizedRules.contains("/") { return true }
 
-        var checkPaths = selectedPaths.map { normalizedPath($0).lowercased() }.filter { !$0.isEmpty }
+        func matchesAnyRule(_ normalizedLower: String) -> Bool {
+            guard !normalizedLower.isEmpty else { return false }
+            return normalizedRules.contains { blocked in
+                normalizedLower == blocked || normalizedLower.hasPrefix(blocked + "/")
+            }
+        }
+
+        // 先检查目标目录，命中则立刻返回
         if let targetedPath {
             let normTarget = normalizedPath(targetedPath).lowercased()
-            if !normTarget.isEmpty {
-                checkPaths.append(normTarget)
+            if matchesAnyRule(normTarget) {
+                return true
             }
         }
-        return checkPaths.contains { path in
-            normalizedRules.contains { blocked in
-                if blocked == "/" { return true }
-                return path == blocked || path.hasPrefix(blocked + "/")
+
+        // 批量选中时复用父目录的 realpath 结果，避免对同目录下数千项重复做 realpath
+        var resolvedParentCache: [String: String] = [:]
+        for raw in selectedPaths {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            var st = stat()
+            if lstat(trimmed, &st) == 0 && (st.st_mode & S_IFMT) != S_IFLNK {
+                let url = URL(fileURLWithPath: trimmed).standardizedFileURL
+                let parentRaw = url.deletingLastPathComponent().path
+                let parentResolved: String
+                if let cached = resolvedParentCache[parentRaw] {
+                    parentResolved = cached
+                } else {
+                    let resolved = normalizedPath(parentRaw).lowercased()
+                    resolvedParentCache[parentRaw] = resolved
+                    parentResolved = resolved
+                }
+                if matchesAnyRule(parentResolved) {
+                    return true
+                }
+                let childName = url.lastPathComponent.lowercased()
+                let fullLower = (parentResolved == "/" ? "/" : parentResolved + "/") + childName
+                if matchesAnyRule(fullLower) {
+                    return true
+                }
+            } else {
+                let norm = normalizedPath(trimmed).lowercased()
+                if matchesAnyRule(norm) {
+                    return true
+                }
             }
         }
+        return false
     }
 
     static func dynamicTitle(

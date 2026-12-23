@@ -90,50 +90,62 @@ struct ToolboxPage: View {
         model.config.customOpenApps.indices.filter { matchesCustomApp(model.config.customOpenApps[$0]) }
     }
 
-    private var masterCheckState: MasterCheckState {
-        let total = visibleToolboxIndices.count + visibleCustomAppIndices.count
+    private func computeMasterCheckState(toolboxIndices: [Int], customAppIndices: [Int]) -> MasterCheckState {
+        let total = toolboxIndices.count + customAppIndices.count
         guard total > 0 else { return .off }
-        let enabledCount = visibleToolboxIndices.filter { model.config.toolboxItems[$0].enabled }.count
-            + visibleCustomAppIndices.filter { model.config.customOpenApps[$0].enabled }.count
+        let enabledCount = toolboxIndices.filter { model.config.toolboxItems[$0].enabled }.count
+            + customAppIndices.filter { model.config.customOpenApps[$0].enabled }.count
         if enabledCount == 0 { return .off }
         if enabledCount == total { return .on }
         return .mixed
     }
 
-    private func toggleAllVisible() {
-        let shouldEnable = masterCheckState != .on
-        for idx in visibleToolboxIndices {
-            model.config.toolboxItems[idx].enabled = shouldEnable
+    private func toggleAllVisible(toolboxIndices: [Int], customAppIndices: [Int], currentState: MasterCheckState) {
+        let shouldEnable = currentState != .on
+        var next = model.config
+        for idx in toolboxIndices where idx < next.toolboxItems.count {
+            next.toolboxItems[idx].enabled = shouldEnable
         }
-        for idx in visibleCustomAppIndices {
-            model.config.customOpenApps[idx].enabled = shouldEnable
+        for idx in customAppIndices where idx < next.customOpenApps.count {
+            next.customOpenApps[idx].enabled = shouldEnable
         }
+        model.config = next
     }
 
     var body: some View {
         let _ = model.assetRefreshToken
-        let totalVisible = visibleToolboxIndices.count + visibleCustomAppIndices.count
+        let visibleTools = visibleToolboxIndices
+        let visibleApps = visibleCustomAppIndices
+        let visibleToolIDSet = Set(visibleTools.map { model.config.toolboxItems[$0].id })
+        let visibleAppIDSet = Set(visibleApps.map { model.config.customOpenApps[$0].id })
+        let totalVisible = visibleTools.count + visibleApps.count
+        let checkState = computeMasterCheckState(toolboxIndices: visibleTools, customAppIndices: visibleApps)
+
         VStack(spacing: 0) {
             GlassPageHeader(section: .toolbox) {
                 MasterTogglePill(
-                    state: masterCheckState,
+                    state: checkState,
                     titleOverride: isFiltered
-                        ? (masterCheckState == .on ? "停用当前筛选" : "启用当前筛选")
+                        ? (checkState == .on ? "停用当前筛选" : "启用当前筛选")
                         : nil,
                     disabled: totalVisible == 0,
-                    onToggle: toggleAllVisible
+                    onToggle: {
+                        toggleAllVisible(toolboxIndices: visibleTools, customAppIndices: visibleApps, currentState: checkState)
+                    }
                 )
                 GlassButton(title: "重置", systemImage: "arrow.counterclockwise") {
                     model.confirmReset(
                         title: "确认重置工具箱",
                         message: "内置工具箱开关、排序、终端打开方式及菜单合并选项将恢复为默认设置（自定义 App 保留）。"
                     ) {
-                        model.config.toolboxItems = RightyConfig.default.toolboxItems
-                        model.config.menuGrouping = MenuGroupingConfig()
-                        model.config.terminalOpenModes = RightyConfig.defaultTerminalOpenModes
-                        model.config.confirmPermanentDelete = true
-                        model.config.hideFilesWhenCutting = false
-                        model.config.copyRealPath = false
+                        var next = model.config
+                        next.toolboxItems = RightyConfig.default.toolboxItems
+                        next.menuGrouping = MenuGroupingConfig()
+                        next.terminalOpenModes = RightyConfig.defaultTerminalOpenModes
+                        next.confirmPermanentDelete = true
+                        next.hideFilesWhenCutting = false
+                        next.copyRealPath = false
+                        model.config = next
                     }
                 }
                 GlassButton(title: "添加 App", systemImage: "plus", role: .primary) {
@@ -158,7 +170,7 @@ struct ToolboxPage: View {
 
             // 工具列表（卡片外框固定在 ScrollView 外，滚动时不需要重绘整块背景阴影）
             Group {
-                if visibleCustomAppIndices.isEmpty && visibleToolboxIndices.isEmpty {
+                if visibleApps.isEmpty && visibleTools.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 28, weight: .light))
@@ -175,11 +187,10 @@ struct ToolboxPage: View {
                     ScrollView(.vertical) {
                         LazyVStack(spacing: 0) {
                             // 自定义进入 App 列表
-                            let visibleCustomIDs = visibleCustomAppIndices.map { model.config.customOpenApps[$0].id }
-                            let lastCustomID = visibleCustomIDs.last
-                            let hasVisibleBuiltins = !visibleToolboxIndices.isEmpty
+                            let lastCustomID = visibleApps.last.map { model.config.customOpenApps[$0].id }
+                            let hasVisibleBuiltins = !visibleTools.isEmpty
                             ForEach($model.config.customOpenApps) { $app in
-                                if matchesCustomApp(app) {
+                                if visibleAppIDSet.contains(app.id) {
                                     let snapshot = app
                                     CustomAppGlassRow(
                                         app: $app,
@@ -203,10 +214,9 @@ struct ToolboxPage: View {
                             }
 
                             // 内置工具箱列表
-                            let visibleIDs = visibleToolboxIndices.map { model.config.toolboxItems[$0].id }
-                            let lastVisibleID = visibleIDs.last
+                            let lastVisibleID = visibleTools.last.map { model.config.toolboxItems[$0].id }
                             ForEach($model.config.toolboxItems) { $item in
-                                if matchesToolbox(item) {
+                                if visibleToolIDSet.contains(item.id) {
                                     let snapshot = item
                                     ToolboxGlassRow(
                                         item: $item,

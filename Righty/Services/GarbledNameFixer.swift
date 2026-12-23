@@ -49,16 +49,31 @@ enum GarbledNameFixer {
             return nil
         }
 
+        // 正常欧文重音文件名（如 Café_2026.txt / Résumé.pdf）仅有孤立非 ASCII 字母，
+        // 缺少连续高位字节对，跳过以避免被 GBK 双字节误拼成生僻汉字
+        guard hasAdjacentNonASCIIScalars(name) else {
+            return nil
+        }
+
         let sourceEncodings: [(name: String, enc: String.Encoding)] = [
             ("Latin-1", .isoLatin1),
             ("MacRoman", .macOSRoman),
             ("CP1252", .windowsCP1252),
         ]
+        // 合法的多字节 UTF-8 位模式极具辨识度，优先判定以免被 2 字节 GB18030 拆成更多乱码汉字抢分
+        for src in sourceEncodings {
+            guard let rawBytes = name.data(using: src.enc, allowLossyConversion: false),
+                  let decoded = String(data: rawBytes, encoding: .utf8),
+                  decoded != name,
+                  isValidFilenameCandidate(decoded),
+                  readabilityScore(decoded) > 0 else { continue }
+            return (decoded, "\(src.name) → UTF-8")
+        }
+
         let targetEncodings: [(name: String, enc: String.Encoding)] = [
             ("GB18030", gb18030Encoding),
             ("Big5", big5Encoding),
             ("Shift-JIS", shiftJISEncoding),
-            ("UTF-8", .utf8),
         ]
 
         var best: (text: String, label: String, score: Int)?
@@ -76,6 +91,18 @@ enum GarbledNameFixer {
         }
         guard let winner = best else { return nil }
         return (winner.text, winner.label)
+    }
+
+    private static func hasAdjacentNonASCIIScalars(_ text: String) -> Bool {
+        var prevNonASCII = false
+        for scalar in text.unicodeScalars {
+            let isNonASCII = scalar.value >= 128
+            if isNonASCII && prevNonASCII {
+                return true
+            }
+            prevNonASCII = isNonASCII
+        }
+        return false
     }
 
     private static func containsNormalCJK(_ text: String) -> Bool {

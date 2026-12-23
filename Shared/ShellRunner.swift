@@ -21,6 +21,27 @@ enum Shell {
         attributes: .concurrent
     )
 
+    private static let maxCapturedBytes = 4 * 1024 * 1024
+
+    // 分块读完管道至 EOF，超出上限后继续排空防止子进程写满缓冲区卡住，且不触发 ObjC NSException
+    static func drainPipe(_ handle: FileHandle, maxBytes: Int = maxCapturedBytes) -> Data {
+        var collected = Data()
+        while true {
+            guard let chunk = try? handle.read(upToCount: 65536), !chunk.isEmpty else {
+                break
+            }
+            if collected.count < maxBytes {
+                let remain = maxBytes - collected.count
+                if chunk.count <= remain {
+                    collected.append(chunk)
+                } else {
+                    collected.append(chunk.prefix(remain))
+                }
+            }
+        }
+        return collected
+    }
+
     static func run(
         _ executable: String,
         _ arguments: [String],
@@ -57,6 +78,12 @@ enum Shell {
         do {
             try process.run()
         } catch {
+            try? pipe.fileHandleForReading.close()
+            try? pipe.fileHandleForWriting.close()
+            if let inPipe {
+                try? inPipe.fileHandleForReading.close()
+                try? inPipe.fileHandleForWriting.close()
+            }
             return ShellResult(output: "SHELL_ERROR(\(executable)): \(error.localizedDescription)", status: -1)
         }
 
@@ -75,7 +102,7 @@ enum Shell {
         var collectedData = Data()
         readGroup.enter()
         readQueue.async {
-            let chunk = pipe.fileHandleForReading.readDataToEndOfFile()
+            let chunk = Self.drainPipe(pipe.fileHandleForReading)
             dataLock.lock()
             collectedData = chunk
             dataLock.unlock()

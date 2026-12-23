@@ -153,7 +153,7 @@ extension AppModel {
         for source in all {
             let parent = source.deletingLastPathComponent()
             let dest = uniqueURL(in: parent, name: source.lastPathComponent + ".7z", isDirectory: false)
-            let args = ["a", "-t7z", "-y", dest.path, "--", source.lastPathComponent]
+            let args = ["a", "-t7z", "-y", "-spd", "-snl", dest.path, "--", source.lastPathComponent]
             let result = Shell.run(tool, args, workingDirectory: parent, timeout: Self.archiveCommandTimeout)
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.write("压缩到单独 7z: \(dest.path) status=\(result.status)")
@@ -188,7 +188,7 @@ extension AppModel {
         for (parent, urls) in groups {
             let baseName = urls.count == 1 ? urls[0].lastPathComponent : "归档"
             let dest = uniqueURL(in: parent, name: baseName + ".7z", isDirectory: false)
-            var args = ["a", "-t7z", "-y"]
+            var args = ["a", "-t7z", "-y", "-spd", "-snl"]
             if let password, !password.isEmpty {
                 args.append("-p\(password)")
                 args.append("-mhe=on")
@@ -456,6 +456,18 @@ extension AppModel {
                 try fm.moveItem(at: single, to: directTarget)
                 return directTarget
             }
+            // 单个顶层目录撞名时直接改名移出（如 photos 2/），避免套娃成 photos 2/photos/
+            let rv = try? single.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+            if rv?.isDirectory == true {
+                let uniqueDir = uniqueURL(
+                    in: destination,
+                    name: single.lastPathComponent,
+                    isDirectory: true,
+                    preservePackageExtension: rv?.isPackage == true
+                )
+                try fm.moveItem(at: single, to: uniqueDir)
+                return uniqueDir
+            }
         }
 
         let folderName = ToolboxCatalog.archiveBaseName(for: archive)
@@ -486,7 +498,7 @@ extension AppModel {
         // 1. 明确有密码时：优先 7zz，其次 unzip（zip）
         if let password {
             if let sevenZip {
-                let res = Shell.run(sevenZip, ["x", "-y", "-p\(password)", "-o\(stagingDir.path)", archive.path], timeout: timeout)
+                let res = Shell.run(sevenZip, ["x", "-y", "-spd", "-p\(password)", "-o\(stagingDir.path)", archive.path], timeout: timeout)
                 if res.status == 0 { return }
                 try fail("密码错误或解压失败", res)
             }
@@ -506,7 +518,7 @@ extension AppModel {
             let res = Shell.run("/usr/bin/bsdtar", ["--no-same-owner", "-xf", archive.path, "-C", stagingDir.path], timeout: timeout)
             if res.status == 0 { return }
             if let sevenZip {
-                let res7 = Shell.run(sevenZip, ["x", "-y", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout)
+                let res7 = Shell.run(sevenZip, ["x", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout)
                 if res7.status == 0 { return }
             }
             try fail("bsdtar 解压失败", res)
@@ -515,7 +527,7 @@ extension AppModel {
         // 3. 7z / rar：优先 7zz（传入 -p 避免加密包挂起等待终端输入），无 7zz 时 7z 可回退 bsdtar
         if ext == "7z" || ext == "rar" {
             if let sevenZip {
-                let res = Shell.run(sevenZip, ["x", "-y", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout)
+                let res = Shell.run(sevenZip, ["x", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout)
                 if res.status == 0 { return }
                 try fail("\(ext) 解压失败", res)
             }
@@ -530,7 +542,7 @@ extension AppModel {
         // 4. 单文件流压缩 (.gz / .bz2 / .xz)：直接写目标 FileHandle，避免整文件读入内存
         if ext == "gz" || ext == "bz2" || ext == "xz" {
             if let sevenZip {
-                let res = Shell.run(sevenZip, ["x", "-y", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout)
+                let res = Shell.run(sevenZip, ["x", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout)
                 if res.status == 0 { return }
             }
             try streamDecompressSingleFile(archive: archive, ext: ext, into: stagingDir, timeout: timeout)
@@ -545,7 +557,7 @@ extension AppModel {
                 if let partial = try? FileManager.default.contentsOfDirectory(at: stagingDir, includingPropertiesForKeys: nil) {
                     for p in partial { Self.removeDirectoryForcefully(p) }
                 }
-                let res7 = Shell.run(sevenZip, ["x", "-y", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout)
+                let res7 = Shell.run(sevenZip, ["x", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout)
                 if res7.status == 0 { return }
                 try fail("zip 解压失败", res7)
             } else {
@@ -624,7 +636,7 @@ extension AppModel {
         let readGroup = DispatchGroup()
         readGroup.enter()
         DispatchQueue.global(qos: .utility).async {
-            let data = errPipe.fileHandleForReading.readDataToEndOfFile()
+            let data = Shell.drainPipe(errPipe.fileHandleForReading)
             errLock.lock()
             errData = data
             errLock.unlock()

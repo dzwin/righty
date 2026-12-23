@@ -21,6 +21,12 @@ struct RightyCoreTests {
         run("ArchiveSecurity symlink boundary checks") { try testArchiveSecurityValidation() }
         run("ConfigStore dangling symlink lstat and home dir") { try testDanglingSymlinkAndHomeDir() }
         run("Shell.run closes stdin") { try testShellClosesStdin() }
+        run("ArchiveSecurity symlinked staging root") { try testArchiveSecuritySymlinkedRoot() }
+        run("GarbledNameFixer UTF-8 repair and European filenames") { try testGarbledNameFixerEdgeCases() }
+        run("CutClipboardStore conditional clear and stale cleanup") { try testCutClipboardConditionalClear() }
+        run("MenuModelBuilder uniqueURL, tilde expansion and batch blacklist") { try testUniqueURLAndBatchBlacklist() }
+        run("Shell.run caps huge output without deadlock") { try testShellOutputCap() }
+        run("AppLog.summarize compacts long path lists") { try testAppLogSummarize() }
 
         print("\nSummary: \(passed) passed, \(failed) failed")
         if failed > 0 {
@@ -406,5 +412,149 @@ struct RightyCoreTests {
         try expectEqual(res.status, 0, "stdin 绑定 /dev/null 后 /bin/cat 应立即正常退出")
         try expect(!res.timedOut, "/bin/cat 不应超时")
         try expect(elapsed < 1.5, "/bin/cat 应在 1.5s 内返回，实际 \(elapsed)s")
+    }
+
+    // MARK: - 11. ArchiveSecurity 符号链接工作目录兼容与越界拦截
+
+    private static func testArchiveSecuritySymlinkedRoot() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-sec-symroot-\(UUID().uuidString)", isDirectory: true)
+        let realTarget = base.appendingPathComponent("real_dest", isDirectory: true)
+        let symlinkParent = base.appendingPathComponent("link_dest")
+        try fm.createDirectory(at: realTarget, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: symlinkParent, withDestinationURL: realTarget)
+        defer { try? fm.removeItem(at: base) }
+
+        // 合法压缩包在符号链接目录内解压必须放行
+        let stagingViaLink = symlinkParent.appendingPathComponent(".righty-extract-safe", isDirectory: true)
+        try fm.createDirectory(at: stagingViaLink, withIntermediateDirectories: true)
+        try Data("ok".utf8).write(to: stagingViaLink.appendingPathComponent("hello.txt"))
+        try ArchiveSecurity.validateExtractedDirectory(stagingViaLink)
+
+        // 符号链接目录内的越界符号链接仍必须拦截
+        let evilStagingViaLink = symlinkParent.appendingPathComponent(".righty-extract-evil", isDirectory: true)
+        try fm.createDirectory(at: evilStagingViaLink, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: evilStagingViaLink.appendingPathComponent("bad").path, withDestinationPath: "../../etc/hosts")
+        var blocked = false
+        do {
+            try ArchiveSecurity.validateExtractedDirectory(evilStagingViaLink)
+        } catch {
+            blocked = true
+        }
+        try expect(blocked, "符号链接目录内解压出的越界符号链接仍必须拦截")
+    }
+
+    // MARK: - 12. GarbledNameFixer UTF-8 乱码与欧文重音文件名
+
+    private static func testGarbledNameFixerEdgeCases() throws {
+        // UTF-8 字节被误按 Latin-1 解码，必须优先按 UTF-8 准确还原而非被 GB18030 拆成乱码
+        let original = "项目计划_中文测试.txt"
+        guard let utf8Data = original.data(using: .utf8),
+              let garbledUTF8 = String(data: utf8Data, encoding: .isoLatin1) else {
+            throw AssertionFailure(message: "无法构造 UTF-8->Latin1 测试样本")
+        }
+        let repaired = GarbledNameFixer.repairFilename(garbledUTF8)
+        try expectEqual(repaired?.0, original, "UTF-8 乱码应准确还原为「\(original)」")
+
+        // 正常欧文重音文件名与中文弯引号文件名绝不能误判
+        for safeName in ["Café_2026.txt", "Résumé.pdf", "Über_report.docx", "naïve_file.txt", "“通知”文档.txt"] {
+            try expect(GarbledNameFixer.repairFilename(safeName) == nil, "正常文件名「\(safeName)」不应被误判为乱码")
+        }
+    }
+
+    // MARK: - 13. CutClipboardStore 条件清理与过期非隐藏态自动清理
+
+    private static func testCutClipboardConditionalClear() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("righty-cut-cond-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer {
+            CutClipboardStore.clear()
+            try? fm.removeItem(at: tempDir)
+        }
+
+        let f1 = tempDir.appendingPathComponent("a.txt")
+        let f2 = tempDir.appendingPathComponent("b.txt")
+        try Data("a".utf8).write(to: f1)
+        try Data("b".utf8).write(to: f2)
+
+        // 模拟新一次剪切已写入 changeCount = 2002，旧回收任务按 2001 清理不得误删新状态
+        CutClipboardStore.save(paths: [f2.path], pasteboardChangeCount: 2002, hiddenByCut: true)
+        CutClipboardStore.clearIfMatching(pasteboardChangeCount: 2001)
+        try expectEqual(CutClipboardStore.load()?.pasteboardChangeCount, 2002, "不匹配的 changeCount 不得清空新剪切状态")
+
+        CutClipboardStore.clearIfMatching(pasteboardChangeCount: 2002)
+        try expect(CutClipboardStore.load() == nil, "匹配的 changeCount 应正常清空")
+
+        // 非隐藏态的过期剪切状态在 activeState 查询时自动清理
+        CutClipboardStore.save(paths: [f1.path], pasteboardChangeCount: 3001, hiddenByCut: false)
+        try expect(CutClipboardStore.activeState(currentPasteboardChangeCount: 3005) == nil, "过期剪切状态应返回 nil")
+        try expect(CutClipboardStore.load() == nil, "过期非隐藏剪切状态应自动清理文件")
+    }
+
+    // MARK: - 14. uniqueURL 边界命名、波浪号展开与大批量黑名单
+
+    private static func testUniqueURLAndBatchBlacklist() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("righty-unique-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        // 隐藏文件与复合后缀避让
+        for name in [".env", ".env.", ".bashrc.bak", "archive.tar.gz", "App.app"] {
+            let url = dir.appendingPathComponent(name)
+            if name == "App.app" {
+                try fm.createDirectory(at: url, withIntermediateDirectories: true)
+            } else {
+                try Data().write(to: url)
+            }
+        }
+        try expectEqual(MenuModelBuilder.uniqueURL(in: dir, name: ".env", isDirectory: false).lastPathComponent, ".env 2", ".env 避让应保留整体文件名")
+        try expectEqual(MenuModelBuilder.uniqueURL(in: dir, name: ".env.", isDirectory: false).lastPathComponent, ".env. 2", ".env. 尾点文件避让不应破坏文件名")
+        try expectEqual(MenuModelBuilder.uniqueURL(in: dir, name: ".bashrc.bak", isDirectory: false).lastPathComponent, ".bashrc 2.bak", ".bashrc.bak 避让应保留 .bak")
+        try expectEqual(MenuModelBuilder.uniqueURL(in: dir, name: "archive.tar.gz", isDirectory: false).lastPathComponent, "archive 2.tar.gz", ".tar.gz 避让应保留双后缀")
+        try expectEqual(MenuModelBuilder.uniqueURL(in: dir, name: "App.app", isDirectory: true).lastPathComponent, "App 2.app", ".app 包目录避让应保留 .app")
+
+        // 波浪号展开
+        try expectEqual(MenuModelBuilder.expandTildePath("~"), ConfigStore.realHomeDirectory, "~ 应展开为真实主目录")
+        try expectEqual(MenuModelBuilder.expandTildePath("~/Desktop"), ConfigStore.realHomeDirectory + "/Desktop", "~/Desktop 应展开为真实主目录下路径")
+
+        // 大批量文件黑名单检测（含符号链接指向黑名单目录）
+        let allowedDir = dir.appendingPathComponent("allowed", isDirectory: true)
+        let blockedDir = dir.appendingPathComponent("blocked", isDirectory: true)
+        try fm.createDirectory(at: allowedDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: blockedDir, withIntermediateDirectories: true)
+        var manyPaths: [String] = []
+        for i in 0..<200 {
+            let p = allowedDir.appendingPathComponent("f\(i).txt")
+            try Data().write(to: p)
+            manyPaths.append(p.path)
+        }
+        try expect(!MenuModelBuilder.isBlacklisted(selectedPaths: manyPaths, targetedPath: allowedDir.path, blacklistedDirs: [blockedDir.path]), "非黑名单目录的 200 项不应误命中")
+
+        let symIntoBlocked = allowedDir.appendingPathComponent("sym_to_blocked")
+        try fm.createSymbolicLink(at: symIntoBlocked, withDestinationURL: blockedDir)
+        manyPaths.append(symIntoBlocked.path)
+        try expect(MenuModelBuilder.isBlacklisted(selectedPaths: manyPaths, targetedPath: allowedDir.path, blacklistedDirs: [blockedDir.path]), "指向黑名单目录的符号链接必须命中")
+    }
+
+    // MARK: - 15. Shell.run 超大输出截断不阻塞
+
+    private static func testShellOutputCap() throws {
+        // 生成 6 MiB 输出，验证既不会超过 4 MiB 内存上限，也不会因未读完管道而卡死
+        let res = Shell.run("/bin/sh", ["-c", "python3 -c 'import sys; sys.stdout.write(\"X\" * (6 * 1024 * 1024))'"], timeout: 10)
+        try expectEqual(res.status, 0, "超大输出命令应正常退出")
+        try expect(!res.timedOut, "超大输出命令不应超时")
+        try expect(res.output.count == 4 * 1024 * 1024, "输出应截断至 4 MiB 上限，实际 \(res.output.count)")
+    }
+
+    // MARK: - 16. AppLog.summarize
+
+    private static func testAppLogSummarize() throws {
+        try expectEqual(AppLog.summarize(paths: []), "[]", "空列表应格式化为 []")
+        try expectEqual(AppLog.summarize(paths: ["a", "b"]), "[a, b]", "短列表应完整保留")
+        let long = (1...10).map { "f\($0)" }
+        let summary = AppLog.summarize(paths: long, maxVisible: 3)
+        try expectEqual(summary, "[f1, f2, f3, …共 10 项]", "长列表应折叠并标明总数")
     }
 }

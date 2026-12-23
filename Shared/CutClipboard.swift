@@ -51,12 +51,28 @@ enum CutClipboardStore {
         try? FileManager.default.removeItem(at: stateFileURL)
     }
 
+    // 仅当磁盘上的剪切状态仍属于指定 changeCount 时才清空，避免异步清理误删新一次剪切
+    static func clearIfMatching(pasteboardChangeCount expectedChangeCount: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: stateFileURL),
+              let state = try? JSONDecoder().decode(CutClipboardState.self, from: data),
+              state.pasteboardChangeCount == expectedChangeCount else {
+            return
+        }
+        try? FileManager.default.removeItem(at: stateFileURL)
+    }
+
     // 剪贴板还没被覆盖、且源文件仍在时返回当前剪切状态
     static func activeState(currentPasteboardChangeCount: Int? = nil) -> CutClipboardState? {
         guard access(stateFileURL.path, F_OK) == 0 else { return nil }
         guard var state = load() else { return nil }
         let changeCount = currentPasteboardChangeCount ?? NSPasteboard.general.changeCount
         guard state.pasteboardChangeCount == changeCount else {
+            // 未隐藏原文件的过期状态顺手清理，避免后续每次右键重复读取解码
+            if !state.hiddenByCut {
+                clearIfMatching(pasteboardChangeCount: state.pasteboardChangeCount)
+            }
             return nil
         }
         state.paths = state.paths.filter { ConfigStore.entryExists(atPath: $0) }
@@ -70,21 +86,39 @@ enum CutClipboardStore {
         return state.paths.filter { ConfigStore.entryExists(atPath: $0) }
     }
 
+    // 返回已失效剪切状态对应的原 changeCount 与待恢复的隐藏路径
+    static func abandonedHiddenState(
+        currentPasteboardChangeCount: Int? = nil
+    ) -> (stateChangeCount: Int, paths: [String])? {
+        guard access(stateFileURL.path, F_OK) == 0 else { return nil }
+        guard let state = load() else { return nil }
+        let changeCount = currentPasteboardChangeCount ?? NSPasteboard.general.changeCount
+        guard state.pasteboardChangeCount != changeCount else {
+            return nil
+        }
+        if !state.hiddenByCut {
+            clearIfMatching(pasteboardChangeCount: state.pasteboardChangeCount)
+            return nil
+        }
+        let existing = state.paths.filter { ConfigStore.entryExists(atPath: $0) }
+        if existing.isEmpty {
+            clearIfMatching(pasteboardChangeCount: state.pasteboardChangeCount)
+            return nil
+        }
+        return (state.pasteboardChangeCount, existing)
+    }
+
     // 剪贴板被别的内容覆盖后，把之前剪切时隐藏的文件找出来恢复可见
     static func reclaimAbandonedHiddenPaths(
         currentPasteboardChangeCount: Int? = nil,
         clearStateImmediately: Bool = true
     ) -> [String] {
-        guard access(stateFileURL.path, F_OK) == 0 else { return [] }
-        guard let state = load() else { return [] }
-        let changeCount = currentPasteboardChangeCount ?? NSPasteboard.general.changeCount
-        guard state.pasteboardChangeCount != changeCount else {
+        guard let abandoned = abandonedHiddenState(currentPasteboardChangeCount: currentPasteboardChangeCount) else {
             return []
         }
-        if clearStateImmediately || !state.hiddenByCut {
-            clear()
+        if clearStateImmediately {
+            clearIfMatching(pasteboardChangeCount: abandoned.stateChangeCount)
         }
-        guard state.hiddenByCut else { return [] }
-        return state.paths.filter { ConfigStore.entryExists(atPath: $0) }
+        return abandoned.paths
     }
 }

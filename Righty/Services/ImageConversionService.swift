@@ -9,7 +9,7 @@ extension AppModel {
             AppLog.write("图片转换: 没有选中的图片")
             return
         }
-        if format == "webp" && findCWEBPTool() == nil {
+        if format == "webp" && Self.findCWEBPTool() == nil {
             let msg = "未检测到 cwebp 工具，请在终端执行：\nbrew install webp"
             AppLog.write("图片转换失败: 未安装 cwebp")
             showErrorAlert(title: "转为 webp 失败", message: msg)
@@ -57,7 +57,7 @@ extension AppModel {
         NSError(domain: "Righty", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    func findCWEBPTool() -> String? {
+    static func findCWEBPTool() -> String? {
         let tools = ["/opt/homebrew/bin/cwebp", "/usr/local/bin/cwebp"]
         return tools.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
     }
@@ -77,7 +77,7 @@ extension AppModel {
     }
 
     private func convertWithCWEBP(_ source: URL, destination: URL) throws {
-        guard let tool = findCWEBPTool() else {
+        guard let tool = Self.findCWEBPTool() else {
             throw convertError("未安装 cwebp，可执行 brew install webp")
         }
         // cwebp 仅直接支持 png/jpg/jpeg/tiff/webp；遇到 HEIC/GIF/BMP/ICNS 等格式先用系统 sips 转为临时 PNG

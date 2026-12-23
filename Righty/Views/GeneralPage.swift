@@ -6,6 +6,8 @@ import AppKit
 struct GeneralPage: View {
     @EnvironmentObject var model: AppModel
     @State private var hoveredBlacklistPath: String?
+    @State private var copiedEngineKey: String?
+    @State private var copyResetWorkItem: DispatchWorkItem?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -202,7 +204,8 @@ struct GeneralPage: View {
                     )
                 } else {
                     VStack(spacing: 0) {
-                        ForEach(Array(model.config.blacklistedDirs.enumerated()), id: \.offset) { idx, path in
+                        let lastPath = model.config.blacklistedDirs.last
+                        ForEach(model.config.blacklistedDirs, id: \.self) { path in
                             HStack(spacing: 10) {
                                 Image(nsImage: UIAssetCache.shared.icon(forFilePath: path))
                                     .resizable()
@@ -225,7 +228,7 @@ struct GeneralPage: View {
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .onHover { hoveredBlacklistPath = $0 ? path : nil }
 
-                            if idx < model.config.blacklistedDirs.count - 1 {
+                            if path != lastPath {
                                 glassDivider
                             }
                         }
@@ -242,9 +245,30 @@ struct GeneralPage: View {
 
     // MARK: 4. 本地引擎与系统权限
 
+    private func copyInstallCommand(_ command: String, key: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(command, forType: .string)
+        copiedEngineKey = key
+        copyResetWorkItem?.cancel()
+        let work = DispatchWorkItem { copiedEngineKey = nil }
+        copyResetWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
+    }
+
     private var enginesAndPermissionsCard: some View {
         let _ = model.assetRefreshToken
-        return GlassSectionCard(icon: "ui_tool_grantWrite", title: "本地引擎与系统权限") {
+        return GlassSectionCard(
+            icon: "ui_tool_grantWrite",
+            title: "本地引擎与系统权限",
+            accessory: {
+                GlassButton(title: "重新检测", systemImage: "arrow.clockwise") {
+                    UIAssetCache.shared.invalidateDynamicStatus()
+                    model.refreshAccessibilityState()
+                    model.prewarmAssetsAndNotify(config: model.config)
+                }
+            }
+        ) {
             let has7z = UIAssetCache.shared.has7zTool()
             let hasWebP = UIAssetCache.shared.hasCWEBPTool()
 
@@ -257,8 +281,17 @@ struct GeneralPage: View {
                         Text(has7z ? "7zz 已就绪 · 支持 7z / RAR / 加密压缩解压" : "未安装 · 终端执行 brew install sevenzip")
                             .font(.system(size: 11.5, design: .monospaced))
                             .foregroundStyle(UI.secondary)
+                            .textSelection(.enabled)
                     }
                     Spacer()
+                    if !has7z {
+                        GlassButton(
+                            title: copiedEngineKey == "7z" ? "已复制" : "复制命令",
+                            systemImage: copiedEngineKey == "7z" ? "checkmark" : "doc.on.doc"
+                        ) {
+                            copyInstallCommand("brew install sevenzip", key: "7z")
+                        }
+                    }
                     StatusPill(text: has7z ? "已就绪" : "未安装", tint: has7z ? UI.green : UI.orange, dot: true)
                 }
                 .padding(.vertical, 8)
@@ -273,8 +306,17 @@ struct GeneralPage: View {
                         Text(hasWebP ? "cwebp 已就绪 · 支持多格式互转 WebP" : "未安装 · 终端执行 brew install webp")
                             .font(.system(size: 11.5, design: .monospaced))
                             .foregroundStyle(UI.secondary)
+                            .textSelection(.enabled)
                     }
                     Spacer()
+                    if !hasWebP {
+                        GlassButton(
+                            title: copiedEngineKey == "webp" ? "已复制" : "复制命令",
+                            systemImage: copiedEngineKey == "webp" ? "checkmark" : "doc.on.doc"
+                        ) {
+                            copyInstallCommand("brew install webp", key: "webp")
+                        }
+                    }
                     StatusPill(text: hasWebP ? "已就绪" : "未安装", tint: hasWebP ? UI.green : UI.orange, dot: true)
                 }
                 .padding(.vertical, 8)
@@ -301,14 +343,23 @@ struct GeneralPage: View {
 
                 glassDivider
 
-                permissionActionRow(
+                settingRow(
                     title: "辅助功能权限",
                     subtitle: model.accessibilityGranted
                         ? "已授权 · 云盘快捷菜单与「新建后自动重命名」均可正常生效"
-                        : "用于云盘快捷呼出菜单及「新建文件后自动进入重命名」",
-                    buttonTitle: model.accessibilityGranted ? "已授权" : "打开设置"
+                        : "用于云盘快捷呼出菜单及「新建文件后自动进入重命名」"
                 ) {
-                    model.openAccessibilitySettings()
+                    HStack(spacing: 8) {
+                        if model.accessibilityGranted {
+                            StatusPill(text: "已授权", tint: UI.green, dot: true)
+                        }
+                        GlassButton(
+                            title: model.accessibilityGranted ? "管理" : "打开设置",
+                            systemImage: "arrow.up.forward"
+                        ) {
+                            model.openAccessibilitySettings()
+                        }
+                    }
                 }
 
                 glassDivider

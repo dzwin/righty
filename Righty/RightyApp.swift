@@ -1,11 +1,14 @@
 import AppKit
 import Carbon
 import Combine
+import Darwin
 import SwiftUI
 
 @main
 enum RightyMain {
     static func main() {
+        // 忽略 SIGPIPE，防止子进程提前退出导致写管道时终止主程序
+        signal(SIGPIPE, SIG_IGN)
         let app = NSApplication.shared
         let delegate = RightyAppDelegate()
         app.delegate = delegate
@@ -80,8 +83,9 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return true
     }
 
-    // 退出前恢复剪切时隐藏的文件
+    // 退出前落盘未写完的配置并恢复剪切时隐藏的文件
     func applicationWillTerminate(_ notification: Notification) {
+        model?.flushPendingConfigSave()
         model?.reclaimAllCutHiddenFilesSynchronouslyOnQuit()
     }
 

@@ -13,6 +13,7 @@ enum ArchiveSecurity {
     static func validateExtractedDirectory(_ stagingDir: URL) throws {
         let fm = FileManager.default
         let canonicalRoot = stagingDir.resolvingSymlinksInPath().standardizedFileURL.path
+        let canonicalRootURL = URL(fileURLWithPath: canonicalRoot, isDirectory: true)
         let rootPrefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
 
         func isInsideRoot(_ path: String) -> Bool {
@@ -21,7 +22,7 @@ enum ArchiveSecurity {
 
         var enumError: Error?
         guard let enumerator = fm.enumerator(
-            at: stagingDir,
+            at: canonicalRootURL,
             includingPropertiesForKeys: [.isSymbolicLinkKey],
             options: [],
             errorHandler: { url, error in
@@ -35,7 +36,6 @@ enum ArchiveSecurity {
         for case let itemURL as URL in enumerator {
             if let enumError { throw enumError }
 
-            let stdPath = itemURL.standardizedFileURL.path
             let parentResolved = itemURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
             guard isInsideRoot(parentResolved) else {
                 throw securityError("检测到越界路径（\(itemURL.lastPathComponent)），已中止解压以保护系统安全。")
@@ -78,7 +78,7 @@ enum ArchiveSecurity {
                 let canonicalItem = URL(fileURLWithPath: parentResolved)
                     .appendingPathComponent(itemURL.lastPathComponent)
                     .standardizedFileURL.path
-                if !isInsideRoot(canonicalItem) || !isInsideRoot(stdPath) {
+                if !isInsideRoot(canonicalItem) {
                     throw securityError("检测到非法路径越界（\(itemURL.lastPathComponent)），已中止解压。")
                 }
             }

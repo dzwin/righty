@@ -102,7 +102,7 @@ Only installed apps appear in your Finder menu—zero clutter.
 | Category | Built-in Apps |
 | :--- | :--- |
 | **Terminals** *(New Window / New Tab)* | Terminal, iTerm2, Ghostty, Warp, Tabby, Hyper (+ Kitty, WezTerm, Alacritty via Custom App) |
-| **Code Editors** | VS Code, Cursor, Windsurf, Zed, Antigravity, Fleet, Sublime Text, Sublime Merge, CotEditor, Nova, BBEdit, Emacs, Visual Studio, HBuilderX |
+| **Code Editors** | VS Code, Cursor, Windsurf, Zed, Antigravity, Fleet, Sublime Text, Sublime Merge, CotEditor, Emacs, Visual Studio, HBuilderX |
 | **JetBrains IDEs** | IntelliJ IDEA, WebStorm, PyCharm, GoLand, CLion, PhpStorm, Rider, DataGrip, RubyMine, Android Studio, AppCode |
 | **Notes & Docs** | Obsidian, Typora, MarkText |
 

@@ -344,6 +344,11 @@ struct EditableGlassTextField: View {
             }
         }
         .onHover { hovering = $0 }
+        .onDisappear {
+            if isEditing {
+                commitEditing()
+            }
+        }
     }
 }
 

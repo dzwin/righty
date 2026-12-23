@@ -28,8 +28,17 @@ final class CloudMenuMonitor: NSObject {
             object: nil,
             queue: .main
         ) { [weak self] note in
+            guard let self else { return }
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            self?.isFinderFrontmost = (app?.bundleIdentifier == "com.apple.finder")
+            let isFinder = (app?.bundleIdentifier == "com.apple.finder")
+            self.isFinderFrontmost = isFinder
+            // 用户在系统设置刚授予辅助功能权限后直接切回访达，无需重新打开设置窗口即可自动拉起监听
+            if isFinder, self.activeConfig.isAnyEnabled, self.eventTap == nil, Self.isAccessibilityGranted {
+                self.start()
+                if let model = self.model, !model.accessibilityGranted {
+                    model.accessibilityGranted = true
+                }
+            }
         }
     }
 
@@ -158,6 +167,13 @@ final class CloudMenuMonitor: NSObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 defer { self.isShowingMenu = false }
+                guard let context else {
+                    model.showErrorAlert(
+                        title: "无法获取访达当前目录",
+                        message: "云盘快捷菜单需要通过自动化读取访达选中项与目录。请在「系统设置 → 隐私与安全性 → 自动化」中允许小右键控制访达。"
+                    )
+                    return
+                }
                 guard let menu = self.buildMenu(model: model, selected: context.selected, targeted: context.targeted) else {
                     return
                 }
@@ -166,7 +182,7 @@ final class CloudMenuMonitor: NSObject {
         }
     }
 
-    private static func queryFinderContext() -> (selected: [URL], targeted: URL) {
+    private static func queryFinderContext() -> (selected: [URL], targeted: URL)? {
         let script = """
         tell application "Finder"
             set selPaths to {}
@@ -203,19 +219,18 @@ final class CloudMenuMonitor: NSObject {
         """
 
         let result = AppleScriptRunner.run(script, timeout: 6)
-        let fallbackDesktop = URL(fileURLWithPath: ConfigStore.realHomeDirectory).appendingPathComponent("Desktop", isDirectory: true)
         guard result.status == 0 else {
-            return ([], fallbackDesktop)
+            AppLog.write("云盘快捷菜单查询访达失败: status=\(result.status) out=\(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+            return nil
         }
 
         let parts = result.output.components(separatedBy: "\n---SEL---\n")
         let targetRaw = (parts.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let targeted: URL
-        if !targetRaw.isEmpty, FileManager.default.fileExists(atPath: targetRaw) {
-            targeted = URL(fileURLWithPath: targetRaw)
-        } else {
-            targeted = fallbackDesktop
+        guard !targetRaw.isEmpty, FileManager.default.fileExists(atPath: targetRaw) else {
+            AppLog.write("云盘快捷菜单查询访达目录无效: raw=\(targetRaw)")
+            return nil
         }
+        let targeted = URL(fileURLWithPath: targetRaw)
 
         var selected: [URL] = []
         if parts.count > 1 {
@@ -268,7 +283,9 @@ final class CloudMenuMonitor: NSObject {
         if let img = menuIcon("tool_\(descriptor.key)") {
             return img
         }
-        let img = NSImage(systemSymbolName: descriptor.symbol, accessibilityDescription: nil)
+        let symConfig = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+        let img = NSImage(systemSymbolName: descriptor.symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(symConfig)
         img?.isTemplate = true
         return img
     }
@@ -278,6 +295,14 @@ final class CloudMenuMonitor: NSObject {
         nextTag = 100
 
         let config = model.config
+
+        // 仅系统盘模式下忽略外接磁盘
+        if config.diskScope == .systemOnly {
+            let checkURLs = selected.isEmpty ? [targeted] : Array(selected.prefix(8))
+            if checkURLs.contains(where: { MenuModelBuilder.isOnExternalVolume($0) }) {
+                return nil
+            }
+        }
 
         // 黑名单目录不弹出菜单
         if MenuModelBuilder.isBlacklisted(
@@ -308,7 +333,8 @@ final class CloudMenuMonitor: NSObject {
         }
         newFileMenu.addItem(viaPanel)
 
-        for type in config.newFileTypes where type.enabled && !type.normalizedExt.isEmpty {
+        let enabledTypes = config.newFileTypes.filter { $0.enabled && !$0.normalizedExt.isEmpty }
+        for type in enabledTypes {
             let item = NSMenuItem(title: type.name, action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
             item.target = self
             if showIcons {
@@ -319,6 +345,11 @@ final class CloudMenuMonitor: NSObject {
             cmd.templatePath = type.templatePath
             item.tag = register(cmd)
             newFileMenu.addItem(item)
+        }
+        if enabledTypes.isEmpty {
+            let empty = NSMenuItem(title: "（没有可用的文件类型）", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            newFileMenu.addItem(empty)
         }
         newFileItem.submenu = newFileMenu
         menu.addItem(newFileItem)

@@ -116,7 +116,12 @@ struct DirectoryGlassRow: View {
                     placeholder: "目录路径",
                     text: $dir.path,
                     font: .system(size: 11.5, design: .monospaced),
-                    color: exists ? UI.secondary : UI.orange
+                    color: exists ? UI.secondary : UI.orange,
+                    sanitize: { raw in
+                        let expanded = MenuModelBuilder.expandTildePath(raw)
+                        UIAssetCache.shared.evictFileExists(forPath: expanded)
+                        return expanded
+                    }
                 )
             }
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -24,8 +24,10 @@ struct NewFilesPage: View {
                 return .none
             },
             set: { mode in
-                model.config.autoOpenCreatedFile = (mode == .open)
-                model.config.autoRenameCreatedFile = (mode == .rename)
+                var next = model.config
+                next.autoOpenCreatedFile = (mode == .open)
+                next.autoRenameCreatedFile = (mode == .rename)
+                model.config = next
             }
         )
     }
@@ -41,9 +43,11 @@ struct NewFilesPage: View {
 
     private func toggleAll() {
         let shouldEnable = masterCheckState != .on
-        for idx in model.config.newFileTypes.indices {
-            model.config.newFileTypes[idx].enabled = shouldEnable
+        var next = model.config.newFileTypes
+        for idx in next.indices {
+            next[idx].enabled = shouldEnable
         }
+        model.config.newFileTypes = next
     }
 
     var body: some View {
@@ -202,6 +206,9 @@ private struct NewFileGlassRow: View {
                         NewFileType.normalizeExt(raw)
                             .replacingOccurrences(of: "/", with: "")
                             .replacingOccurrences(of: ":", with: "")
+                            .replacingOccurrences(of: "\0", with: "")
+                            .components(separatedBy: .whitespacesAndNewlines)
+                            .joined()
                     }
                 )
             }

@@ -41,6 +41,13 @@ final class UIAssetCache {
         folderPreviewCache.removeObject(forKey: imagePath as NSString)
     }
 
+    func evictFileExists(forPath path: String) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        fileExistsCache.removeObject(forKey: trimmed as NSString)
+        fileIconCache.removeObject(forKey: trimmed as NSString)
+    }
+
     // 后台预热图标和路径检查，完成后回调刷新界面
     func prewarmInBackground(config: RightyConfig, completion: (() -> Void)? = nil) {
         DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -88,8 +95,7 @@ final class UIAssetCache {
             return v
         }
         lock.unlock()
-        let tools = ["/opt/homebrew/bin/cwebp", "/usr/local/bin/cwebp"]
-        let v = tools.contains { FileManager.default.isExecutableFile(atPath: $0) }
+        let v = AppModel.findCWEBPTool() != nil
         lock.lock()
         cachedHasCWEBP = v
         lock.unlock()

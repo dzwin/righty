@@ -227,12 +227,16 @@ private struct QRCodeSheetView: View {
                     GlassButton(title: "拷贝二维码", systemImage: "doc.on.doc", role: .primary, disabled: qrImage == nil) {
                         guard let image = qrImage else { return }
                         let pb = NSPasteboard.general
-                        pb.clearContents()
-                        // 同时写入 PNG 原始字节与 NSImage，兼容微信/Chrome/Electron/Slack 与原生应用
+                        let item = NSPasteboardItem()
+                        // 单条 PasteboardItem 同时提供 PNG 与 TIFF 表示，兼容微信/Chrome/Electron 与原生应用且不重复粘贴
                         if let png = QRCodeGenerator.pngData(from: image) {
-                            pb.setData(png, forType: .png)
+                            item.setData(png, forType: .png)
                         }
-                        pb.writeObjects([image])
+                        if let tiff = image.tiffRepresentation {
+                            item.setData(tiff, forType: .tiff)
+                        }
+                        pb.clearContents()
+                        pb.writeObjects([item])
                         statusIsError = false
                         statusHint = "已拷贝到剪贴板"
                     }

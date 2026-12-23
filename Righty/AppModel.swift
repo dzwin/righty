@@ -10,21 +10,10 @@ final class AppModel: ObservableObject {
     @Published var config: RightyConfig {
         didSet {
             guard !isReloadingConfig, config != oldValue else { return }
-            ConfigStore.save(config)
+            let notifyFinder = oldValue.diskScope != config.diskScope || oldValue.blacklistedDirs != config.blacklistedDirs
+            scheduleConfigSave(config, notifyFinder: notifyFinder)
             if oldValue.cloudMenu != config.cloudMenu {
                 refreshCloudMenuMonitor(promptIfNeeded: config.cloudMenu.isAnyEnabled)
-            }
-            if oldValue.diskScope != config.diskScope || oldValue.blacklistedDirs != config.blacklistedDirs {
-                isPostingConfigChanged = true
-                DistributedNotificationCenter.default().postNotificationName(
-                    .rightyConfigChanged,
-                    object: nil,
-                    userInfo: nil,
-                    deliverImmediately: true
-                )
-                DispatchQueue.main.async { [weak self] in
-                    self?.isPostingConfigChanged = false
-                }
             }
         }
     }
@@ -51,16 +40,14 @@ final class AppModel: ObservableObject {
     let extensionBundleID = ConfigStore.extensionBundleID
     let savePanelDelegate = SavePanelDelegate()
     let commandQueue = DispatchQueue(label: "com.dzwin.righty.commands", qos: .userInitiated)
+    private let configSaveQueue = DispatchQueue(label: "com.dzwin.righty.configSave", qos: .utility)
+    private var pendingConfigSaveWorkItem: DispatchWorkItem?
+    private var pendingSaveConfig: RightyConfig?
+    private var pendingSaveNotifyFinder = false
     private var distributedObservers: [NSObjectProtocol] = []
     private var localObservers: [NSObjectProtocol] = []
     private var isReloadingConfig = false
     private var isPostingConfigChanged = false
-
-    private static let packageDirectoryExtensions: Set<String> = [
-        "app", "iconset", "appiconset", "pages", "numbers", "key", "rtfd",
-        "xcodeproj", "xcworkspace", "framework", "bundle", "plugin", "appex",
-        "pkg", "playground", "photoslibrary", "fcpbundle", "logicx",
-    ]
 
     init() {
         let loadedResult = ConfigStore.loadWithStatus()
@@ -106,6 +93,57 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func scheduleConfigSave(_ snapshot: RightyConfig, notifyFinder: Bool) {
+        pendingSaveConfig = snapshot
+        if notifyFinder {
+            pendingSaveNotifyFinder = true
+        }
+        pendingConfigSaveWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let configToWrite = self.pendingSaveConfig else { return }
+            let shouldNotify = self.pendingSaveNotifyFinder
+            self.pendingSaveConfig = nil
+            self.pendingSaveNotifyFinder = false
+            self.pendingConfigSaveWorkItem = nil
+            self.configSaveQueue.async { [weak self] in
+                ConfigStore.save(configToWrite)
+                guard shouldNotify else { return }
+                DispatchQueue.main.async {
+                    self?.postConfigChangedNotification()
+                }
+            }
+        }
+        pendingConfigSaveWorkItem = work
+        // 短暂合并连续拖拽排序等高频修改，单次操作约 80ms 内落盘
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
+    }
+
+    func flushPendingConfigSave() {
+        pendingConfigSaveWorkItem?.cancel()
+        pendingConfigSaveWorkItem = nil
+        let pending = pendingSaveConfig
+        pendingSaveConfig = nil
+        pendingSaveNotifyFinder = false
+        configSaveQueue.sync {
+            if let pending {
+                ConfigStore.save(pending)
+            }
+        }
+    }
+
+    private func postConfigChangedNotification() {
+        isPostingConfigChanged = true
+        DistributedNotificationCenter.default().postNotificationName(
+            .rightyConfigChanged,
+            object: nil,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.isPostingConfigChanged = false
+        }
+    }
+
     // MARK: - 剪切隐藏文件监听
 
     func startCutHiddenMonitorIfNeeded() {
@@ -114,19 +152,15 @@ final class AppModel: ObservableObject {
             self.cutPasteboardMonitorTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
                 guard let self else { return }
                 let changeCount = NSPasteboard.general.changeCount
-                let abandoned = CutClipboardStore.reclaimAbandonedHiddenPaths(
-                    currentPasteboardChangeCount: changeCount,
-                    clearStateImmediately: false
-                )
-                if !abandoned.isEmpty {
+                if let abandoned = CutClipboardStore.abandonedHiddenState(currentPasteboardChangeCount: changeCount) {
                     self.stopCutHiddenMonitor()
                     self.commandQueue.async { [weak self] in
                         guard let self else { return }
-                        let errors = self.setHiddenFlag(false, paths: abandoned)
+                        let errors = self.setHiddenFlag(false, paths: abandoned.paths)
                         if errors.isEmpty {
-                            CutClipboardStore.clear()
+                            CutClipboardStore.clearIfMatching(pasteboardChangeCount: abandoned.stateChangeCount)
                         }
-                        AppLog.write("检测到系统剪贴板已被覆盖，已自动恢复剪切隐藏文件可见: \(abandoned) errors=\(errors.count)")
+                        AppLog.write("检测到系统剪贴板已被覆盖，已自动恢复剪切隐藏文件可见: \(AppLog.summarize(paths: abandoned.paths)) errors=\(errors.count)")
                     }
                 } else if CutClipboardStore.allHiddenCutPaths().isEmpty {
                     self.stopCutHiddenMonitor()
@@ -150,7 +184,7 @@ final class AppModel: ObservableObject {
         guard !hidden.isEmpty else { return }
         _ = setHiddenFlag(false, paths: hidden)
         CutClipboardStore.clear()
-        AppLog.write("应用退出前已同步还原剪切隐藏文件: \(hidden)")
+        AppLog.write("应用退出前已同步还原剪切隐藏文件: \(AppLog.summarize(paths: hidden))")
     }
 
     // MARK: - 权限与开机自启
@@ -255,6 +289,8 @@ final class AppModel: ObservableObject {
     }
 
     private func reloadConfigFromDisk() {
+        // 若内存中有待落盘的本地编辑，优先以当前内存状态为准，避免旧盘面覆盖新修改
+        guard pendingSaveConfig == nil else { return }
         let result = ConfigStore.loadWithStatus()
         guard result.didDecode else { return }
         if result.config != config {
@@ -406,7 +442,7 @@ final class AppModel: ObservableObject {
         case "dissolveFolder": dissolveFolders(command, snapshot: snapshot)
         case "cut": cutFilesWithState(command, snapshot: snapshot)
         case "copyPath": copyPath(command, snapshot: snapshot)
-        case "addCommonDir": addCommonDirectory(command)
+        case "addCommonDir": addCommonDirectory(command, snapshot: snapshot)
         case "permanentDelete": confirmAndDelete(command, snapshot: snapshot)
         case "grantWrite": grantWritePermission(command, snapshot: snapshot)
         case "toggleLock": toggleLock(command, snapshot: snapshot)
@@ -468,46 +504,12 @@ final class AppModel: ObservableObject {
 
     // 生成不重名的目标路径，保留 .tar.gz 等复合后缀和 .app/.iconset 等包后缀
     func uniqueURL(in directory: URL, name: String, isDirectory: Bool, preservePackageExtension: Bool = false) -> URL {
-        let lower = name.lowercased()
-        let ext: String
-        let stem: String
-
-        if !isDirectory, let compound = ToolboxCatalog.compoundArchiveSuffixes.first(where: { lower.hasSuffix($0) }) {
-            let rawStem = String(name.dropLast(compound.count))
-            if !rawStem.isEmpty {
-                stem = rawStem
-                ext = String(compound.dropFirst()) // 去掉前导 '.'
-            } else {
-                stem = name
-                ext = ""
-            }
-        } else {
-            let pathExt = (name as NSString).pathExtension
-            let shouldKeepExt: Bool
-            if !isDirectory {
-                // 隐藏文件如 `.env` 整个作为 stem，不拆成空 stem + env 后缀
-                shouldKeepExt = !pathExt.isEmpty && !name.hasPrefix(".") || (name.hasPrefix(".") && name.dropFirst().contains("."))
-            } else {
-                shouldKeepExt = !pathExt.isEmpty && (preservePackageExtension || Self.packageDirectoryExtensions.contains(pathExt.lowercased()))
-            }
-
-            if shouldKeepExt {
-                ext = pathExt
-                stem = (name as NSString).deletingPathExtension
-            } else {
-                ext = ""
-                stem = name
-            }
-        }
-
-        var candidate = directory.appendingPathComponent(name)
-        var index = 2
-        while ConfigStore.entryExists(atPath: candidate.path) {
-            let suffix = ext.isEmpty ? " \(index)" : " \(index).\(ext)"
-            candidate = directory.appendingPathComponent(stem + suffix)
-            index += 1
-        }
-        return candidate
+        MenuModelBuilder.uniqueURL(
+            in: directory,
+            name: name,
+            isDirectory: isDirectory,
+            preservePackageExtension: preservePackageExtension
+        )
     }
 
     func resolveWorkDirectory(_ command: PendingCommand) -> URL? {
@@ -638,8 +640,18 @@ final class AppModel: ObservableObject {
         panel.allowsMultipleSelection = true
         panel.prompt = "加入黑名单"
         guard panel.runModal() == .OK else { return }
-        for url in panel.urls where !config.blacklistedDirs.contains(url.path) {
-            config.blacklistedDirs.append(url.path)
+        var next = config.blacklistedDirs
+        var existing = Set(next.map { MenuModelBuilder.normalizedPath($0).lowercased() })
+        var changed = false
+        for url in panel.urls {
+            let key = MenuModelBuilder.normalizedPath(url.path).lowercased()
+            guard !key.isEmpty, !existing.contains(key) else { continue }
+            next.append(url.path)
+            existing.insert(key)
+            changed = true
+        }
+        if changed {
+            config.blacklistedDirs = next
         }
     }
 
@@ -654,9 +666,19 @@ final class AppModel: ObservableObject {
         panel.allowsMultipleSelection = true
         panel.prompt = "添加"
         guard panel.runModal() == .OK else { return }
-        for url in panel.urls where !config.commonDirs.contains(where: { $0.path == url.path }) {
+        var next = config.commonDirs
+        var existing = Set(next.map { MenuModelBuilder.normalizedPath($0.path).lowercased() })
+        var changed = false
+        for url in panel.urls {
+            let key = MenuModelBuilder.normalizedPath(url.path).lowercased()
+            guard !key.isEmpty, !existing.contains(key) else { continue }
             let name = url.lastPathComponent
-            config.commonDirs.append(CommonDir(name: name.isEmpty ? url.path : name, path: url.path))
+            next.append(CommonDir(name: name.isEmpty ? url.path : name, path: url.path))
+            existing.insert(key)
+            changed = true
+        }
+        if changed {
+            config.commonDirs = next
         }
     }
 
@@ -671,15 +693,22 @@ final class AppModel: ObservableObject {
         panel.allowsMultipleSelection = true
         panel.prompt = "添加"
         guard panel.runModal() == .OK else { return }
+        var next = isMove ? config.moveToDirs : config.copyToDirs
+        var existing = Set(next.map { MenuModelBuilder.normalizedPath($0.path).lowercased() })
+        var changed = false
         for url in panel.urls {
-            let list = isMove ? config.moveToDirs : config.copyToDirs
-            guard !list.contains(where: { $0.path == url.path }) else { continue }
+            let key = MenuModelBuilder.normalizedPath(url.path).lowercased()
+            guard !key.isEmpty, !existing.contains(key) else { continue }
             let name = url.lastPathComponent
-            let entry = CommonDir(name: name.isEmpty ? url.path : name, path: url.path)
+            next.append(CommonDir(name: name.isEmpty ? url.path : name, path: url.path))
+            existing.insert(key)
+            changed = true
+        }
+        if changed {
             if isMove {
-                config.moveToDirs.append(entry)
+                config.moveToDirs = next
             } else {
-                config.copyToDirs.append(entry)
+                config.copyToDirs = next
             }
         }
     }
@@ -780,8 +809,10 @@ final class AppModel: ObservableObject {
         panel.prompt = "添加应用"
         guard panel.runModal() == .OK else { return }
 
+        var next = config.customOpenApps
+        var changed = false
         for url in panel.urls {
-            guard !config.customOpenApps.contains(where: { $0.appPath == url.path }) else { continue }
+            guard !next.contains(where: { $0.appPath == url.path }) else { continue }
             let bundle = Bundle(url: url)
             let displayName = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
                 ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
@@ -792,13 +823,17 @@ final class AppModel: ObservableObject {
                 || lowerName.contains("kitty") || lowerName.contains("wezterm")
                 || lowerName.contains("alacritty") || lowerName.contains("ghostty")
                 || lowerName.contains("warp")
-            config.customOpenApps.append(CustomOpenApp(
+            next.append(CustomOpenApp(
                 name: "进入 \(displayName)",
                 appPath: url.path,
                 bundleID: bundleID,
                 isTerminal: looksTerminal,
                 enabled: true
             ))
+            changed = true
+        }
+        if changed {
+            config.customOpenApps = next
         }
     }
 

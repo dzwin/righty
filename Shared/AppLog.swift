@@ -8,6 +8,15 @@ enum AppLog {
     private static let asyncQueue = DispatchQueue(label: "com.dzwin.righty.applog", qos: .utility)
     private static let formatter = ISO8601DateFormatter()
 
+    static func summarize(paths: [String], maxVisible: Int = 5) -> String {
+        guard !paths.isEmpty else { return "[]" }
+        if paths.count <= maxVisible {
+            return "[\(paths.joined(separator: ", "))]"
+        }
+        let head = paths.prefix(maxVisible).joined(separator: ", ")
+        return "[\(head), …共 \(paths.count) 项]"
+    }
+
     static func writeAsync(_ text: String) {
         asyncQueue.async {
             write(text)
