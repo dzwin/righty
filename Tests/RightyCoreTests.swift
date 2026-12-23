@@ -32,6 +32,8 @@ struct RightyCoreTests {
         run("MenuModelBuilder symlink folder guard, tilde blacklist and lstat lock") { try testMenuModelSymlinkAndTildeRules() }
         run("CutClipboardStore cleans missing paths and Config deduplicates blacklist") { try testCutMissingCleanupAndBlacklistDedup() }
         run("MenuModelBuilder protected critical path vs symlink shortcuts") { try testProtectedCriticalPathVsSymlinks() }
+        run("MenuModelBuilder normalizedPath, trailing-slash symlink blacklist and transfer guard") { try testNormalizedPathBlacklistAndTransferGuard() }
+        run("Shell.runToFile stream decompression, failure cleanup and timeout") { try testShellRunToFileDecompressionAndCleanup() }
 
         print("\nSummary: \(passed) passed, \(failed) failed")
         if failed > 0 {
@@ -796,5 +798,127 @@ struct RightyCoreTests {
         try expect(!MenuModelBuilder.isSymbolicLinkEntry(atPath: normalDir.path), "普通目录不是符号链接")
         try expect(!MenuModelBuilder.isProtectedCriticalPath(normalDir), "普通目录应允许删除")
         try expect(!MenuModelBuilder.isProtectedCriticalPath(normalFile), "普通文件应允许删除")
+
+        // 混合选择分区：真实受保护目录与普通文件/快捷方式正确分流
+        let mixed = [URL(fileURLWithPath: "/Applications"), normalFile, symToHome, URL(fileURLWithPath: ConfigStore.realHomeDirectory)]
+        let partitioned = MenuModelBuilder.partitionProtectedPaths(mixed)
+        try expectEqual(partitioned.allowed, [normalFile, symToHome], "普通文件与快捷方式符号链接应进入允许删除队列")
+        try expectEqual(
+            partitioned.protected,
+            [URL(fileURLWithPath: "/Applications"), URL(fileURLWithPath: ConfigStore.realHomeDirectory)],
+            "真实系统目录与主目录应进入受保护跳过队列"
+        )
+    }
+
+    // MARK: - 22. normalizedPath 符号链接+..不存在子项、尾斜杠符号链接黑名单与搬运防递归
+
+    private static func testNormalizedPathBlacklistAndTransferGuard() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-norm-guard-\(UUID().uuidString)", isDirectory: true)
+        let blockedDir = base.appendingPathComponent("blocked", isDirectory: true)
+        let blockedSub = blockedDir.appendingPathComponent("sub", isDirectory: true)
+        let siblingDir = base.appendingPathComponent("sibling", isDirectory: true)
+        try fm.createDirectory(at: blockedSub, withIntermediateDirectories: true)
+        try fm.createDirectory(at: siblingDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+
+        let symToSub = siblingDir.appendingPathComponent("jump")
+        let symToBlocked = siblingDir.appendingPathComponent("sym_blocked")
+        try fm.createSymbolicLink(at: symToSub, withDestinationURL: blockedSub)
+        try fm.createSymbolicLink(at: symToBlocked, withDestinationURL: blockedDir)
+
+        // 符号链接 + .. + 不存在的子文件名：不得提前词法折叠，必须命中 blocked
+        let nonexistentViaSymDotDot = symToSub.path + "/../future_child.txt"
+        let expectedNorm = MenuModelBuilder.normalizedPath(blockedDir.path) + "/future_child.txt"
+        try expectEqual(
+            MenuModelBuilder.normalizedPath(nonexistentViaSymDotDot),
+            expectedNorm,
+            "符号链接 + .. + 不存在子项必须先解析真实祖先"
+        )
+        try expect(
+            MenuModelBuilder.isBlacklisted(selectedPaths: [nonexistentViaSymDotDot], targetedPath: siblingDir.path, blacklistedDirs: [blockedDir.path]),
+            "符号链接 + .. + 不存在子项必须命中黑名单"
+        )
+
+        // 带尾部斜杠的指向黑名单目录符号链接：lstat 不得因尾斜杠误走父目录缓存绕过黑名单
+        try expect(
+            MenuModelBuilder.isBlacklisted(selectedPaths: [symToBlocked.path + "/"], targetedPath: siblingDir.path, blacklistedDirs: [blockedDir.path]),
+            "带尾斜杠的符号链接指向黑名单目录时必须命中黑名单"
+        )
+
+        // 锁定状态：锁定符号链接自身时 isLockedEntry 为 true，锁定目标时未锁定符号链接为 false
+        let lockTarget = siblingDir.appendingPathComponent("t.txt")
+        let symToLockTarget = siblingDir.appendingPathComponent("s.txt")
+        try Data("x".utf8).write(to: lockTarget)
+        try fm.createSymbolicLink(at: symToLockTarget, withDestinationURL: lockTarget)
+        defer {
+            _ = Shell.run("/usr/bin/chflags", ["-h", "--", "nouchg", symToLockTarget.path, lockTarget.path], timeout: 10)
+        }
+        try expectEqual(Shell.run("/usr/bin/chflags", ["-h", "--", "uchg", symToLockTarget.path], timeout: 10).status, 0, "锁定符号链接自身应成功")
+        try expect(MenuModelBuilder.isLockedEntry(atPath: symToLockTarget.path), "已锁定的符号链接应返回 true")
+        try expect(!MenuModelBuilder.isLockedEntry(atPath: lockTarget.path), "目标文件本身未锁定时应返回 false")
+
+        // 移动/复制自包含检查：真实目录落入自身/子目录及根目录必须拦截；符号链接指向主目录/父目录允许搬运
+        let symToHome = siblingDir.appendingPathComponent("HomeShortcut")
+        try fm.createSymbolicLink(atPath: symToHome.path, withDestinationPath: ConfigStore.realHomeDirectory)
+        let desktopURL = URL(fileURLWithPath: ConfigStore.realHomeDirectory).appendingPathComponent("Desktop", isDirectory: true)
+        try expect(MenuModelBuilder.wouldTransferIntoSelf(source: blockedDir, destination: blockedDir), "真实目录不得搬运到自身")
+        try expect(MenuModelBuilder.wouldTransferIntoSelf(source: blockedDir, destination: blockedSub), "真实目录不得搬运到自身子目录")
+        try expect(MenuModelBuilder.wouldTransferIntoSelf(source: URL(fileURLWithPath: "/"), destination: base), "根目录 / 不得搬运到任何子目录")
+        try expect(!MenuModelBuilder.wouldTransferIntoSelf(source: blockedDir, destination: siblingDir), "真实目录搬运到兄弟目录应放行")
+        try expect(!MenuModelBuilder.wouldTransferIntoSelf(source: symToHome, destination: desktopURL), "指向主目录的快捷方式符号链接应允许移动/复制到 ~/Desktop")
+        try expect(!MenuModelBuilder.wouldTransferIntoSelf(source: symToBlocked, destination: blockedDir), "指向目标目录的符号链接应允许移动/复制到该目录")
+    }
+
+    // MARK: - 23. Shell.runToFile 流式解压、失败清理与超时保护
+
+    private static func testShellRunToFileDecompressionAndCleanup() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-runtofile-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+
+        // 23a. 合法 .gz 流式解压落盘字节完全一致
+        let original = base.appendingPathComponent("payload.bin")
+        let payload = Data((0..<128_000).map { UInt8($0 & 0xFF) })
+        try payload.write(to: original)
+        let gzRes = Shell.run("/usr/bin/gzip", ["-k", "--", original.path], timeout: 15)
+        try expectEqual(gzRes.status, 0, "构造 gzip 样本应成功")
+        let gzURL = base.appendingPathComponent("payload.bin.gz")
+
+        let outGood = base.appendingPathComponent("decoded.bin")
+        let decRes = Shell.runToFile("/usr/bin/gunzip", ["-c", "--", gzURL.path], outputFile: outGood, timeout: 15)
+        try expectEqual(decRes.status, 0, "gunzip 流式解压合法样本应成功")
+        try expect(!decRes.timedOut, "合法样本解压不应超时")
+        try expectEqual(try Data(contentsOf: outGood), payload, "流式解压产物内容应与原始文件完全一致")
+
+        // 23b. 损坏的 .gz 流式解压失败时必须清理半成品并保留 stderr 报错
+        var corrupted = try Data(contentsOf: gzURL)
+        corrupted[corrupted.count - 5] ^= 0xFF
+        let badGz = base.appendingPathComponent("corrupt.bin.gz")
+        try corrupted.write(to: badGz)
+        let outBad = base.appendingPathComponent("bad_decoded.bin")
+        let badRes = Shell.runToFile("/usr/bin/gunzip", ["-c", "--", badGz.path], outputFile: outBad, timeout: 15)
+        try expect(badRes.status != 0, "损坏的 .gz 必须返回非零状态")
+        try expect(!ConfigStore.entryExists(atPath: outBad.path), "流式解压失败后必须自动删除半成品输出文件")
+        try expect(!badRes.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "流式解压失败应保留 stderr 报错信息")
+
+        // 23c. 超时进程终止并删除未完成输出文件
+        let outTimeout = base.appendingPathComponent("timeout.bin")
+        let start = Date()
+        let timeoutRes = Shell.runToFile("/bin/sleep", ["5"], outputFile: outTimeout, timeout: 0.4)
+        let elapsed = Date().timeIntervalSince(start)
+        try expect(timeoutRes.timedOut, "超时命令必须返回 timedOut == true")
+        try expect(timeoutRes.status != 0, "超时退出码不得为 0")
+        try expect(elapsed < 3.0, "超时进程必须在 3 秒内清理完毕，实际 \(elapsed)s")
+        try expect(!ConfigStore.entryExists(atPath: outTimeout.path), "超时后必须清理输出文件")
+
+        // 23d. 连续调用不应泄漏文件描述符
+        for i in 0..<40 {
+            let iterOut = base.appendingPathComponent("iter-\(i).bin")
+            let r = Shell.runToFile("/usr/bin/gunzip", ["-c", "--", gzURL.path], outputFile: iterOut, timeout: 15)
+            try expectEqual(r.status, 0, "循环流式解压第 \(i) 次应成功")
+            try fm.removeItem(at: iterOut)
+        }
     }
 }

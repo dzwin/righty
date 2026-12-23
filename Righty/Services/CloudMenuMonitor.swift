@@ -528,7 +528,7 @@ final class CloudMenuMonitor: NSObject {
             let item = NSMenuItem(title: dir.name, action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
             item.target = self
             if showIcons {
-                item.image = sized16(UIAssetCache.shared.icon(forFilePath: dir.path))
+                item.image = sized16(UIAssetCache.shared.icon(forFilePath: MenuModelBuilder.expandTildePath(dir.path)))
             }
             var cmd = baseCommand(action: action, selected: selected, targeted: targeted)
             cmd.path = dir.path

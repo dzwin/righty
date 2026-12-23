@@ -154,6 +154,109 @@ enum Shell {
             timedOut: false
         )
     }
+
+    // 流式执行外部命令，将 stdout 直接写入目标文件（仅异步收集 stderr，避免大文件占内存）
+    static func runToFile(
+        _ executable: String,
+        _ arguments: [String],
+        outputFile: URL,
+        timeout: TimeInterval = 300
+    ) -> ShellResult {
+        let fm = FileManager.default
+        guard fm.createFile(atPath: outputFile.path, contents: nil) else {
+            return ShellResult(output: "无法创建输出文件：\(outputFile.lastPathComponent)", status: -1)
+        }
+        let outHandle: FileHandle
+        do {
+            outHandle = try FileHandle(forWritingTo: outputFile)
+        } catch {
+            try? fm.removeItem(at: outputFile)
+            return ShellResult(output: "无法写入输出文件：\(error.localizedDescription)", status: -1)
+        }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = outHandle
+        let errPipe = Pipe()
+        process.standardError = errPipe
+
+        let exitSemaphore = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in
+            exitSemaphore.signal()
+        }
+
+        do {
+            try process.run()
+        } catch {
+            try? outHandle.close()
+            try? errPipe.fileHandleForReading.close()
+            try? errPipe.fileHandleForWriting.close()
+            try? fm.removeItem(at: outputFile)
+            return ShellResult(output: "SHELL_ERROR(\(executable)): \(error.localizedDescription)", status: -1)
+        }
+
+        // 子进程已继承 fd，立即关闭父进程侧写端
+        try? outHandle.close()
+        try? errPipe.fileHandleForWriting.close()
+
+        let errLock = NSLock()
+        var errData = Data()
+        let readGroup = DispatchGroup()
+        readGroup.enter()
+        readQueue.async {
+            let chunk = Self.drainPipe(errPipe.fileHandleForReading)
+            errLock.lock()
+            errData = chunk
+            errLock.unlock()
+            readGroup.leave()
+        }
+
+        func snapshotError() -> String {
+            errLock.lock()
+            let copy = errData
+            errLock.unlock()
+            return String(decoding: copy, as: UTF8.self)
+        }
+
+        let waitResult: DispatchTimeoutResult
+        if timeout > 0 {
+            waitResult = exitSemaphore.wait(timeout: .now() + timeout)
+        } else {
+            exitSemaphore.wait()
+            waitResult = .success
+        }
+
+        if waitResult == .timedOut {
+            let pid = process.processIdentifier
+            process.terminate()
+            if exitSemaphore.wait(timeout: .now() + 1.5) == .timedOut && pid > 0 {
+                kill(pid, SIGKILL)
+                _ = exitSemaphore.wait(timeout: .now() + 1.0)
+            }
+            _ = readGroup.wait(timeout: .now() + 1.0)
+            try? errPipe.fileHandleForReading.close()
+            try? fm.removeItem(at: outputFile)
+            let partial = snapshotError()
+            return ShellResult(
+                output: partial.isEmpty ? "命令执行超时（>\(Int(timeout))s）：\(executable)" : partial,
+                status: -2,
+                timedOut: true
+            )
+        }
+
+        _ = readGroup.wait(timeout: .now() + 2.0)
+        try? errPipe.fileHandleForReading.close()
+        if process.terminationStatus != 0 {
+            try? fm.removeItem(at: outputFile)
+        }
+        return ShellResult(
+            output: snapshotError(),
+            status: process.terminationStatus,
+            timedOut: false
+        )
+    }
 }
 
 // 通过 `on run argv` 传参执行 AppleScript，避免拼接路径字符串带来的转义问题

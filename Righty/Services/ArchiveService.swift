@@ -106,6 +106,10 @@ extension AppModel {
             if result.status == 0 {
                 if deleteOriginal {
                     for u in urls {
+                        if MenuModelBuilder.isProtectedCriticalPath(u) {
+                            failures.append("已生成压缩包，但「\(u.lastPathComponent)」属于受保护目录，已保留原目录")
+                            continue
+                        }
                         do {
                             try fm.removeItem(at: u)
                         } catch {
@@ -214,6 +218,10 @@ extension AppModel {
             if result.status == 0 {
                 if deleteOriginal {
                     for u in urls {
+                        if MenuModelBuilder.isProtectedCriticalPath(u) {
+                            failures.append("已生成 7z，但「\(u.lastPathComponent)」属于受保护目录，已保留原目录")
+                            continue
+                        }
                         do {
                             try fm.removeItem(at: u)
                         } catch {
@@ -348,6 +356,10 @@ extension AppModel {
             if result.status == 0 {
                 if deleteOriginal {
                     for u in urls {
+                        if MenuModelBuilder.isProtectedCriticalPath(u) {
+                            failures.append("已生成加密 zip，但「\(u.lastPathComponent)」属于受保护目录，已保留原目录")
+                            continue
+                        }
                         do {
                             try fm.removeItem(at: u)
                         } catch {
@@ -575,6 +587,9 @@ extension AppModel {
                 let res = Shell.run(sevenZip, ["x", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout)
                 if res.status == 0 { return }
                 Self.clearDirectoryContents(stagingDir)
+                if ext == "xz" && Self.findXZTool() == nil {
+                    try fail("xz 解压失败", res)
+                }
             }
             try streamDecompressSingleFile(archive: archive, ext: ext, into: stagingDir, timeout: timeout)
             return
@@ -613,18 +628,18 @@ extension AppModel {
 
     // 流式解压 .gz / .bz2 / .xz，stdout 直接落盘
     private func streamDecompressSingleFile(archive: URL, ext: String, into stagingDir: URL, timeout: TimeInterval) throws {
-        let fm = FileManager.default
         let outName = archive.deletingPathExtension().lastPathComponent
-        let outFile = stagingDir.appendingPathComponent(outName.isEmpty ? "extracted" : outName)
+        let safeOutName = (outName.isEmpty || outName == "." || outName == "..") ? "extracted" : outName
+        let outFile = stagingDir.appendingPathComponent(safeOutName)
         let tool: String
         let args: [String]
         switch ext {
         case "gz":
             tool = "/usr/bin/gunzip"
-            args = ["-c", archive.path]
+            args = ["-c", "--", archive.path]
         case "bz2":
             tool = "/usr/bin/bunzip2"
-            args = ["-c", archive.path]
+            args = ["-c", "--", archive.path]
         case "xz":
             guard let xzPath = Self.findXZTool() else {
                 throw NSError(
@@ -634,78 +649,19 @@ extension AppModel {
                 )
             }
             tool = xzPath
-            args = ["-dc", archive.path]
+            args = ["-dc", "--", archive.path]
         default:
             throw NSError(domain: "Righty", code: 1, userInfo: [NSLocalizedDescriptionKey: "不支持的流压缩格式：\(ext)"])
         }
 
-        guard fm.createFile(atPath: outFile.path, contents: nil) else {
-            throw NSError(domain: "Righty", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法创建输出文件：\(outFile.lastPathComponent)"])
-        }
-        let outHandle = try FileHandle(forWritingTo: outFile)
-        defer { try? outHandle.close() }
-
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: tool)
-        proc.arguments = args
-        proc.standardInput = FileHandle.nullDevice
-        proc.standardOutput = outHandle
-        let errPipe = Pipe()
-        proc.standardError = errPipe
-
-        let doneSem = DispatchSemaphore(value: 0)
-        proc.terminationHandler = { _ in doneSem.signal() }
-
-        do {
-            try proc.run()
-        } catch {
-            try? errPipe.fileHandleForReading.close()
-            try? errPipe.fileHandleForWriting.close()
-            try? fm.removeItem(at: outFile)
-            throw error
-        }
-        // 关闭父进程侧的 stderr 写端，确保读端在子进程退出后能收到 EOF
-        try? errPipe.fileHandleForWriting.close()
-
-        let errLock = NSLock()
-        var errData = Data()
-        let readGroup = DispatchGroup()
-        readGroup.enter()
-        DispatchQueue.global(qos: .utility).async {
-            let data = Shell.drainPipe(errPipe.fileHandleForReading)
-            errLock.lock()
-            errData = data
-            errLock.unlock()
-            readGroup.leave()
-        }
-
-        func readErrorText() -> String {
-            errLock.lock()
-            let copy = errData
-            errLock.unlock()
-            return String(decoding: copy, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-
-        if doneSem.wait(timeout: .now() + timeout) == .timedOut {
-            let pid = proc.processIdentifier
-            proc.terminate()
-            if doneSem.wait(timeout: .now() + 1.5) == .timedOut && pid > 0 {
-                kill(pid, SIGKILL)
-                _ = doneSem.wait(timeout: .now() + 1.0)
-            }
-            _ = readGroup.wait(timeout: .now() + 1.0)
-            try? errPipe.fileHandleForReading.close()
-            try? fm.removeItem(at: outFile)
+        let res = Shell.runToFile(tool, args, outputFile: outFile, timeout: timeout)
+        if res.timedOut {
             throw NSError(domain: "Righty", code: 124, userInfo: [NSLocalizedDescriptionKey: "\(ext) 解压超时（超过 \(Int(timeout)) 秒）"])
         }
-
-        _ = readGroup.wait(timeout: .now() + 2.0)
-        try? errPipe.fileHandleForReading.close()
-        if proc.terminationStatus == 0 {
+        if res.status == 0 {
             return
         }
-        try? fm.removeItem(at: outFile)
-        let errText = readErrorText()
+        let errText = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
         throw NSError(domain: "Righty", code: 1, userInfo: [NSLocalizedDescriptionKey: errText.isEmpty ? "\(ext) 解压失败" : errText])
     }
 

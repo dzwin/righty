@@ -37,31 +37,42 @@ enum MenuModelBuilder {
     static func normalizedPath(_ raw: String) -> String {
         let trimmed = expandTildePath(raw)
         guard !trimmed.isEmpty else { return "" }
-        let std = URL(fileURLWithPath: trimmed).standardizedFileURL.path
-        // 用 realpath 逐级解析最近存在的祖先目录，避免 Foundation 对 /private/tmp 行为不一致
-        var current = std
+
+        if let resolvedPtr = realpath(trimmed, nil) {
+            defer { free(resolvedPtr) }
+            let resolved = String(cString: resolvedPtr)
+            return (resolved.count > 1 && resolved.hasSuffix("/")) ? String(resolved.dropLast()) : resolved
+        }
+
+        // 先按原始路径段逐级回退找最近存在的祖先做 realpath，避免 standardizedFileURL 提前词法折叠「符号链接/..」
+        let absPath = trimmed.hasPrefix("/") ? trimmed : URL(fileURLWithPath: trimmed).path
+        var prefixComponents = absPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         var tailComponents: [String] = []
-        while !current.isEmpty {
-            if let resolvedPtr = realpath(current, nil) {
+        var baseResolved = "/"
+
+        while !prefixComponents.isEmpty {
+            tailComponents.append(prefixComponents.removeLast())
+            let candidate = prefixComponents.isEmpty ? "/" : "/" + prefixComponents.joined(separator: "/")
+            if let resolvedPtr = realpath(candidate, nil) {
                 defer { free(resolvedPtr) }
-                var resolved = String(cString: resolvedPtr)
-                for part in tailComponents.reversed() {
-                    resolved = (resolved == "/" ? "/" : resolved + "/") + part
-                }
-                if resolved.count > 1 && resolved.hasSuffix("/") {
-                    return String(resolved.dropLast())
-                }
-                return resolved
+                baseResolved = String(cString: resolvedPtr)
+                break
             }
-            if current == "/" { break }
-            let url = URL(fileURLWithPath: current)
-            tailComponents.append(url.lastPathComponent)
-            current = url.deletingLastPathComponent().path
         }
-        if std.count > 1 && std.hasSuffix("/") {
-            return String(std.dropLast())
+
+        var resultComponents = baseResolved.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        for part in tailComponents.reversed() {
+            if part == "." || part.isEmpty {
+                continue
+            } else if part == ".." {
+                if !resultComponents.isEmpty {
+                    resultComponents.removeLast()
+                }
+            } else {
+                resultComponents.append(part)
+            }
         }
-        return std
+        return resultComponents.isEmpty ? "/" : "/" + resultComponents.joined(separator: "/")
     }
 
     static let packageDirectoryExtensions: Set<String> = [
@@ -183,6 +194,29 @@ enum MenuModelBuilder {
         return isVolume || resolvedLower == realHomeLower || protectedSystemPaths.contains(resolvedLower)
     }
 
+    static func partitionProtectedPaths(_ urls: [URL]) -> (allowed: [URL], protected: [URL]) {
+        var allowed: [URL] = []
+        var protected: [URL] = []
+        for url in urls {
+            if isProtectedCriticalPath(url) {
+                protected.append(url)
+            } else {
+                allowed.append(url)
+            }
+        }
+        return (allowed, protected)
+    }
+
+    // 判断将 source 移动/复制到 destination 是否会落入自身或自身子目录（符号链接只搬运链接本身，不会递归）
+    static func wouldTransferIntoSelf(source: URL, destination: URL) -> Bool {
+        guard !isSymbolicLinkEntry(atPath: source.path) else { return false }
+        let srcLower = normalizedPath(source.path).lowercased()
+        let destLower = normalizedPath(destination.path).lowercased()
+        guard !srcLower.isEmpty, !destLower.isEmpty else { return false }
+        if srcLower == "/" { return true }
+        return destLower == srcLower || destLower.hasPrefix(srcLower + "/")
+    }
+
     // 仅普通真实文件夹（排除包目录和符号链接），用于「解散文件夹」等目录结构操作
     static func isPlainFolderEntry(_ url: URL) -> Bool {
         guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isPackageKey]) else {
@@ -215,8 +249,11 @@ enum MenuModelBuilder {
         // 批量选中时复用父目录的 realpath 结果，避免对同目录下数千项重复做 realpath
         var resolvedParentCache: [String: String] = [:]
         for raw in selectedPaths {
-            let trimmed = expandTildePath(raw)
+            var trimmed = expandTildePath(raw)
             guard !trimmed.isEmpty else { continue }
+            while trimmed.count > 1 && trimmed.hasSuffix("/") {
+                trimmed.removeLast()
+            }
             var st = stat()
             let canUseParentCache = trimmed != "/"
                 && !trimmed.contains("/..")

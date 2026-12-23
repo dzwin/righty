@@ -136,7 +136,9 @@ extension AppModel {
         for source in urls {
             var isDir: ObjCBool = false
             fm.fileExists(atPath: source.path, isDirectory: &isDir)
-            let dest = uniqueURL(in: desktop, name: source.lastPathComponent, isDirectory: isDir.boolValue)
+            let rawName = source.lastPathComponent
+            let linkName = (rawName.isEmpty || rawName == "/") ? "根目录" : rawName
+            let dest = uniqueURL(in: desktop, name: linkName, isDirectory: isDir.boolValue)
             do {
                 try fm.createSymbolicLink(at: dest, withDestinationURL: source)
                 AppLog.write("发送快捷方式到桌面: \(dest.path) -> \(source.path)")
@@ -377,22 +379,19 @@ extension AppModel {
             return false
         }
 
-        let destResolved = destination.resolvingSymlinksInPath().standardizedFileURL.path
-        let destLower = destResolved.lowercased()
+        let destLower = MenuModelBuilder.normalizedPath(destination.path).lowercased()
         var failures: [String] = []
         for source in urls {
-            let srcResolved = source.resolvingSymlinksInPath().standardizedFileURL.path
-            let srcLower = srcResolved.lowercased()
-            if destLower == srcLower || destLower.hasPrefix(srcLower + "/") {
+            if MenuModelBuilder.wouldTransferIntoSelf(source: source, destination: destination) {
                 failures.append("\(source.lastPathComponent)：不能\(isMove ? "移动" : "复制")到自身或其子目录内")
                 continue
             }
-            let srcParentLower = source.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+            let srcParentLower = MenuModelBuilder.normalizedPath(source.deletingLastPathComponent().path).lowercased()
             if isMove && srcParentLower == destLower {
                 continue
             }
-            let rv = try? source.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isPackageKey])
-            let srcIsSymlink = rv?.isSymbolicLink == true
+            let srcIsSymlink = MenuModelBuilder.isSymbolicLinkEntry(atPath: source.path)
+            let rv = srcIsSymlink ? nil : (try? source.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]))
             let srcIsDir = !srcIsSymlink && rv?.isDirectory == true
             let srcIsPkg = !srcIsSymlink && rv?.isPackage == true
             let target = uniqueURL(
@@ -524,15 +523,7 @@ extension AppModel {
     func confirmAndDelete(_ command: PendingCommand, snapshot: RightyConfig) {
         let all = selectedURLs(command)
         guard !all.isEmpty else { return }
-        var blocked: [URL] = []
-        var urls: [URL] = []
-        for url in all {
-            if MenuModelBuilder.isProtectedCriticalPath(url) {
-                blocked.append(url)
-            } else {
-                urls.append(url)
-            }
-        }
+        let (urls, blocked) = MenuModelBuilder.partitionProtectedPaths(all)
         let blockedSummary: String = {
             let names = blocked.prefix(3).map { $0.lastPathComponent.isEmpty ? $0.path : $0.lastPathComponent }.joined(separator: "、")
             return blocked.count > 3 ? "\(names) 等 \(blocked.count) 项" : names
