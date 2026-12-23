@@ -89,7 +89,7 @@ extension AppModel {
             let modified = (attrs?[.modificationDate] as? Date).map { df.string(from: $0) } ?? "-"
             let created = (attrs?[.creationDate] as? Date).map { df.string(from: $0) } ?? "-"
             let hidden = (try? url.resourceValues(forKeys: [.isHiddenKey]).isHidden) ?? false
-            let locked = (try? url.resourceValues(forKeys: [.isUserImmutableKey]).isUserImmutable) ?? false
+            let locked = MenuModelBuilder.isLockedEntry(atPath: url.path)
             var lines = [
                 url.lastPathComponent,
                 "类型：\(kind)",
@@ -262,17 +262,6 @@ extension AppModel {
         }
     }
 
-    private static let protectedSystemPaths: Set<String> = [
-        "/", "/System", "/Library", "/Applications", "/Users", "/Volumes",
-    ]
-
-    private func isProtectedCriticalPath(_ url: URL) -> Bool {
-        let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path
-        let realHome = URL(fileURLWithPath: ConfigStore.realHomeDirectory).resolvingSymlinksInPath().standardizedFileURL.path
-        let isVolume = (try? url.resourceValues(forKeys: [.isVolumeKey]).isVolume) == true
-        return isVolume || resolved == realHome || Self.protectedSystemPaths.contains(resolved)
-    }
-
     func dissolveFolders(_ command: PendingCommand, snapshot: RightyConfig) {
         let folders = selectedURLs(command).filter { MenuModelBuilder.isPlainFolderEntry($0) }
         guard !folders.isEmpty else {
@@ -282,7 +271,7 @@ extension AppModel {
         let fm = FileManager.default
         var failures: [String] = []
         for folder in folders {
-            if isProtectedCriticalPath(folder) {
+            if MenuModelBuilder.isProtectedCriticalPath(folder) {
                 failures.append("\(folder.lastPathComponent)：系统目录、卷宗或用户主目录不允许解散")
                 continue
             }
@@ -535,12 +524,23 @@ extension AppModel {
     func confirmAndDelete(_ command: PendingCommand, snapshot: RightyConfig) {
         let all = selectedURLs(command)
         guard !all.isEmpty else { return }
-        let blocked = all.filter { isProtectedCriticalPath($0) }
-        let urls = all.filter { !isProtectedCriticalPath($0) }
+        var blocked: [URL] = []
+        var urls: [URL] = []
+        for url in all {
+            if MenuModelBuilder.isProtectedCriticalPath(url) {
+                blocked.append(url)
+            } else {
+                urls.append(url)
+            }
+        }
+        let blockedSummary: String = {
+            let names = blocked.prefix(3).map { $0.lastPathComponent.isEmpty ? $0.path : $0.lastPathComponent }.joined(separator: "、")
+            return blocked.count > 3 ? "\(names) 等 \(blocked.count) 项" : names
+        }()
         if !blocked.isEmpty {
             AppLog.write("彻底删除已拦截受保护目录: \(AppLog.summarize(paths: blocked.map(\.path)))")
             if urls.isEmpty {
-                showErrorAlert(title: "无法彻底删除", message: "系统根目录、卷宗、系统关键目录或用户主目录不允许彻底删除。")
+                showErrorAlert(title: "无法彻底删除", message: "系统根目录、卷宗、系统关键目录或用户主目录不允许彻底删除：\n\(blockedSummary)")
                 return
             }
         }
@@ -551,6 +551,9 @@ extension AppModel {
                 alert.messageText = "彻底删除 \(urls.count) 项？"
                 var text = urls.prefix(5).map(\.lastPathComponent).joined(separator: "\n")
                 if urls.count > 5 { text += "\n…" }
+                if !blocked.isEmpty {
+                    text += "\n\n已自动跳过受保护目录（系统关键目录/卷宗/主目录）：\n\(blockedSummary)"
+                }
                 alert.informativeText = text + "\n\n删除后不进入废纸篓，无法恢复。"
                 alert.addButton(withTitle: "彻底删除")
                 alert.addButton(withTitle: "取消")
@@ -576,7 +579,16 @@ extension AppModel {
                     }
                 }
                 if !failures.isEmpty {
-                    self.showErrorAlert(title: "部分项目彻底删除失败", message: failures.prefix(5).joined(separator: "\n"))
+                    var message = failures.prefix(5).joined(separator: "\n")
+                    if !blocked.isEmpty && !snapshot.confirmPermanentDelete {
+                        message += "\n\n另已自动跳过受保护目录：\(blockedSummary)"
+                    }
+                    self.showErrorAlert(title: "部分项目彻底删除失败", message: message)
+                } else if !blocked.isEmpty && !snapshot.confirmPermanentDelete {
+                    self.showErrorAlert(
+                        title: "已跳过受保护目录",
+                        message: "已彻底删除其余 \(urls.count) 项。\n以下系统关键目录、卷宗或用户主目录不允许彻底删除，已自动跳过：\n\(blockedSummary)"
+                    )
                 } else {
                     self.playCompletionSoundIfEnabled(snapshot: snapshot)
                 }

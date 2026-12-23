@@ -58,14 +58,9 @@ extension AppModel {
         }
     }
 
-    private static func isSymbolicLink(atPath path: String) -> Bool {
-        var st = stat()
-        return lstat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK
-    }
-
     // 单个项目打包为 zip：符号链接改用 zip -y 保留链接本身，避免 ditto 解引用或在悬空链接上失败
     private static func compressSingleItemToZip(source: URL, dest: URL, parent: URL) -> ShellResult {
-        if isSymbolicLink(atPath: source.path) {
+        if MenuModelBuilder.isSymbolicLinkEntry(atPath: source.path) {
             return Shell.run("/usr/bin/zip", ["-r", "-y", "-q", dest.path, "--", source.lastPathComponent], workingDirectory: parent, timeout: archiveCommandTimeout)
         }
         var isDir: ObjCBool = false
@@ -579,6 +574,7 @@ extension AppModel {
             if let sevenZip {
                 let res = Shell.run(sevenZip, ["x", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout)
                 if res.status == 0 { return }
+                Self.clearDirectoryContents(stagingDir)
             }
             try streamDecompressSingleFile(archive: archive, ext: ext, into: stagingDir, timeout: timeout)
             return
@@ -691,21 +687,20 @@ extension AppModel {
         }
 
         if doneSem.wait(timeout: .now() + timeout) == .timedOut {
+            let pid = proc.processIdentifier
             proc.terminate()
-            if doneSem.wait(timeout: .now() + 1.5) == .timedOut {
-                kill(proc.processIdentifier, SIGKILL)
+            if doneSem.wait(timeout: .now() + 1.5) == .timedOut && pid > 0 {
+                kill(pid, SIGKILL)
                 _ = doneSem.wait(timeout: .now() + 1.0)
             }
-            if readGroup.wait(timeout: .now() + 1.0) == .timedOut {
-                try? errPipe.fileHandleForReading.close()
-            }
+            _ = readGroup.wait(timeout: .now() + 1.0)
+            try? errPipe.fileHandleForReading.close()
             try? fm.removeItem(at: outFile)
             throw NSError(domain: "Righty", code: 124, userInfo: [NSLocalizedDescriptionKey: "\(ext) 解压超时（超过 \(Int(timeout)) 秒）"])
         }
 
-        if readGroup.wait(timeout: .now() + 2.0) == .timedOut {
-            try? errPipe.fileHandleForReading.close()
-        }
+        _ = readGroup.wait(timeout: .now() + 2.0)
+        try? errPipe.fileHandleForReading.close()
         if proc.terminationStatus == 0 {
             return
         }

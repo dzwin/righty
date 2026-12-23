@@ -143,9 +143,44 @@ enum MenuModelBuilder {
     // 用 lstat 读取 UF_IMMUTABLE 标记，不跟随符号链接，与 chflags -h 保持一致
     static func isLockedEntry(atPath path: String) -> Bool {
         guard !path.isEmpty else { return false }
+        var normalized = path
+        while normalized.count > 1 && normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
         var st = stat()
-        guard lstat(path, &st) == 0 else { return false }
+        guard lstat(normalized, &st) == 0 else { return false }
         return (st.st_flags & UInt32(UF_IMMUTABLE)) != 0
+    }
+
+    // 用 lstat 判断路径项本身是否为符号链接（去除尾部斜杠避免 POSIX 跟随链接）
+    static func isSymbolicLinkEntry(atPath path: String) -> Bool {
+        guard !path.isEmpty else { return false }
+        var normalized = path
+        while normalized.count > 1 && normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
+        var st = stat()
+        return lstat(normalized, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK
+    }
+
+    static let protectedSystemPaths: Set<String> = [
+        "/", "/system", "/library", "/applications", "/users", "/volumes",
+    ]
+
+    // 判断路径本身是否为受保护的系统关键目录、卷宗或用户主目录。
+    // 符号链接本身（如「发送快捷方式到桌面」创建的链接）执行 removeItem 仅解除链接而不影响指向目标，因此放行。
+    static func isProtectedCriticalPath(_ url: URL) -> Bool {
+        let rawPath = url.path
+        guard !rawPath.isEmpty else { return false }
+        if isSymbolicLinkEntry(atPath: rawPath) {
+            return false
+        }
+        let resolved = normalizedPath(rawPath)
+        let resolvedLower = resolved.lowercased()
+        let realHomeLower = normalizedPath(ConfigStore.realHomeDirectory).lowercased()
+        let resolvedURL = URL(fileURLWithPath: resolved)
+        let isVolume = (try? resolvedURL.resourceValues(forKeys: [.isVolumeKey]).isVolume) == true
+        return isVolume || resolvedLower == realHomeLower || protectedSystemPaths.contains(resolvedLower)
     }
 
     // 仅普通真实文件夹（排除包目录和符号链接），用于「解散文件夹」等目录结构操作

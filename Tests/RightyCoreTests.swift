@@ -31,6 +31,7 @@ struct RightyCoreTests {
         run("Shell.run preserves truncated UTF-8, invalid bytes and large stdin") { try testShellUTF8AndLargeStdin() }
         run("MenuModelBuilder symlink folder guard, tilde blacklist and lstat lock") { try testMenuModelSymlinkAndTildeRules() }
         run("CutClipboardStore cleans missing paths and Config deduplicates blacklist") { try testCutMissingCleanupAndBlacklistDedup() }
+        run("MenuModelBuilder protected critical path vs symlink shortcuts") { try testProtectedCriticalPathVsSymlinks() }
 
         print("\nSummary: \(passed) passed, \(failed) failed")
         if failed > 0 {
@@ -700,5 +701,100 @@ struct RightyCoreTests {
         cfg.blacklistedDirs = ["/tmp", "/private/tmp/", "  ", "/Users/demo", "/users/demo/"]
         let merged = cfg.mergingNewBuiltinTypes()
         try expectEqual(merged.blacklistedDirs.count, 2, "重复与空白黑名单项应在合并时去重，实际=\(merged.blacklistedDirs)")
+    }
+
+    // MARK: - 21. 受保护关键路径与符号链接快捷方式区分
+
+    private static func testProtectedCriticalPathVsSymlinks() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-protected-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+
+        // 真实系统关键目录与用户主目录必须受保护
+        let realProtectedPaths = [
+            "/",
+            "/System",
+            "/Library",
+            "/Applications",
+            "/applications",
+            "/Users",
+            "/Volumes",
+            ConfigStore.realHomeDirectory,
+            ConfigStore.realHomeDirectory.lowercased(),
+        ]
+        for path in realProtectedPaths {
+            try expect(
+                MenuModelBuilder.isProtectedCriticalPath(URL(fileURLWithPath: path)),
+                "真实受保护路径 \(path) 必须被拦截"
+            )
+        }
+
+        // 指向系统关键目录、主目录、卷宗的符号链接（含桌面快捷方式与尾斜杠）本身必须放行
+        let symToHome = base.appendingPathComponent("HomeShortcut")
+        let symToApps = base.appendingPathComponent("AppsShortcut")
+        let symToRoot = base.appendingPathComponent("RootShortcut")
+        let symToVolumes = base.appendingPathComponent("VolumesShortcut")
+        let danglingSym = base.appendingPathComponent("DanglingShortcut")
+        try fm.createSymbolicLink(atPath: symToHome.path, withDestinationPath: ConfigStore.realHomeDirectory)
+        try fm.createSymbolicLink(atPath: symToApps.path, withDestinationPath: "/Applications")
+        try fm.createSymbolicLink(atPath: symToRoot.path, withDestinationPath: "/")
+        try fm.createSymbolicLink(atPath: symToVolumes.path, withDestinationPath: "/Volumes")
+        try fm.createSymbolicLink(atPath: danglingSym.path, withDestinationPath: "/Applications/NonExistent-\(UUID().uuidString)")
+
+        for sym in [symToHome, symToApps, symToRoot, symToVolumes, danglingSym] {
+            try expect(
+                MenuModelBuilder.isSymbolicLinkEntry(atPath: sym.path),
+                "\(sym.lastPathComponent) 应识别为符号链接"
+            )
+            try expect(
+                MenuModelBuilder.isSymbolicLinkEntry(atPath: sym.path + "/"),
+                "带尾斜杠的符号链接路径 \(sym.lastPathComponent)/ 仍应识别为符号链接"
+            )
+            try expect(
+                !MenuModelBuilder.isProtectedCriticalPath(sym),
+                "指向受保护目录的符号链接 \(sym.lastPathComponent) 本身应允许删除"
+            )
+        }
+
+        // 若本机 /Volumes 下存在真实挂载卷（非符号链接），真实卷宗拦截、指向卷宗的符号链接放行
+        if let volumeEntries = try? fm.contentsOfDirectory(atPath: "/Volumes") {
+            for name in volumeEntries {
+                let volURL = URL(fileURLWithPath: "/Volumes").appendingPathComponent(name)
+                if !MenuModelBuilder.isSymbolicLinkEntry(atPath: volURL.path),
+                   (try? volURL.resourceValues(forKeys: [.isVolumeKey]).isVolume) == true {
+                    try expect(
+                        MenuModelBuilder.isProtectedCriticalPath(volURL),
+                        "真实挂载卷宗 \(volURL.path) 必须被拦截"
+                    )
+                    let symToVol = base.appendingPathComponent("VolShortcut")
+                    try fm.createSymbolicLink(at: symToVol, withDestinationURL: volURL)
+                    try expect(
+                        !MenuModelBuilder.isProtectedCriticalPath(symToVol),
+                        "指向挂载卷宗的符号链接本身应允许删除"
+                    )
+                    break
+                }
+            }
+        }
+
+        // 经由父级符号链接或 ./.. 指向受保护真实目录的路径（末级非符号链接）仍必须拦截
+        let viaRootSymApps = symToRoot.appendingPathComponent("Applications")
+        let viaHomeSymDot = URL(fileURLWithPath: symToHome.path + "/.")
+        let viaHomeSymDotDot = URL(fileURLWithPath: symToHome.path + "/..")
+        try expect(!MenuModelBuilder.isSymbolicLinkEntry(atPath: viaRootSymApps.path), "父级符号链接下的真实子目录不是符号链接")
+        try expect(!MenuModelBuilder.isSymbolicLinkEntry(atPath: viaHomeSymDot.path), "sym/. 解析后是真实目录而非符号链接")
+        try expect(MenuModelBuilder.isProtectedCriticalPath(viaRootSymApps), "经由父级符号链接访问 /Applications 必须拦截")
+        try expect(MenuModelBuilder.isProtectedCriticalPath(viaHomeSymDot), "sym_to_home/. 指向真实主目录必须拦截")
+        try expect(MenuModelBuilder.isProtectedCriticalPath(viaHomeSymDotDot), "sym_to_home/.. 指向真实 /Users 必须拦截")
+
+        // 普通目录与普通文件不受拦截
+        let normalDir = base.appendingPathComponent("normal_dir", isDirectory: true)
+        let normalFile = base.appendingPathComponent("normal.txt")
+        try fm.createDirectory(at: normalDir, withIntermediateDirectories: true)
+        try Data("ok".utf8).write(to: normalFile)
+        try expect(!MenuModelBuilder.isSymbolicLinkEntry(atPath: normalDir.path), "普通目录不是符号链接")
+        try expect(!MenuModelBuilder.isProtectedCriticalPath(normalDir), "普通目录应允许删除")
+        try expect(!MenuModelBuilder.isProtectedCriticalPath(normalFile), "普通文件应允许删除")
     }
 }
