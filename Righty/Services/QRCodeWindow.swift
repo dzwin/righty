@@ -65,17 +65,19 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
     static let shared = QRCodeWindowPresenter()
     private var windowController: NSWindowController?
     private var currentAppearance: AppAppearance = .system
+    private var currentLanguage: AppLanguage = .system
 
     func applyAppearance(_ mode: AppAppearance) {
         currentAppearance = mode
         windowController?.window?.appearance = RightyAppDelegate.nsAppearance(for: mode)
     }
 
-    func show(initialText: String, alternateContent: String?, title: String, appearance: AppAppearance? = nil) {
+    func show(initialText: String, alternateContent: String?, title: String, appearance: AppAppearance? = nil, language: AppLanguage = .system) {
         DispatchQueue.main.async {
             if let appearance {
                 self.currentAppearance = appearance
             }
+            self.currentLanguage = language
             // 关闭并释放上一次打开的二维码窗口，避免窗口堆叠与长期内存残留
             if let old = self.windowController {
                 old.window?.delegate = nil
@@ -86,11 +88,12 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
             let rootView = QRCodeSheetView(
                 initialText: initialText,
                 alternateContent: alternateContent,
-                subtitle: title
+                subtitle: title,
+                language: language
             )
             let hosting = NSHostingController(rootView: rootView)
             let window = NSWindow(contentViewController: hosting)
-            window.title = "转换成二维码"
+            window.title = L10n.t("转换成二维码", "Generate QR Code", lang: language)
             window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
             window.titlebarAppearsTransparent = true
             window.isOpaque = false
@@ -125,13 +128,15 @@ private struct QRCodeSheetView: View {
     let pathText: String
     let alternateContent: String?
     let subtitle: String
+    let lang: AppLanguage
 
-    init(initialText: String, alternateContent: String?, subtitle: String) {
+    init(initialText: String, alternateContent: String?, subtitle: String, language: AppLanguage) {
         self._text = State(initialValue: initialText)
         self._qrImage = State(initialValue: QRCodeGenerator.makeImage(from: initialText, dimension: 512))
         self.pathText = initialText
         self.alternateContent = alternateContent
         self.subtitle = subtitle
+        self.lang = language
     }
 
     private var utf8ByteCount: Int {
@@ -148,9 +153,9 @@ private struct QRCodeSheetView: View {
 
             VStack(spacing: 14) {
                 if let alternateContent, !alternateContent.isEmpty {
-                    Picker("内容来源", selection: $useFileContent) {
-                        Text("文件路径").tag(false)
-                        Text("文件文本内容").tag(true)
+                    Picker(L10n.t("内容来源", "Source", lang: lang), selection: $useFileContent) {
+                        Text(L10n.t("文件路径", "File Path", lang: lang)).tag(false)
+                        Text(L10n.t("文件文本内容", "File Content", lang: lang)).tag(true)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
@@ -174,7 +179,7 @@ private struct QRCodeSheetView: View {
                             Image(systemName: "qrcode")
                                 .font(.system(size: 28, weight: .light))
                                 .foregroundStyle(Color.black.opacity(0.35))
-                            Text("请输入要生成二维码的内容")
+                            Text(L10n.t("请输入要生成二维码的内容", "Enter text to encode", lang: lang))
                                 .font(.system(size: 13))
                                 .foregroundStyle(Color.black.opacity(0.60))
                         }
@@ -183,10 +188,10 @@ private struct QRCodeSheetView: View {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 24))
                                 .foregroundStyle(Color.orange)
-                            Text("内容过长（\(utf8ByteCount) 字节）")
+                            Text(L10n.t("内容过长（\(utf8ByteCount) 字节）", "Too long (\(utf8ByteCount) bytes)", lang: lang))
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(Color.black.opacity(0.78))
-                            Text("超出二维码容量上限（最多约 \(QRCodeGenerator.maxRecommendedBytes) 字节）")
+                            Text(L10n.t("超出二维码容量上限（最多约 \(QRCodeGenerator.maxRecommendedBytes) 字节）", "Exceeds QR capacity (max ~\(QRCodeGenerator.maxRecommendedBytes) bytes)", lang: lang))
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(Color.black.opacity(0.58))
                                 .multilineTextAlignment(.center)
@@ -224,7 +229,7 @@ private struct QRCodeSheetView: View {
                 }
 
                 HStack(spacing: 10) {
-                    GlassButton(title: "拷贝二维码", systemImage: "doc.on.doc", role: .primary, disabled: qrImage == nil) {
+                    GlassButton(title: L10n.t("拷贝二维码", "Copy QR", lang: lang), systemImage: "doc.on.doc", role: .primary, disabled: qrImage == nil) {
                         guard let image = qrImage else { return }
                         let pb = NSPasteboard.general
                         let item = NSPasteboardItem()
@@ -238,10 +243,10 @@ private struct QRCodeSheetView: View {
                         pb.clearContents()
                         pb.writeObjects([item])
                         statusIsError = false
-                        statusHint = "已拷贝到剪贴板"
+                        statusHint = L10n.t("已拷贝到剪贴板", "Copied", lang: lang)
                     }
 
-                    GlassButton(title: "保存 PNG…", systemImage: "square.and.arrow.down", disabled: qrImage == nil) {
+                    GlassButton(title: L10n.t("保存 PNG…", "Save PNG…", lang: lang), systemImage: "square.and.arrow.down", disabled: qrImage == nil) {
                         savePNG()
                     }
 
@@ -267,17 +272,17 @@ private struct QRCodeSheetView: View {
     private func savePNG() {
         guard let image = qrImage, let png = QRCodeGenerator.pngData(from: image) else { return }
         let panel = NSSavePanel()
-        panel.title = "保存二维码"
+        panel.title = L10n.t("保存二维码", "Save QR Code", lang: lang)
         panel.nameFieldStringValue = "qrcode.png"
         panel.allowedContentTypes = [.png]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try png.write(to: url, options: .atomic)
             statusIsError = false
-            statusHint = "已保存"
+            statusHint = L10n.t("已保存", "Saved", lang: lang)
         } catch {
             statusIsError = true
-            statusHint = "保存失败"
+            statusHint = L10n.t("保存失败", "Save Failed", lang: lang)
         }
     }
 }

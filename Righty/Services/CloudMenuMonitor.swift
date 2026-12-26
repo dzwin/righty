@@ -314,18 +314,20 @@ final class CloudMenuMonitor: NSObject {
         }
 
         let showIcons = config.showMenuIcons
-        let menu = NSMenu(title: "小右键")
+        let lang = config.language
+        let menu = NSMenu(title: L10n.appName(lang: lang))
         menu.autoenablesItems = false
 
         let isItemContext = !selected.isEmpty
 
         // 1. 新建文件
-        let newFileItem = NSMenuItem(title: "新建文件", action: nil, keyEquivalent: "")
+        let newFileTitle = L10n.t("新建文件", "New File", lang: lang)
+        let newFileItem = NSMenuItem(title: newFileTitle, action: nil, keyEquivalent: "")
         newFileItem.image = showIcons ? menuIcon("new_file") : nil
-        let newFileMenu = NSMenu(title: "新建文件")
+        let newFileMenu = NSMenu(title: newFileTitle)
         newFileMenu.autoenablesItems = false
 
-        let viaPanel = NSMenuItem(title: "通过窗口创建新文件", action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
+        let viaPanel = NSMenuItem(title: L10n.t("通过窗口创建新文件", "New File via Save Panel…", lang: lang), action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
         viaPanel.target = self
         viaPanel.tag = register(baseCommand(action: .createFileViaPanel, selected: selected, targeted: targeted))
         if showIcons {
@@ -335,7 +337,7 @@ final class CloudMenuMonitor: NSObject {
 
         let enabledTypes = config.newFileTypes.filter { $0.enabled && !$0.normalizedExt.isEmpty }
         for type in enabledTypes {
-            let item = NSMenuItem(title: type.name, action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: L10n.newFileName(for: type, lang: lang), action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
             item.target = self
             if showIcons {
                 item.image = sized16(UIAssetCache.shared.icon(forExtension: type.normalizedExt))
@@ -347,7 +349,7 @@ final class CloudMenuMonitor: NSObject {
             newFileMenu.addItem(item)
         }
         if enabledTypes.isEmpty {
-            let empty = NSMenuItem(title: "（没有可用的文件类型）", action: nil, keyEquivalent: "")
+            let empty = NSMenuItem(title: L10n.t("（没有可用的文件类型）", "(No file types enabled)", lang: lang), action: nil, keyEquivalent: "")
             empty.isEnabled = false
             newFileMenu.addItem(empty)
         }
@@ -357,35 +359,38 @@ final class CloudMenuMonitor: NSObject {
         // 2. 复制/移动文件到…
         if isItemContext && config.enableCopyToMenu {
             menu.addItem(buildSendToSubmenu(
-                title: "复制文件到…",
+                title: L10n.t("复制文件到…", "Copy to…", lang: lang),
                 iconName: "send_to_copy",
                 dirs: config.copyToDirs,
                 action: .copyToDirectory,
                 selected: selected,
                 targeted: targeted,
-                showIcons: showIcons
+                showIcons: showIcons,
+                lang: lang
             ))
         }
         if isItemContext && config.enableMoveToMenu {
             menu.addItem(buildSendToSubmenu(
-                title: "移动文件到…",
+                title: L10n.t("移动文件到…", "Move to…", lang: lang),
                 iconName: "send_to_move",
                 dirs: config.moveToDirs,
                 action: .moveToDirectory,
                 selected: selected,
                 targeted: targeted,
-                showIcons: showIcons
+                showIcons: showIcons,
+                lang: lang
             ))
         }
 
         // 3. 常用目录
         if config.showCommonDirectoryMenu {
-            let commonItem = NSMenuItem(title: "常用目录", action: nil, keyEquivalent: "")
+            let commonTitle = L10n.t("常用目录", "Favorite Folders", lang: lang)
+            let commonItem = NSMenuItem(title: commonTitle, action: nil, keyEquivalent: "")
             commonItem.image = showIcons ? menuIcon("common_dir") : nil
-            let commonMenu = NSMenu(title: "常用目录")
+            let commonMenu = NSMenu(title: commonTitle)
             commonMenu.autoenablesItems = false
             for dir in config.commonDirs {
-                let item = NSMenuItem(title: dir.name, action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
+                let item = NSMenuItem(title: L10n.commonDirName(for: dir, lang: lang), action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
                 item.target = self
                 if showIcons {
                     item.image = sized16(UIAssetCache.shared.icon(forFilePath: MenuModelBuilder.expandTildePath(dir.path)))
@@ -396,7 +401,7 @@ final class CloudMenuMonitor: NSObject {
                 commonMenu.addItem(item)
             }
             if config.commonDirs.isEmpty {
-                let empty = NSMenuItem(title: "（暂无常用目录）", action: nil, keyEquivalent: "")
+                let empty = NSMenuItem(title: L10n.t("（暂无常用目录）", "(No favorite folders)", lang: lang), action: nil, keyEquivalent: "")
                 empty.isEnabled = false
                 commonMenu.addItem(empty)
             }
@@ -407,12 +412,13 @@ final class CloudMenuMonitor: NSObject {
         // 4. 文件（夹）图标
         if isItemContext && config.enableFileIconMenu {
             let enabledIcons = config.folderIcons.filter(\.enabled)
-            let iconItem = NSMenuItem(title: "文件（夹）图标", action: nil, keyEquivalent: "")
+            let iconTitle = L10n.t("文件（夹）图标", "Folder Icon", lang: lang)
+            let iconItem = NSMenuItem(title: iconTitle, action: nil, keyEquivalent: "")
             iconItem.image = showIcons ? menuIcon("file_icon") : nil
-            let iconMenu = NSMenu(title: "文件（夹）图标")
+            let iconMenu = NSMenu(title: iconTitle)
             iconMenu.autoenablesItems = false
             for folderIcon in enabledIcons {
-                let item = NSMenuItem(title: folderIcon.name, action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
+                let item = NSMenuItem(title: L10n.folderIconName(for: folderIcon, lang: lang), action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
                 item.target = self
                 if showIcons {
                     item.image = sized16(UIAssetCache.shared.folderIconPreview(for: folderIcon.imagePath))
@@ -423,7 +429,7 @@ final class CloudMenuMonitor: NSObject {
                 iconMenu.addItem(item)
             }
             if !enabledIcons.isEmpty { iconMenu.addItem(.separator()) }
-            let clearItem = NSMenuItem(title: "删除自定义图标", action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
+            let clearItem = NSMenuItem(title: L10n.t("删除自定义图标", "Remove Custom Icon", lang: lang), action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
             clearItem.target = self
             clearItem.image = showIcons ? menuIcon("clear_icon") : nil
             clearItem.tag = register(baseCommand(action: .clearFileIcon, selected: selected, targeted: targeted))
@@ -434,7 +440,7 @@ final class CloudMenuMonitor: NSObject {
 
         // 5. 剪切粘贴
         if let cutState = CutClipboardStore.activeState() {
-            let pasteTitle = "粘贴（移动 \(cutState.paths.count) 项）"
+            let pasteTitle = L10n.t("粘贴（移动 \(cutState.paths.count) 项）", "Paste (Move \(cutState.paths.count) item(s))", lang: lang)
             let pasteItem = NSMenuItem(title: pasteTitle, action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
             pasteItem.target = self
             pasteItem.image = showIcons ? menuIcon("tool_pasteCut") : nil
@@ -461,7 +467,8 @@ final class CloudMenuMonitor: NSObject {
                     for: tb,
                     descriptor: desc,
                     allTargetsLocked: plan.allTargetsLocked,
-                    singleSelectedName: plan.singleSelectedName
+                    singleSelectedName: plan.singleSelectedName,
+                    lang: lang
                 )
                 let mi = NSMenuItem(title: title, action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
                 mi.target = self
@@ -494,9 +501,10 @@ final class CloudMenuMonitor: NSObject {
                 if let sub = submenus[group] {
                     sub.addItem(item)
                 } else {
-                    let parent = NSMenuItem(title: group.menuTitle, action: nil, keyEquivalent: "")
+                    let groupTitle = L10n.groupTitle(group, lang: lang)
+                    let parent = NSMenuItem(title: groupTitle, action: nil, keyEquivalent: "")
                     parent.image = showIcons ? menuIcon("group_\(group.rawValue)") : nil
-                    let sub = NSMenu(title: group.menuTitle)
+                    let sub = NSMenu(title: groupTitle)
                     sub.autoenablesItems = false
                     sub.addItem(item)
                     parent.submenu = sub
@@ -518,14 +526,15 @@ final class CloudMenuMonitor: NSObject {
         action: CommandAction,
         selected: [URL],
         targeted: URL,
-        showIcons: Bool
+        showIcons: Bool,
+        lang: AppLanguage
     ) -> NSMenuItem {
         let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         parent.image = showIcons ? menuIcon(iconName) : nil
         let sub = NSMenu(title: title)
         sub.autoenablesItems = false
         for dir in dirs {
-            let item = NSMenuItem(title: dir.name, action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: L10n.commonDirName(for: dir, lang: lang), action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
             item.target = self
             if showIcons {
                 item.image = sized16(UIAssetCache.shared.icon(forFilePath: MenuModelBuilder.expandTildePath(dir.path)))
@@ -536,7 +545,7 @@ final class CloudMenuMonitor: NSObject {
             sub.addItem(item)
         }
         if !dirs.isEmpty { sub.addItem(.separator()) }
-        let choose = NSMenuItem(title: "选择文件夹…", action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
+        let choose = NSMenuItem(title: L10n.t("选择文件夹…", "Choose Folder…", lang: lang), action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
         choose.target = self
         choose.image = showIcons ? menuIcon("folder") : nil
         choose.tag = register(baseCommand(action: action, selected: selected, targeted: targeted))

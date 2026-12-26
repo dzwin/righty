@@ -19,7 +19,7 @@ struct SidebarView: View {
                     .shadow(color: UI.accent.opacity(0.28), radius: 10, x: 0, y: 4)
 
                 VStack(spacing: 3) {
-                    Text("小右键")
+                    Text(L10n.appName(lang: model.config.language))
                         .font(.system(size: 16, weight: .bold, design: .rounded))
                         .foregroundStyle(UI.text)
 
@@ -107,7 +107,7 @@ struct SidebarView: View {
                     .shadow(color: (model.extensionEnabled ? UI.green : UI.orange).opacity(0.65), radius: 4)
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("访达扩展")
+                    Text(L10n.t("访达扩展", "Finder Extension", lang: model.config.language))
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(UI.text)
                     Text(model.extensionState)
@@ -130,11 +130,11 @@ struct SidebarView: View {
                 .buttonStyle(.plain)
                 .disabled(model.isExtensionBusy)
                 .opacity(model.isExtensionBusy ? 0.45 : 1)
-                .help("重启访达以刷新右键菜单")
+                .help(L10n.t("重启访达以刷新右键菜单", "Restart Finder to refresh menu", lang: model.config.language))
             }
 
             if !model.extensionEnabled {
-                GlassButton(title: "立即启用扩展", systemImage: "bolt.fill", role: .primary, disabled: model.isExtensionBusy) {
+                GlassButton(title: L10n.t("立即启用扩展", "Enable Extension", lang: model.config.language), systemImage: "bolt.fill", role: .primary, disabled: model.isExtensionBusy) {
                     model.enableExtension()
                 }
                 .frame(maxWidth: .infinity)
@@ -146,6 +146,7 @@ struct SidebarView: View {
 }
 
 private struct SidebarNavRow: View {
+    @EnvironmentObject var model: AppModel
     let item: SidebarSection
     let selected: Bool
     let badgeCount: Int?
@@ -162,7 +163,7 @@ private struct SidebarNavRow: View {
                     .frame(width: 24, height: 24)
                     .shadow(color: Color.black.opacity(selected ? 0.18 : 0.08), radius: 2, x: 0, y: 1)
 
-                Text(item.title)
+                Text(item.title(lang: model.config.language))
                     .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
                     .foregroundStyle(selected ? UI.text : UI.text.opacity(0.82))
                     .lineLimit(1)

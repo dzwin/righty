@@ -9,11 +9,21 @@ struct NewFilesPage: View {
     @State private var draggedID: UUID?
     @State private var scrollToID: UUID?
 
+    private var lang: AppLanguage { model.config.language }
+
     private enum PostCreateAction: String, CaseIterable, Identifiable {
-        case none = "仅创建文件"
-        case open = "创建后自动打开"
-        case rename = "创建后自动重命名"
+        case none
+        case open
+        case rename
         var id: String { rawValue }
+
+        func title(lang: AppLanguage) -> String {
+            switch self {
+            case .none: return L10n.t("仅创建文件", "Create Only", lang: lang)
+            case .open: return L10n.t("创建后自动打开", "Open After Creating", lang: lang)
+            case .rename: return L10n.t("创建后自动重命名", "Rename After Creating", lang: lang)
+            }
+        }
     }
 
     private var postCreateBinding: Binding<PostCreateAction> {
@@ -59,12 +69,15 @@ struct NewFilesPage: View {
                     disabled: model.config.newFileTypes.isEmpty,
                     onToggle: toggleAll
                 )
-                GlassButton(title: "重置", systemImage: "arrow.counterclockwise") {
-                    model.confirmReset(title: "确认重置新建文件", message: "新建文件类型列表及模板绑定将恢复为默认设置。") {
+                GlassButton(title: L10n.t("重置", "Reset", lang: lang), systemImage: "arrow.counterclockwise") {
+                    model.confirmReset(
+                        title: L10n.t("确认重置新建文件", "Reset New File Types", lang: lang),
+                        message: L10n.t("新建文件类型列表及模板绑定将恢复为默认设置。", "File types and template bindings will be restored to defaults.", lang: lang)
+                    ) {
                         model.config.newFileTypes = RightyConfig.default.newFileTypes
                     }
                 }
-                GlassButton(title: "添加类型", systemImage: "plus", role: .primary) {
+                GlassButton(title: L10n.t("添加类型", "Add Type", lang: lang), systemImage: "plus", role: .primary) {
                     scrollToID = model.addFileType()
                 }
             }
@@ -72,23 +85,27 @@ struct NewFilesPage: View {
             // 创建后行为控制条
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 12) {
-                    Text("新建完成后：")
+                    Text(L10n.t("新建完成后：", "After creating:", lang: lang))
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(UI.secondary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                     Picker("", selection: postCreateBinding) {
                         ForEach(PostCreateAction.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
+                            Text(mode.title(lang: lang)).tag(mode)
                         }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 376)
+                    .frame(width: 416)
 
                     Spacer(minLength: 8)
 
-                    Text("共 \(model.config.newFileTypes.count) 种 · 已启用 \(model.config.newFileTypes.filter { $0.enabled && !$0.normalizedExt.isEmpty }.count) 种")
+                    Text(L10n.t(
+                        "共 \(model.config.newFileTypes.count) 种 · 已启用 \(model.config.newFileTypes.filter { $0.enabled && !$0.normalizedExt.isEmpty }.count) 种",
+                        "\(model.config.newFileTypes.filter { $0.enabled && !$0.normalizedExt.isEmpty }.count) / \(model.config.newFileTypes.count) enabled",
+                        lang: lang
+                    ))
                         .font(.system(size: 11.5))
                         .foregroundStyle(UI.tertiary)
                         .lineLimit(1)
@@ -100,11 +117,15 @@ struct NewFilesPage: View {
                         Image(systemName: "hand.raised.fill")
                             .font(.system(size: 11))
                             .foregroundStyle(UI.orange)
-                        Text("「创建后自动重命名」需要授予辅助功能权限，否则仅会在访达中自动选中新文件。")
+                        Text(L10n.t(
+                            "「创建后自动重命名」需要授予辅助功能权限，否则仅会在访达中自动选中新文件。",
+                            "Auto-rename requires Accessibility permission; otherwise the new file is only selected.",
+                            lang: lang
+                        ))
                             .font(.system(size: 11.5))
                             .foregroundStyle(UI.secondary)
                         Spacer()
-                        GlassButton(title: "前往授权", systemImage: "arrow.up.forward") {
+                        GlassButton(title: L10n.t("前往授权", "Grant Access", lang: lang), systemImage: "arrow.up.forward") {
                             model.openAccessibilitySettings()
                         }
                     }
@@ -168,11 +189,14 @@ struct NewFilesPage: View {
 }
 
 private struct NewFileGlassRow: View {
+    @EnvironmentObject var model: AppModel
     @Binding var type: NewFileType
     let onPickTemplate: () -> Void
     let onClearTemplate: () -> Void
     let onDelete: () -> Void
     @State private var hovering = false
+
+    private var lang: AppLanguage { model.config.language }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -187,7 +211,13 @@ private struct NewFileGlassRow: View {
             FileTypeIcon(ext: type.ext)
                 .opacity(type.enabled ? 1.0 : 0.52)
 
-            EditableGlassTextField(placeholder: "显示名称", text: $type.name)
+            EditableGlassTextField(
+                placeholder: L10n.t("显示名称", "Display Name", lang: lang),
+                text: Binding(
+                    get: { L10n.newFileName(for: type, lang: lang) },
+                    set: { type.name = $0 }
+                )
+            )
                 .opacity(type.enabled ? 1.0 : 0.65)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -238,7 +268,7 @@ private struct NewFileGlassRow: View {
     }
 
     private func templateDisplayName(_ path: String) -> String {
-        if path.hasPrefix("builtin:") { return "内置空白模板" }
+        if path.hasPrefix("builtin:") { return L10n.t("内置空白模板", "Built-in Template", lang: lang) }
         return URL(fileURLWithPath: path).lastPathComponent
     }
 
@@ -254,19 +284,19 @@ private struct NewFileGlassRow: View {
                 Image(systemName: missing ? "exclamationmark.triangle.fill" : "doc.fill")
                     .font(.system(size: 10))
                     .foregroundStyle(missing ? UI.orange : UI.accent)
-                Text(missing ? "模板缺失" : templateDisplayName(path))
+                Text(missing ? L10n.t("模板缺失", "Missing", lang: lang) : templateDisplayName(path))
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(missing ? UI.orange : UI.text)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .help(path.hasPrefix("builtin:") ? "使用 App 内置合法模板" : (missing ? "模板文件已不存在：\(path)" : path))
+                    .help(path.hasPrefix("builtin:") ? L10n.t("使用 App 内置合法模板", "Uses bundled blank template", lang: lang) : (missing ? "\(L10n.t("模板文件已不存在", "Template missing", lang: lang)): \(path)" : path))
                 Button(action: onClearTemplate) {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 11.5))
                         .foregroundStyle(UI.tertiary)
                 }
                 .buttonStyle(.plain)
-                .help("移除模板绑定")
+                .help(L10n.t("移除模板绑定", "Remove template", lang: lang))
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
@@ -276,7 +306,7 @@ private struct NewFileGlassRow: View {
                 HStack(spacing: 4) {
                     Image(systemName: "paperclip")
                         .font(.system(size: 10.5))
-                    Text("绑定模板…")
+                    Text(L10n.t("绑定模板…", "Attach Template…", lang: lang))
                         .font(.system(size: 11.5, weight: .medium))
                 }
                 .foregroundStyle(UI.link)

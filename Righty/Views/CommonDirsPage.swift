@@ -8,17 +8,22 @@ struct CommonDirsPage: View {
     @EnvironmentObject var model: AppModel
     @State private var draggedID: UUID?
 
+    private var lang: AppLanguage { model.config.language }
+
     var body: some View {
         VStack(spacing: 0) {
             GlassPageHeader(section: .commonDirs) {
-                GlassHeaderTogglePill(title: "启用菜单", isOn: $model.config.showCommonDirectoryMenu)
+                GlassHeaderTogglePill(title: L10n.t("启用菜单", "Enabled", lang: lang), isOn: $model.config.showCommonDirectoryMenu)
 
-                GlassButton(title: "重置", systemImage: "arrow.counterclockwise") {
-                    model.confirmReset(title: "确认重置常用目录", message: "常用目录列表将恢复为默认目录（桌面/下载/文稿）。") {
+                GlassButton(title: L10n.t("重置", "Reset", lang: lang), systemImage: "arrow.counterclockwise") {
+                    model.confirmReset(
+                        title: L10n.t("确认重置常用目录", "Reset Favorite Folders", lang: lang),
+                        message: L10n.t("常用目录列表将恢复为默认目录（桌面/下载/文稿）。", "Restore Favorites to Desktop, Downloads, and Documents?", lang: lang)
+                    ) {
                         model.config.commonDirs = RightyConfig.default.commonDirs
                     }
                 }
-                GlassButton(title: "添加目录", systemImage: "folder.badge.plus", role: .primary) {
+                GlassButton(title: L10n.t("添加目录", "Add Folder", lang: lang), systemImage: "folder.badge.plus", role: .primary) {
                     model.addCommonDirectoriesViaPanel()
                 }
             }
@@ -31,10 +36,10 @@ struct CommonDirsPage: View {
                             .interpolation(.high)
                             .scaledToFit()
                             .frame(width: 48, height: 48)
-                        Text("还没有常用目录")
+                        Text(L10n.t("还没有常用目录", "No favorite folders yet", lang: lang))
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(UI.text)
-                        Text("点击右上角「添加目录」，或在访达里右键任意文件夹直接选择「添加到常用目录」。")
+                        Text(L10n.t("点击右上角「添加目录」，或在访达里右键任意文件夹直接选择「添加到常用目录」。", "Click Add Folder or right-click any folder in Finder to add it.", lang: lang))
                             .font(.system(size: 12.5))
                             .foregroundStyle(UI.secondary)
                     }
@@ -108,12 +113,15 @@ struct DirectoryGlassRow: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 EditableGlassTextField(
-                    placeholder: "显示名称",
-                    text: $dir.name,
+                    placeholder: L10n.t("显示名称", "Display Name", lang: model.config.language),
+                    text: Binding(
+                        get: { L10n.commonDirName(for: dir, lang: model.config.language) },
+                        set: { dir.name = $0 }
+                    ),
                     font: .system(size: 13.5, weight: .semibold)
                 )
                 EditableGlassTextField(
-                    placeholder: "目录路径",
+                    placeholder: L10n.t("目录路径", "Folder Path", lang: model.config.language),
                     text: $dir.path,
                     font: .system(size: 11.5, design: .monospaced),
                     color: exists ? UI.secondary : UI.orange,
@@ -130,7 +138,7 @@ struct DirectoryGlassRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if !exists {
-                StatusPill(text: "路径不存在", tint: UI.orange)
+                StatusPill(text: L10n.t("路径不存在", "Missing", lang: model.config.language), tint: UI.orange)
             }
 
             HStack(spacing: 4) {

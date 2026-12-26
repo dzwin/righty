@@ -33,6 +33,7 @@ struct LiquidGlassCanvasBackground: View {
 // MARK: - 页面顶栏
 
 struct GlassPageHeader<Trailing: View>: View {
+    @EnvironmentObject var model: AppModel
     let section: SidebarSection
     @ViewBuilder var trailing: () -> Trailing
 
@@ -42,6 +43,7 @@ struct GlassPageHeader<Trailing: View>: View {
     }
 
     var body: some View {
+        let lang = model.config.language
         HStack(spacing: 14) {
             uiImage(section.iconName)
                 .resizable()
@@ -51,11 +53,11 @@ struct GlassPageHeader<Trailing: View>: View {
                 .shadow(color: UI.shadow, radius: 4, x: 0, y: 2)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(section.title)
+                Text(section.title(lang: lang))
                     .font(.system(size: 19, weight: .bold, design: .rounded))
                     .foregroundStyle(UI.text)
                     .lineLimit(1)
-                Text(section.subtitle)
+                Text(section.subtitle(lang: lang))
                     .font(.system(size: 12))
                     .foregroundStyle(UI.secondary)
                     .lineLimit(1)
@@ -444,14 +446,16 @@ enum MasterCheckState {
 }
 
 struct MasterTogglePill: View {
+    @EnvironmentObject var model: AppModel
     let state: MasterCheckState
     var titleOverride: String? = nil
     var disabled: Bool = false
     let onToggle: () -> Void
 
     var body: some View {
+        let lang = model.config.language
         GlassButton(
-            title: titleOverride ?? (state == .on ? "全部停用" : "全部启用"),
+            title: titleOverride ?? (state == .on ? L10n.t("全部停用", "Disable All", lang: lang) : L10n.t("全部启用", "Enable All", lang: lang)),
             systemImage: state.symbolName,
             role: .normal,
             disabled: disabled,
@@ -461,6 +465,7 @@ struct MasterTogglePill: View {
 }
 
 struct DragHandle: View {
+    @EnvironmentObject var model: AppModel
     var isSelected: Bool = false
 
     var body: some View {
@@ -468,7 +473,7 @@ struct DragHandle: View {
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(isSelected ? UI.accent : UI.tertiary)
             .frame(width: 18, height: 22)
-            .help("按住拖动排序")
+            .help(L10n.t("按住拖动排序", "Drag to reorder", lang: model.config.language))
     }
 }
 

@@ -116,29 +116,32 @@ enum SidebarSection: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var title: String {
+    func title(lang: AppLanguage = .zhHans) -> String {
         switch self {
-        case .general: return "通用设置"
-        case .newFiles: return "新建文件"
-        case .sendTo: return "发送文件到…"
-        case .commonDirs: return "常用目录"
-        case .fileIcons: return "文件（夹）图标"
-        case .toolbox: return "工具箱"
-        case .guide: return "状态与说明"
+        case .general: return L10n.t("通用设置", "General", lang: lang)
+        case .newFiles: return L10n.t("新建文件", "New Files", lang: lang)
+        case .sendTo: return L10n.t("发送文件到…", "Send To…", lang: lang)
+        case .commonDirs: return L10n.t("常用目录", "Favorites", lang: lang)
+        case .fileIcons: return L10n.t("文件（夹）图标", "Folder Icons", lang: lang)
+        case .toolbox: return L10n.t("工具箱", "Toolbox", lang: lang)
+        case .guide: return L10n.t("状态与说明", "About & Status", lang: lang)
         }
     }
 
-    var subtitle: String {
+    func subtitle(lang: AppLanguage = .zhHans) -> String {
         switch self {
-        case .general: return "外观质感、启动行为、云盘快捷菜单与系统权限"
-        case .newFiles: return "自定义访达右键新建文件类型、后缀与内置模板"
-        case .sendTo: return "一键复制或移动文件至常用目录，遇重名自动避让"
-        case .commonDirs: return "在访达任意位置右键快速直达常用工作目录"
-        case .fileIcons: return "可视化挑选高清 macOS 文件夹图标或导入自定义图标"
-        case .toolbox: return "管理文件操作、图片转换、32 款终端/编辑器与压缩解压"
-        case .guide: return "访达扩展健康度、快速上手指南与本地配置文件"
+        case .general: return L10n.t("语言外观、启动行为、云盘快捷菜单与系统权限", "Language, appearance, startup, cloud shortcuts, and permissions", lang: lang)
+        case .newFiles: return L10n.t("自定义访达右键新建文件类型、后缀与内置模板", "Customize file types, extensions, and templates for Finder", lang: lang)
+        case .sendTo: return L10n.t("一键复制或移动文件至常用目录，遇重名自动避让", "Quickly copy or move selected files to preset folders", lang: lang)
+        case .commonDirs: return L10n.t("在访达任意位置右键快速直达常用工作目录", "Jump directly to favorite folders from any Finder context menu", lang: lang)
+        case .fileIcons: return L10n.t("可视化挑选高清 macOS 文件夹图标或导入自定义图标", "Pick built-in macOS folder icons or import your own", lang: lang)
+        case .toolbox: return L10n.t("管理文件操作、图片转换、36 款终端/编辑器与压缩解压", "Manage file actions, image conversion, 36 dev tools, and archives", lang: lang)
+        case .guide: return L10n.t("访达扩展健康度、检查更新与配置导入导出", "Extension health, updates, and configuration backup", lang: lang)
         }
     }
+
+    var title: String { title(lang: .zhHans) }
+    var subtitle: String { subtitle(lang: .zhHans) }
 
     var iconName: String {
         switch self {

@@ -8,13 +8,15 @@ struct GuidePage: View {
     @State private var copiedCommand = false
     @State private var copyResetWorkItem: DispatchWorkItem?
 
+    private var lang: AppLanguage { model.config.language }
+
     var body: some View {
         VStack(spacing: 0) {
             GlassPageHeader(section: .guide) {
-                GlassButton(title: "GitHub 仓库", systemImage: "safari") {
+                GlassButton(title: L10n.t("GitHub 仓库", "GitHub", lang: lang), systemImage: "safari") {
                     openExternal(rightyRepoURL)
                 }
-                GlassButton(title: "反馈问题", systemImage: "exclamationmark.bubble") {
+                GlassButton(title: L10n.t("反馈问题", "Report Issue", lang: lang), systemImage: "exclamationmark.bubble") {
                     openExternal(rightyRepoURL + "/issues")
                 }
             }
@@ -52,16 +54,47 @@ struct GuidePage: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
-                    Text("小右键 Righty")
+                    Text(L10n.t("小右键 Righty", "Righty", lang: lang))
                         .font(.system(size: 20, weight: .bold, design: .rounded))
                         .foregroundStyle(UI.text)
                     StatusPill(text: "v\(rightyVersion)", tint: UI.accent)
                 }
-                Text("为 macOS 访达打造的开源纯净右键增强工具。零广告、零账号、纯本地原生运行，支持深浅液态玻璃与 32 款主流开发工具。")
+                Text(L10n.t(
+                    "为 macOS 访达打造的开源纯净右键增强工具。零广告、零账号、纯本地原生运行，支持中英双语、深浅液态玻璃与 36 款主流开发工具。",
+                    "Open-source, ad-free Finder context menu enhancement built natively for macOS with bilingual UI, dark/light glass themes, and 36 developer tools.",
+                    lang: lang
+                ))
                     .font(.system(size: 12.5))
                     .foregroundStyle(UI.secondary)
                     .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 10) {
+                    GlassButton(
+                        title: model.isCheckingUpdate
+                            ? L10n.t("正在检查…", "Checking…", lang: lang)
+                            : L10n.t("检查更新", "Check for Updates", lang: lang),
+                        systemImage: "arrow.down.circle",
+                        disabled: model.isCheckingUpdate
+                    ) {
+                        model.checkForUpdates(presentAlert: false)
+                    }
+
+                    if let status = model.updateStatus {
+                        switch status {
+                        case .upToDate(let ver):
+                            StatusPill(text: L10n.t("已是最新 v\(ver)", "Up to date (v\(ver))", lang: lang), tint: UI.green, dot: true)
+                        case .updateAvailable(let ver, let url):
+                            StatusPill(text: L10n.t("发现新版本 \(ver)", "New version \(ver)", lang: lang), tint: UI.orange, dot: true)
+                            GlassButton(title: L10n.t("前往下载", "Download", lang: lang), systemImage: "arrow.up.forward", role: .primary) {
+                                openExternal(url)
+                            }
+                        case .failed(let msg):
+                            StatusPill(text: msg, tint: UI.red)
+                        }
+                    }
+                }
+                .padding(.top, 2)
             }
             Spacer(minLength: 0)
         }
@@ -73,7 +106,7 @@ struct GuidePage: View {
     private var extensionCard: some View {
         GlassSectionCard(
             icon: "ui_tool_fileInfo",
-            title: "访达扩展健康状态",
+            title: L10n.t("访达扩展健康状态", "Finder Extension Status", lang: lang),
             accessory: {
                 StatusPill(
                     text: model.extensionState,
@@ -85,25 +118,29 @@ struct GuidePage: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
                     if model.extensionEnabled {
-                        GlassButton(title: "停用访达扩展", systemImage: "pause.circle", role: .destructive, disabled: model.isExtensionBusy) {
+                        GlassButton(title: L10n.t("停用访达扩展", "Disable Extension", lang: lang), systemImage: "pause.circle", role: .destructive, disabled: model.isExtensionBusy) {
                             model.disableExtension()
                         }
                     } else {
-                        GlassButton(title: "启用访达扩展", systemImage: "play.circle.fill", role: .primary, disabled: model.isExtensionBusy) {
+                        GlassButton(title: L10n.t("启用访达扩展", "Enable Extension", lang: lang), systemImage: "play.circle.fill", role: .primary, disabled: model.isExtensionBusy) {
                             model.enableExtension()
                         }
                     }
-                    GlassButton(title: "重启访达", systemImage: "arrow.clockwise", disabled: model.isExtensionBusy) {
+                    GlassButton(title: L10n.t("重启访达", "Restart Finder", lang: lang), systemImage: "arrow.clockwise", disabled: model.isExtensionBusy) {
                         model.restartFinder()
                     }
                     Spacer()
                 }
 
-                Text("右键菜单未刷新时点「重启访达」即可生效；也支持通过下方终端命令手动注册并生效：")
+                Text(L10n.t(
+                    "右键菜单未刷新时点「重启访达」即可生效；也支持通过下方终端命令手动注册并生效：",
+                    "Click Restart Finder if the menu does not update, or re-register manually in Terminal:",
+                    lang: lang
+                ))
                     .font(.system(size: 12))
                     .foregroundStyle(UI.secondary)
 
-                let cmd = "/usr/bin/pluginkit -a \"/Applications/小右键.app/Contents/PlugIns/RightyExt.appex\" && /usr/bin/pluginkit -e use -i \(model.extensionBundleID) && killall Finder"
+                let cmd = "/usr/bin/pluginkit -a \"\(model.extensionBundlePath)\" && /usr/bin/pluginkit -e use -i \(model.extensionBundleID) && killall Finder"
                 HStack(spacing: 10) {
                     Text(cmd)
                         .font(.system(size: 11.5, design: .monospaced))
@@ -114,7 +151,7 @@ struct GuidePage: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     GlassButton(
-                        title: copiedCommand ? "已复制" : "复制命令",
+                        title: copiedCommand ? L10n.t("已复制", "Copied", lang: lang) : L10n.t("复制命令", "Copy", lang: lang),
                         systemImage: copiedCommand ? "checkmark" : "doc.on.doc",
                         role: .normal
                     ) {
@@ -150,22 +187,22 @@ struct GuidePage: View {
     }
 
     private var quickGuideCard: some View {
-        GlassSectionCard(icon: "ui_nav_help", title: "快速上手") {
+        GlassSectionCard(icon: "ui_nav_help", title: L10n.t("快速上手", "Quick Start", lang: lang)) {
             HStack(alignment: .top, spacing: 14) {
                 guideStepTile(
                     number: "1",
-                    title: "自由定制菜单",
-                    detail: "在左侧各页配置新建模板、发送目录、文件夹图标与工具箱，关闭窗口后常驻顶部菜单栏。"
+                    title: L10n.t("自由定制菜单", "Customize Menus", lang: lang),
+                    detail: L10n.t("在左侧各页配置新建模板、发送目录、文件夹图标与工具箱，关闭窗口后常驻顶部菜单栏。", "Configure templates, send-to targets, folder icons, and toolbox items. Closing this window keeps Righty running in the menu bar.", lang: lang)
                 )
                 guideStepTile(
                     number: "2",
-                    title: "访达直接右键",
-                    detail: "空白处或选中文件右键即用；可在工具箱开启分组折叠，保持右键菜单清爽利落。"
+                    title: L10n.t("访达直接右键", "Right-Click in Finder", lang: lang),
+                    detail: L10n.t("空白处或选中文件右键即用；默认折叠分组保持清爽，也可在工具箱自由开关折叠。", "Works on files and blank areas. Groups fold cleanly by default and can be toggled in Toolbox.", lang: lang)
                 )
                 guideStepTile(
                     number: "3",
-                    title: "云盘与全局服务",
-                    detail: "iCloud / OneDrive 可用「通用设置」云盘快捷键呼出；任意 App 划选文本支持「服务 → 小右键：转换成二维码」。"
+                    title: L10n.t("云盘与全局服务", "Cloud & Global Services", lang: lang),
+                    detail: L10n.t("iCloud / OneDrive 可用「通用设置」云盘快捷键呼出；任意 App 划选文本支持「服务 → 小右键：转换成二维码」。", "Use the cloud shortcut in General for iCloud/OneDrive. Select text in any app and invoke Services → Righty: Generate QR Code.", lang: lang)
                 )
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -208,17 +245,25 @@ struct GuidePage: View {
     private var filesCard: some View {
         GlassSectionCard(
             icon: "ui_folder",
-            title: "本地配置与日志",
+            title: L10n.t("本地配置与日志", "Configuration & Logs", lang: lang),
             accessory: {
-                GlassButton(title: "在访达中打开", systemImage: "folder") {
-                    try? FileManager.default.createDirectory(at: ConfigStore.directoryURL, withIntermediateDirectories: true)
-                    NSWorkspace.shared.open(ConfigStore.directoryURL)
+                HStack(spacing: 8) {
+                    GlassButton(title: L10n.t("导出配置", "Export", lang: lang), systemImage: "square.and.arrow.up") {
+                        model.exportConfigViaPanel()
+                    }
+                    GlassButton(title: L10n.t("导入配置", "Import", lang: lang), systemImage: "square.and.arrow.down") {
+                        model.importConfigViaPanel()
+                    }
+                    GlassButton(title: L10n.t("在访达中打开", "Reveal", lang: lang), systemImage: "folder") {
+                        try? FileManager.default.createDirectory(at: ConfigStore.directoryURL, withIntermediateDirectories: true)
+                        NSWorkspace.shared.open(ConfigStore.directoryURL)
+                    }
                 }
             }
         ) {
             VStack(spacing: 10) {
-                pathRow(label: "配置文件", path: ConfigStore.fileURL.path)
-                pathRow(label: "运行日志", path: ConfigStore.directoryURL.appendingPathComponent("log.txt").path)
+                pathRow(label: L10n.t("配置文件", "Config", lang: lang), path: ConfigStore.fileURL.path)
+                pathRow(label: L10n.t("运行日志", "Log", lang: lang), path: ConfigStore.directoryURL.appendingPathComponent("log.txt").path)
             }
         }
     }

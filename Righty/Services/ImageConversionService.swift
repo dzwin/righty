@@ -1,18 +1,26 @@
+import AppKit
+import CoreGraphics
 import Foundation
+import ImageIO
 
-// MARK: - 图片与图标集转换服务
+// 图片与图标集转换服务
 
 extension AppModel {
     func convertImages(to format: String, command: PendingCommand, snapshot: RightyConfig) {
+        let lang = snapshot.language
         let images = selectedURLs(command).filter { ToolboxCatalog.isImageURL($0) }
         guard !images.isEmpty else {
             AppLog.write("图片转换: 没有选中的图片")
             return
         }
         if format == "webp" && Self.findCWEBPTool() == nil {
-            let msg = "未检测到 cwebp 工具，请在终端执行：\nbrew install webp"
+            let msg = L10n.t(
+                "未检测到 cwebp 工具，请在终端执行：\nbrew install webp",
+                "cwebp is not installed. Run in Terminal:\nbrew install webp",
+                lang: lang
+            )
             AppLog.write("图片转换失败: 未安装 cwebp")
-            showErrorAlert(title: "转为 webp 失败", message: msg)
+            showErrorAlert(title: L10n.t("转为 webp 失败", "WebP Conversion Failed", lang: lang), message: msg)
             return
         }
         var failures: [String] = []
@@ -47,9 +55,16 @@ extension AppModel {
             }
         }
         if !failures.isEmpty {
-            showErrorAlert(title: "图片转换失败", message: failures.prefix(5).joined(separator: "\n"))
+            showErrorAlert(
+                title: L10n.t("图片转换失败", "Image Conversion Failed", lang: lang),
+                message: failures.prefix(5).joined(separator: "\n")
+            )
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
+            showHUD(
+                L10n.t("图片转换完成（\(images.count) 项）", "Converted \(images.count) image(s)", lang: lang),
+                snapshot: snapshot
+            )
         }
     }
 
@@ -64,6 +79,9 @@ extension AppModel {
 
     private func convertWithSips(_ source: URL, format: String, destination: URL, pixelSize: Int? = nil) throws {
         var args = ["-s", "format", format]
+        if format == "jpeg" {
+            args += ["-s", "formatOptions", "90"]
+        }
         if let pixelSize {
             args += ["-z", "\(pixelSize)", "\(pixelSize)"]
         }
@@ -72,13 +90,13 @@ extension AppModel {
         guard result.status == 0, FileManager.default.fileExists(atPath: destination.path) else {
             try? FileManager.default.removeItem(at: destination)
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw convertError(output.isEmpty ? "sips 转换失败" : output)
+            throw convertError(output.isEmpty ? "sips conversion failed" : output)
         }
     }
 
     private func convertWithCWEBP(_ source: URL, destination: URL) throws {
         guard let tool = Self.findCWEBPTool() else {
-            throw convertError("未安装 cwebp，可执行 brew install webp")
+            throw convertError("cwebp not installed (brew install webp)")
         }
         // cwebp 仅直接支持 png/jpg/jpeg/tiff/webp；遇到 HEIC/GIF/BMP/ICNS 等格式先用系统 sips 转为临时 PNG
         let nativeSupported: Set<String> = ["png", "jpg", "jpeg", "tif", "tiff", "webp"]
@@ -95,11 +113,65 @@ extension AppModel {
             inputURL = tmp
             tempPNG = tmp
         }
-        let result = Shell.run(tool, [inputURL.path, "-quiet", "-o", destination.path], timeout: 60)
+        let result = Shell.run(tool, ["-q", "88", inputURL.path, "-quiet", "-o", destination.path], timeout: 60)
         guard result.status == 0, FileManager.default.fileExists(atPath: destination.path) else {
             try? FileManager.default.removeItem(at: destination)
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw convertError(output.isEmpty ? "cwebp 转换失败" : output)
+            throw convertError(output.isEmpty ? "cwebp conversion failed" : output)
+        }
+    }
+
+    // 用 CoreGraphics 按等比缩放居中绘制正方形透明底 PNG，防止非 1:1 图片生成图标集时拉伸变形
+    private func renderSquareCGImage(from source: URL, pixelSize: Int) throws -> CGImage {
+        let cgImage: CGImage
+        if let src = CGImageSourceCreateWithURL(source as CFURL, nil),
+           let decoded = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+            cgImage = decoded
+        } else if let nsImage = NSImage(contentsOf: source),
+                  let rep = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            cgImage = rep
+        } else {
+            throw convertError("Unable to decode image: \(source.lastPathComponent)")
+        }
+
+        let srcW = cgImage.width
+        let srcH = cgImage.height
+        guard srcW > 0, srcH > 0,
+              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil,
+                  width: pixelSize,
+                  height: pixelSize,
+                  bitsPerComponent: 8,
+                  bytesPerRow: 0,
+                  space: colorSpace,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            throw convertError("Failed to create graphics context")
+        }
+
+        ctx.interpolationQuality = .high
+        let scale = CGFloat(pixelSize) / CGFloat(max(srcW, srcH))
+        let drawW = CGFloat(srcW) * scale
+        let drawH = CGFloat(srcH) * scale
+        let drawX = (CGFloat(pixelSize) - drawW) / 2
+        let drawY = (CGFloat(pixelSize) - drawH) / 2
+        ctx.draw(cgImage, in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
+
+        guard let out = ctx.makeImage() else {
+            throw convertError("Failed to render resized icon")
+        }
+        return out
+    }
+
+    private func writeAspectFitIconPNG(from source: URL, to destination: URL, pixelSize: Int) throws {
+        let cg = try renderSquareCGImage(from: source, pixelSize: pixelSize)
+        guard let dest = CGImageDestinationCreateWithURL(destination as CFURL, "public.png" as CFString, 1, nil) else {
+            throw convertError("Failed to create PNG destination")
+        }
+        CGImageDestinationAddImage(dest, cg, nil)
+        guard CGImageDestinationFinalize(dest) else {
+            throw convertError("Failed to write PNG: \(destination.lastPathComponent)")
         }
     }
 
@@ -118,7 +190,7 @@ extension AppModel {
         try fm.createDirectory(at: directory, withIntermediateDirectories: false)
         do {
             for entry in iconFiles() {
-                try convertWithSips(source, format: "png", destination: directory.appendingPathComponent(entry.name), pixelSize: entry.size)
+                try writeAspectFitIconPNG(from: source, to: directory.appendingPathComponent(entry.name), pixelSize: entry.size)
             }
         } catch {
             try? fm.removeItem(at: directory)
@@ -134,7 +206,7 @@ extension AppModel {
         let result = Shell.run("/usr/bin/iconutil", ["-c", "icns", temp.path, "-o", destination.path], timeout: 60)
         guard result.status == 0, fm.fileExists(atPath: destination.path) else {
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw convertError(output.isEmpty ? "iconutil 生成失败" : output)
+            throw convertError(output.isEmpty ? "iconutil failed" : output)
         }
     }
 
@@ -159,7 +231,7 @@ extension AppModel {
             ]
             let pixels = Set(specs.map(\.px)).sorted()
             for px in pixels {
-                try convertWithSips(source, format: "png", destination: destination.appendingPathComponent("icon-\(px).png"), pixelSize: px)
+                try writeAspectFitIconPNG(from: source, to: destination.appendingPathComponent("icon-\(px).png"), pixelSize: px)
             }
             let images: [[String: String]] = specs.map { spec in
                 [

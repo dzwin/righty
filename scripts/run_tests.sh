@@ -8,7 +8,9 @@ trap 'rm -f "$TMP_BIN"' EXIT
 echo "Compiling RightyCoreTests..."
 swiftc -parse-as-library \
   -framework AppKit \
+  -framework CryptoKit \
   -framework Foundation \
+  -framework ImageIO \
   -framework UniformTypeIdentifiers \
   "$ROOT_DIR"/Shared/*.swift \
   "$ROOT_DIR/Righty/Services/GarbledNameFixer.swift" \

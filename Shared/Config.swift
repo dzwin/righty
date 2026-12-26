@@ -76,6 +76,14 @@ struct CustomOpenApp: Codable, Identifiable, Hashable {
     }
 }
 
+enum AppLanguage: String, Codable, CaseIterable, Identifiable, Hashable {
+    case system
+    case zhHans
+    case en
+
+    var id: String { rawValue }
+}
+
 enum AppAppearance: String, Codable, CaseIterable, Identifiable, Hashable {
     case system
     case light
@@ -154,16 +162,17 @@ struct CloudMenuConfig: Codable, Equatable {
 }
 
 struct MenuGroupingConfig: Codable, Equatable {
-    var mergeFileOperations: Bool = false
+    // 全新安装默认全部折叠，保持右键菜单清爽；旧配置缺失字段时按原先值兼容解码
+    var mergeFileOperations: Bool = true
     var mergeImageConversion: Bool = true
     var mergeOpenInApp: Bool = true
-    var mergeArchive: Bool = false
+    var mergeArchive: Bool = true
 
     init(
-        mergeFileOperations: Bool = false,
+        mergeFileOperations: Bool = true,
         mergeImageConversion: Bool = true,
         mergeOpenInApp: Bool = true,
-        mergeArchive: Bool = false
+        mergeArchive: Bool = true
     ) {
         self.mergeFileOperations = mergeFileOperations
         self.mergeImageConversion = mergeImageConversion
@@ -260,8 +269,10 @@ struct RightyConfig: Codable, Equatable {
     var terminalOpenModes: [String: TerminalOpenMode]
     var copyRealPath: Bool
     var enableSoundFeedback: Bool
+    var showActionHUD: Bool
     var cloudMenu: CloudMenuConfig
     var appearance: AppAppearance
+    var language: AppLanguage
 
     static let defaultTerminalOpenModes: [String: TerminalOpenMode] = [
         "terminal": .newWindow,
@@ -270,6 +281,9 @@ struct RightyConfig: Codable, Equatable {
         "openWarp": .newTab,
         "openTabby": .newTab,
         "openHyper": .newTab,
+        "openKitty": .newTab,
+        "openWezTerm": .newTab,
+        "openAlacritty": .newTab,
     ]
 
     func terminalOpenMode(for key: String) -> TerminalOpenMode {
@@ -301,8 +315,10 @@ struct RightyConfig: Codable, Equatable {
         terminalOpenModes: [String: TerminalOpenMode] = RightyConfig.defaultTerminalOpenModes,
         copyRealPath: Bool = false,
         enableSoundFeedback: Bool = false,
+        showActionHUD: Bool = true,
         cloudMenu: CloudMenuConfig = CloudMenuConfig(),
-        appearance: AppAppearance = .system
+        appearance: AppAppearance = .system,
+        language: AppLanguage = .system
     ) {
         self.commonDirs = commonDirs
         self.newFileTypes = newFileTypes
@@ -328,8 +344,10 @@ struct RightyConfig: Codable, Equatable {
         self.terminalOpenModes = terminalOpenModes
         self.copyRealPath = copyRealPath
         self.enableSoundFeedback = enableSoundFeedback
+        self.showActionHUD = showActionHUD
         self.cloudMenu = cloudMenu
         self.appearance = appearance
+        self.language = language
     }
 
     static func defaultSendToDirs() -> [CommonDir] {
@@ -348,7 +366,7 @@ struct RightyConfig: Codable, Equatable {
         case enableCopyToMenu, enableMoveToMenu, copyToDirs, moveToDirs
         case enableFileIconMenu, folderIcons, customOpenApps, menuGrouping, hideFilesWhenCutting
         case autoRenameCreatedFile, showMenuBarIcon, diskScope, blacklistedDirs
-        case terminalOpenModes, copyRealPath, enableSoundFeedback, cloudMenu, appearance
+        case terminalOpenModes, copyRealPath, enableSoundFeedback, showActionHUD, cloudMenu, appearance, language
     }
 
     init(from decoder: Decoder) throws {
@@ -368,7 +386,7 @@ struct RightyConfig: Codable, Equatable {
         enableFileIconMenu = (try? container.decodeIfPresent(Bool.self, forKey: .enableFileIconMenu)) ?? true
         folderIcons = (try? container.decodeIfPresent([FolderIconItem].self, forKey: .folderIcons)) ?? BuiltinFolderIcons.defaultItems
         customOpenApps = (try? container.decodeIfPresent([CustomOpenApp].self, forKey: .customOpenApps)) ?? []
-        menuGrouping = (try? container.decodeIfPresent(MenuGroupingConfig.self, forKey: .menuGrouping)) ?? MenuGroupingConfig()
+        menuGrouping = (try? container.decodeIfPresent(MenuGroupingConfig.self, forKey: .menuGrouping)) ?? MenuGroupingConfig(mergeFileOperations: false, mergeImageConversion: true, mergeOpenInApp: true, mergeArchive: false)
         hideFilesWhenCutting = (try? container.decodeIfPresent(Bool.self, forKey: .hideFilesWhenCutting)) ?? false
         autoRenameCreatedFile = (try? container.decodeIfPresent(Bool.self, forKey: .autoRenameCreatedFile)) ?? false
         showMenuBarIcon = (try? container.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon)) ?? true
@@ -377,8 +395,10 @@ struct RightyConfig: Codable, Equatable {
         terminalOpenModes = (try? container.decodeIfPresent([String: TerminalOpenMode].self, forKey: .terminalOpenModes)) ?? RightyConfig.defaultTerminalOpenModes
         copyRealPath = (try? container.decodeIfPresent(Bool.self, forKey: .copyRealPath)) ?? false
         enableSoundFeedback = (try? container.decodeIfPresent(Bool.self, forKey: .enableSoundFeedback)) ?? false
+        showActionHUD = (try? container.decodeIfPresent(Bool.self, forKey: .showActionHUD)) ?? true
         cloudMenu = (try? container.decodeIfPresent(CloudMenuConfig.self, forKey: .cloudMenu)) ?? CloudMenuConfig()
         appearance = (try? container.decodeIfPresent(AppAppearance.self, forKey: .appearance)) ?? .system
+        language = (try? container.decodeIfPresent(AppLanguage.self, forKey: .language)) ?? .system
     }
 
     func encode(to encoder: Encoder) throws {
@@ -407,8 +427,10 @@ struct RightyConfig: Codable, Equatable {
         try container.encode(terminalOpenModes, forKey: .terminalOpenModes)
         try container.encode(copyRealPath, forKey: .copyRealPath)
         try container.encode(enableSoundFeedback, forKey: .enableSoundFeedback)
+        try container.encode(showActionHUD, forKey: .showActionHUD)
         try container.encode(cloudMenu, forKey: .cloudMenu)
         try container.encode(appearance, forKey: .appearance)
+        try container.encode(language, forKey: .language)
     }
 
     // 版本升级时补齐新增的内置项，保留用户原来的开关和排序
@@ -635,6 +657,28 @@ enum ConfigStore {
 
     static func load() -> RightyConfig {
         loadWithStatus().config
+    }
+
+    // 导入配置前做结构校验，防止误选非配置 JSON 覆盖现有设置
+    static func validateAndDecode(_ data: Data) throws -> RightyConfig {
+        let raw = try JSONSerialization.jsonObject(with: data)
+        guard let dict = raw as? [String: Any] else {
+            throw NSError(domain: "Righty", code: 1, userInfo: [NSLocalizedDescriptionKey: "JSON 根节点必须是对象"])
+        }
+        let knownKeys: Set<String> = [
+            "commonDirs", "newFileTypes", "toolboxItems", "showMenuIcons", "autoOpenCreatedFile",
+            "showCommonDirectoryMenu", "confirmPermanentDelete", "builtinTypesVersion",
+            "enableCopyToMenu", "enableMoveToMenu", "copyToDirs", "moveToDirs",
+            "enableFileIconMenu", "folderIcons", "customOpenApps", "menuGrouping", "hideFilesWhenCutting",
+            "autoRenameCreatedFile", "showMenuBarIcon", "diskScope", "blacklistedDirs",
+            "terminalOpenModes", "copyRealPath", "enableSoundFeedback", "showActionHUD",
+            "cloudMenu", "appearance", "language",
+        ]
+        guard !knownKeys.intersection(dict.keys).isEmpty else {
+            throw NSError(domain: "Righty", code: 2, userInfo: [NSLocalizedDescriptionKey: "未识别到 Righty 配置字段"])
+        }
+        let decoded = try JSONDecoder().decode(RightyConfig.self, from: data)
+        return decoded.mergingNewBuiltinTypes()
     }
 
     // 读取配置；JSON 损坏时先备份再回退默认配置，避免直接覆写丢失

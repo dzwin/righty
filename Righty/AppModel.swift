@@ -10,18 +10,27 @@ final class AppModel: ObservableObject {
     @Published var config: RightyConfig {
         didSet {
             guard !isReloadingConfig, config != oldValue else { return }
-            let notifyFinder = oldValue.diskScope != config.diskScope || oldValue.blacklistedDirs != config.blacklistedDirs
+            let notifyFinder = oldValue.diskScope != config.diskScope
+                || oldValue.blacklistedDirs != config.blacklistedDirs
+                || oldValue.language != config.language
             scheduleConfigSave(config, notifyFinder: notifyFinder)
             if oldValue.cloudMenu != config.cloudMenu {
                 refreshCloudMenuMonitor(promptIfNeeded: config.cloudMenu.isAnyEnabled)
             }
+            if oldValue.language != config.language {
+                refreshExtensionState()
+            }
         }
     }
-    @Published var extensionState: String = "已启用"
+    @Published var extensionEnabled: Bool = true
     @Published var isExtensionBusy: Bool = false
     @Published var lastMessage: String = ""
     @Published var launchAtLogin: Bool = false
     @Published var accessibilityGranted: Bool = CloudMenuMonitor.isAccessibilityGranted
+    @Published var fullDiskAccessGranted: Bool = false
+    @Published var activeBackgroundTasks: [(id: UUID, label: String)] = []
+    @Published var updateStatus: UpdateCheckResult?
+    @Published var isCheckingUpdate: Bool = false
     // 刷新外部工具、已装 App 和文件夹缓存的触发计数
     @Published var assetRefreshToken: Int = 0
 
@@ -33,13 +42,22 @@ final class AppModel: ObservableObject {
     // 扩展进程又由访达按需加载，靠 pgrep 猜会出现停用后仍显示“运行中”的情况。
     private let extensionEnabledKey = "extensionEnabled"
 
-    var extensionEnabled: Bool {
-        extensionState == "已启用"
+    var extensionState: String {
+        L10n.extensionStateLabel(enabled: extensionEnabled, lang: config.language)
     }
 
     let extensionBundleID = ConfigStore.extensionBundleID
     let savePanelDelegate = SavePanelDelegate()
+    // 轻量即时操作队列（新建、拷贝路径、打开终端等），不被压缩/解压阻塞
     let commandQueue = DispatchQueue(label: "com.dzwin.righty.commands", qos: .userInitiated)
+    // 耗时后台队列（压缩、解压、图片转换、递归授权），最多并行 2 项
+    let heavyCommandQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "com.dzwin.righty.heavyCommands"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 2
+        return queue
+    }()
     private let configSaveQueue = DispatchQueue(label: "com.dzwin.righty.configSave", qos: .utility)
     private var pendingConfigSaveWorkItem: DispatchWorkItem?
     private var pendingSaveConfig: RightyConfig?
@@ -62,6 +80,7 @@ final class AppModel: ObservableObject {
         refreshExtensionState()
         refreshLaunchAtLoginState()
         refreshAccessibilityState()
+        refreshFullDiskAccessState()
         cloudMenuMonitor = CloudMenuMonitor(model: self)
         cloudMenuMonitor?.update(config: loadedResult.config.cloudMenu)
         prewarmAssetsAndNotify(config: loadedResult.config)
@@ -132,6 +151,56 @@ final class AppModel: ObservableObject {
         configSaveQueue.sync {
             if let pending {
                 ConfigStore.save(pending)
+            }
+        }
+    }
+
+    func notifyFinderCacheRefresh() {
+        postConfigChangedNotification()
+    }
+
+    func beginBackgroundTask(_ label: String) -> UUID {
+        let id = UUID()
+        DispatchQueue.main.async {
+            self.activeBackgroundTasks.append((id: id, label: label))
+        }
+        return id
+    }
+
+    func endBackgroundTask(_ id: UUID) {
+        DispatchQueue.main.async {
+            self.activeBackgroundTasks.removeAll { $0.id == id }
+        }
+    }
+
+    func showHUD(
+        _ message: String,
+        systemImage: String = "checkmark.circle.fill",
+        style: ActionHUDPresenter.Style = .success,
+        duration: TimeInterval = 1.6,
+        snapshot: RightyConfig? = nil
+    ) {
+        let cfg = snapshot ?? config
+        ActionHUDPresenter.shared.show(
+            message: message,
+            systemImage: systemImage,
+            style: style,
+            duration: duration,
+            appearance: cfg.appearance,
+            enabled: cfg.showActionHUD
+        )
+    }
+
+    func refreshFullDiskAccessState() {
+        DispatchQueue.global(qos: .utility).async {
+            let tccPath = "/Library/Application Support/com.apple.TCC/TCC.db"
+            let safariDir = ConfigStore.realHomeDirectory + "/Library/Safari"
+            let hasAccess = FileManager.default.isReadableFile(atPath: tccPath)
+                || ((try? FileManager.default.contentsOfDirectory(atPath: safariDir)) != nil)
+            DispatchQueue.main.async {
+                if self.fullDiskAccessGranted != hasAccess {
+                    self.fullDiskAccessGranted = hasAccess
+                }
             }
         }
     }
@@ -221,8 +290,14 @@ final class AppModel: ObservableObject {
 
     func executeCommandDirectly(_ command: PendingCommand) {
         let snapshot = config
-        commandQueue.async { [weak self] in
-            self?.execute(command, snapshot: snapshot)
+        if isHeavyCommand(command) {
+            heavyCommandQueue.addOperation { [weak self] in
+                self?.execute(command, snapshot: snapshot)
+            }
+        } else {
+            commandQueue.async { [weak self] in
+                self?.execute(command, snapshot: snapshot)
+            }
         }
     }
 
@@ -231,6 +306,7 @@ final class AppModel: ObservableObject {
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
+        let lang = config.language
         do {
             if enabled {
                 try SMAppService.mainApp.register()
@@ -242,14 +318,22 @@ final class AppModel: ObservableObject {
         } catch {
             refreshLaunchAtLoginState()
             AppLog.writeAsync("设置开机自动启动失败: \(error.localizedDescription)")
-            showErrorAlert(title: "设置开机自动启动失败", message: "请确保「小右键.app」位于 /Applications 目录后重试。\n\(error.localizedDescription)")
+            showErrorAlert(
+                title: L10n.t("设置开机自动启动失败", "Failed to Update Login Item", lang: lang),
+                message: L10n.t(
+                    "请确保「Righty.app」位于 /Applications 目录后重试。\n\(error.localizedDescription)",
+                    "Make sure Righty.app is placed in /Applications and try again.\n\(error.localizedDescription)",
+                    lang: lang
+                )
+            )
         }
     }
 
     private func autoEnableIfNeeded() {
         guard !UserDefaults.standard.bool(forKey: "didAutoEnableExtension") else { return }
         UserDefaults.standard.set(true, forKey: "didAutoEnableExtension")
-        enableExtension()
+        // 首次启动仅静默注册并启用扩展，不主动 killall Finder 打断用户当前操作
+        enableExtension(restartFinder: false)
     }
 
     // MARK: - 事件监听
@@ -282,6 +366,7 @@ final class AppModel: ObservableObject {
             self.refreshExtensionState()
             self.refreshLaunchAtLoginState()
             self.refreshAccessibilityState()
+            self.refreshFullDiskAccessState()
             self.reclaimAbandonedCutFilesIfNeeded()
             UIAssetCache.shared.invalidateDynamicStatus()
             self.prewarmAssetsAndNotify(config: self.config)
@@ -314,7 +399,7 @@ final class AppModel: ObservableObject {
             alert.alertStyle = .warning
             alert.messageText = title
             alert.informativeText = message
-            alert.addButton(withTitle: "好")
+            alert.addButton(withTitle: L10n.t("好", "OK", lang: self.config.language))
             NSApp.activate(ignoringOtherApps: true)
             alert.runModal()
         }
@@ -333,13 +418,14 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func confirmReset(title: String = "确认重置", message: String = "该页面内所有内容将会被重置为默认设置，确定继续吗？", action: () -> Void) {
+    func confirmReset(title: String? = nil, message: String? = nil, action: () -> Void) {
+        let lang = config.language
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = title
-        alert.informativeText = message
-        alert.addButton(withTitle: "重置")
-        alert.addButton(withTitle: "取消")
+        alert.messageText = title ?? L10n.t("确认重置", "Reset Settings", lang: lang)
+        alert.informativeText = message ?? L10n.t("该页面内所有内容将会被重置为默认设置，确定继续吗？", "All settings on this page will be restored to defaults. Continue?", lang: lang)
+        alert.addButton(withTitle: L10n.t("重置", "Reset", lang: lang))
+        alert.addButton(withTitle: L10n.t("取消", "Cancel", lang: lang))
         if let first = alert.buttons.first {
             first.hasDestructiveAction = true
         }
@@ -358,6 +444,20 @@ final class AppModel: ObservableObject {
 
     // MARK: - 命令派发
 
+    private static let heavyToolboxKeys: Set<String> = [
+        "compressZip", "compressZipDelete", "compress7z", "compress7zDelete",
+        "compressTarGz", "compressEncrypted", "compressSeparateZip", "compressSeparate7z",
+        "decompressHere", "decompressToFolder", "decompressHereDelete", "decompressToFolderDelete",
+        "convertWebP", "convertHEIC", "convertJPG", "convertPNG",
+        "convertICNS", "convertMacIconset", "convertIOSIconset",
+        "grantWrite",
+    ]
+
+    private func isHeavyCommand(_ command: PendingCommand) -> Bool {
+        guard command.action == .toolbox, let key = command.toolboxKey else { return false }
+        return Self.heavyToolboxKeys.contains(key)
+    }
+
     private func processPendingCommands() {
         let snapshot = config
         commandQueue.async { [weak self] in
@@ -365,7 +465,13 @@ final class AppModel: ObservableObject {
             let commands = ConfigStore.drainCommands()
             guard !commands.isEmpty else { return }
             for command in commands {
-                self.execute(command, snapshot: snapshot)
+                if self.isHeavyCommand(command) {
+                    self.heavyCommandQueue.addOperation { [weak self] in
+                        self?.execute(command, snapshot: snapshot)
+                    }
+                } else {
+                    self.execute(command, snapshot: snapshot)
+                }
             }
         }
     }
@@ -440,6 +546,14 @@ final class AppModel: ObservableObject {
             openInApp(descriptor, command: command, snapshot: snapshot)
             return
         }
+        let lang = snapshot.language
+        func runTracked(_ zh: String, _ en: String, hudIcon: String, _ work: () -> Void) {
+            let label = L10n.t(zh, en, lang: lang)
+            let token = beginBackgroundTask(label)
+            showHUD(label, systemImage: hudIcon, style: .progress, duration: 2.0, snapshot: snapshot)
+            defer { endBackgroundTask(token) }
+            work()
+        }
         switch key {
         case "fileInfo": showFileInfo(command, snapshot: snapshot)
         case "shortcutDesktop": makeDesktopShortcuts(command, snapshot: snapshot)
@@ -451,7 +565,10 @@ final class AppModel: ObservableObject {
         case "copyPath": copyPath(command, snapshot: snapshot)
         case "addCommonDir": addCommonDirectory(command, snapshot: snapshot)
         case "permanentDelete": confirmAndDelete(command, snapshot: snapshot)
-        case "grantWrite": grantWritePermission(command, snapshot: snapshot)
+        case "grantWrite":
+            runTracked("正在授予写入权限…", "Granting write permission…", hudIcon: "lock.open.fill") {
+                grantWritePermission(command, snapshot: snapshot)
+            }
         case "toggleLock": toggleLock(command, snapshot: snapshot)
         case "toggleFileExtension": toggleFileExtensions(command, snapshot: snapshot)
         case "hideAll": setAllHidden(true, command: command, snapshot: snapshot)
@@ -459,29 +576,83 @@ final class AppModel: ObservableObject {
         case "hideSelected": setSelectedHidden(true, command: command, snapshot: snapshot)
         case "unhideSelected": setSelectedHidden(false, command: command, snapshot: snapshot)
         case "setAsWallpaper": setAsWallpaper(command, snapshot: snapshot)
-        case "printFiles": printSelectedFiles(command)
+        case "printFiles": printSelectedFiles(command, snapshot: snapshot)
         case "fixGarbledFilename": fixGarbledFilenames(command, snapshot: snapshot)
         case "generateQRCode": showQRCode(command, snapshot: snapshot)
-        case "convertWebP": convertImages(to: "webp", command: command, snapshot: snapshot)
-        case "convertHEIC": convertImages(to: "heic", command: command, snapshot: snapshot)
-        case "convertJPG": convertImages(to: "jpg", command: command, snapshot: snapshot)
-        case "convertPNG": convertImages(to: "png", command: command, snapshot: snapshot)
-        case "convertICNS": convertImages(to: "icns", command: command, snapshot: snapshot)
-        case "convertMacIconset": convertImages(to: "iconset", command: command, snapshot: snapshot)
-        case "convertIOSIconset": convertImages(to: "appiconset", command: command, snapshot: snapshot)
+        case "convertWebP":
+            runTracked("正在转为 WebP…", "Converting to WebP…", hudIcon: "photo.on.rectangle.angled") {
+                convertImages(to: "webp", command: command, snapshot: snapshot)
+            }
+        case "convertHEIC":
+            runTracked("正在转为 HEIC…", "Converting to HEIC…", hudIcon: "photo.on.rectangle.angled") {
+                convertImages(to: "heic", command: command, snapshot: snapshot)
+            }
+        case "convertJPG":
+            runTracked("正在转为 JPG…", "Converting to JPG…", hudIcon: "photo.on.rectangle.angled") {
+                convertImages(to: "jpg", command: command, snapshot: snapshot)
+            }
+        case "convertPNG":
+            runTracked("正在转为 PNG…", "Converting to PNG…", hudIcon: "photo.on.rectangle.angled") {
+                convertImages(to: "png", command: command, snapshot: snapshot)
+            }
+        case "convertICNS":
+            runTracked("正在生成 ICNS…", "Generating ICNS…", hudIcon: "app.badge") {
+                convertImages(to: "icns", command: command, snapshot: snapshot)
+            }
+        case "convertMacIconset":
+            runTracked("正在生成 Mac 图标集…", "Generating Mac iconset…", hudIcon: "square.grid.2x2") {
+                convertImages(to: "iconset", command: command, snapshot: snapshot)
+            }
+        case "convertIOSIconset":
+            runTracked("正在生成 iOS 图标集…", "Generating iOS iconset…", hudIcon: "square.grid.3x3") {
+                convertImages(to: "appiconset", command: command, snapshot: snapshot)
+            }
         case "terminal": openTerminal(command, snapshot: snapshot)
-        case "compressZip": compressToZip(command, deleteOriginal: false, snapshot: snapshot)
-        case "compressZipDelete": compressToZip(command, deleteOriginal: true, snapshot: snapshot)
-        case "compress7z": compressTo7z(command, deleteOriginal: false, snapshot: snapshot)
-        case "compress7zDelete": compressTo7z(command, deleteOriginal: true, snapshot: snapshot)
-        case "compressTarGz": compressToTarGz(command, snapshot: snapshot)
+        case "compressZip":
+            runTracked("正在压缩为 ZIP…", "Compressing to ZIP…", hudIcon: "archivebox.fill") {
+                compressToZip(command, deleteOriginal: false, snapshot: snapshot)
+            }
+        case "compressZipDelete":
+            runTracked("正在压缩为 ZIP…", "Compressing to ZIP…", hudIcon: "archivebox.fill") {
+                compressToZip(command, deleteOriginal: true, snapshot: snapshot)
+            }
+        case "compress7z":
+            runTracked("正在压缩为 7z…", "Compressing to 7z…", hudIcon: "archivebox.fill") {
+                compressTo7z(command, deleteOriginal: false, snapshot: snapshot)
+            }
+        case "compress7zDelete":
+            runTracked("正在压缩为 7z…", "Compressing to 7z…", hudIcon: "archivebox.fill") {
+                compressTo7z(command, deleteOriginal: true, snapshot: snapshot)
+            }
+        case "compressTarGz":
+            runTracked("正在压缩为 tar.gz…", "Compressing to tar.gz…", hudIcon: "archivebox.fill") {
+                compressToTarGz(command, snapshot: snapshot)
+            }
         case "compressEncrypted": compressEncrypted(command, snapshot: snapshot)
-        case "compressSeparateZip": compressToSeparateZips(command, snapshot: snapshot)
-        case "compressSeparate7z": compressToSeparate7z(command, snapshot: snapshot)
-        case "decompressHere": decompressArchives(command, forceSubfolder: false, deleteOriginal: false, snapshot: snapshot)
-        case "decompressToFolder": decompressArchives(command, forceSubfolder: true, deleteOriginal: false, snapshot: snapshot)
-        case "decompressHereDelete": decompressArchives(command, forceSubfolder: false, deleteOriginal: true, snapshot: snapshot)
-        case "decompressToFolderDelete": decompressArchives(command, forceSubfolder: true, deleteOriginal: true, snapshot: snapshot)
+        case "compressSeparateZip":
+            runTracked("正在批量压缩为 ZIP…", "Compressing each to ZIP…", hudIcon: "archivebox.fill") {
+                compressToSeparateZips(command, snapshot: snapshot)
+            }
+        case "compressSeparate7z":
+            runTracked("正在批量压缩为 7z…", "Compressing each to 7z…", hudIcon: "archivebox.fill") {
+                compressToSeparate7z(command, snapshot: snapshot)
+            }
+        case "decompressHere":
+            runTracked("正在解压…", "Extracting…", hudIcon: "archivebox") {
+                decompressArchives(command, forceSubfolder: false, deleteOriginal: false, snapshot: snapshot)
+            }
+        case "decompressToFolder":
+            runTracked("正在解压…", "Extracting…", hudIcon: "archivebox") {
+                decompressArchives(command, forceSubfolder: true, deleteOriginal: false, snapshot: snapshot)
+            }
+        case "decompressHereDelete":
+            runTracked("正在解压…", "Extracting…", hudIcon: "archivebox") {
+                decompressArchives(command, forceSubfolder: false, deleteOriginal: true, snapshot: snapshot)
+            }
+        case "decompressToFolderDelete":
+            runTracked("正在解压…", "Extracting…", hudIcon: "archivebox") {
+                decompressArchives(command, forceSubfolder: true, deleteOriginal: true, snapshot: snapshot)
+            }
         default:
             AppLog.write("工具箱: 未实现的动作 \(key)")
         }
@@ -573,33 +744,34 @@ final class AppModel: ObservableObject {
             }
             let remembered = UserDefaults.standard.object(forKey: self.extensionEnabledKey) as? Bool ?? true
             let enabled = detected ?? remembered
-            DispatchQueue.main.async { self.extensionState = enabled ? "已启用" : "未启用" }
+            DispatchQueue.main.async { self.extensionEnabled = enabled }
         }
     }
 
-    func enableExtension() {
+    func enableExtension(restartFinder: Bool = true) {
         guard !isExtensionBusy else { return }
         isExtensionBusy = true
         let appex = extensionBundlePath
         let bundleID = extensionBundleID
+        let lang = config.language
         DispatchQueue.global().async {
             _ = Shell.run("/usr/bin/pluginkit", ["-a", appex], timeout: 15)
             let use = Shell.run("/usr/bin/pluginkit", ["-e", "use", "-i", bundleID], timeout: 15)
             let ok = use.status == 0
             AppLog.write("启用扩展: status=\(use.status) out=\(use.output.trimmingCharacters(in: .whitespacesAndNewlines))")
-            if ok {
+            if ok && restartFinder {
                 _ = Shell.run("/usr/bin/killall", ["Finder"], timeout: 10)
             }
             DispatchQueue.main.async {
                 self.isExtensionBusy = false
                 if ok {
                     UserDefaults.standard.set(true, forKey: self.extensionEnabledKey)
-                    self.extensionState = "已启用"
+                    self.extensionEnabled = true
                 }
                 let output = use.output.trimmingCharacters(in: .whitespacesAndNewlines)
                 self.lastMessage = ok
-                    ? (output.isEmpty ? "已启用访达扩展。" : output)
-                    : (output.isEmpty ? "启用失败，请查看日志。" : output)
+                    ? (output.isEmpty ? L10n.t("已启用访达扩展。", "Finder extension enabled.", lang: lang) : output)
+                    : (output.isEmpty ? L10n.t("启用失败，请查看日志。", "Failed to enable extension. Check log.txt.", lang: lang) : output)
             }
         }
     }
@@ -608,6 +780,7 @@ final class AppModel: ObservableObject {
         guard !isExtensionBusy else { return }
         isExtensionBusy = true
         let bundleID = extensionBundleID
+        let lang = config.language
         DispatchQueue.global().async {
             let result = Shell.run("/usr/bin/pluginkit", ["-e", "ignore", "-i", bundleID], timeout: 15)
             let ok = result.status == 0
@@ -616,12 +789,12 @@ final class AppModel: ObservableObject {
                 self.isExtensionBusy = false
                 if ok {
                     UserDefaults.standard.set(false, forKey: self.extensionEnabledKey)
-                    self.extensionState = "未启用"
+                    self.extensionEnabled = false
                 }
                 let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
                 self.lastMessage = ok
-                    ? (output.isEmpty ? "已停用访达扩展，重启访达后完全生效。" : output)
-                    : (output.isEmpty ? "停用失败，请查看日志。" : output)
+                    ? (output.isEmpty ? L10n.t("已停用访达扩展，重启访达后完全生效。", "Extension disabled. Restart Finder to apply.", lang: lang) : output)
+                    : (output.isEmpty ? L10n.t("停用失败，请查看日志。", "Failed to disable extension. Check log.txt.", lang: lang) : output)
             }
         }
     }
@@ -874,6 +1047,102 @@ final class AppModel: ObservableObject {
     func clearTemplate(for id: UUID) {
         if let index = config.newFileTypes.firstIndex(where: { $0.id == id }) {
             config.newFileTypes[index].templatePath = nil
+        }
+    }
+
+    func exportConfigViaPanel() {
+        NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
+        let lang = config.language
+        let panel = NSSavePanel()
+        panel.title = L10n.t("导出配置", "Export Configuration", lang: lang)
+        panel.nameFieldStringValue = "righty-config.json"
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(config)
+            try data.write(to: url, options: .atomic)
+            showHUD(L10n.t("已导出配置", "Configuration Exported", lang: lang))
+        } catch {
+            showErrorAlert(
+                title: L10n.t("导出配置失败", "Export Failed", lang: lang),
+                message: error.localizedDescription
+            )
+        }
+    }
+
+    func importConfigViaPanel() {
+        NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
+        let lang = config.language
+        let panel = NSOpenPanel()
+        panel.title = L10n.t("导入配置", "Import Configuration", lang: lang)
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = try Data(contentsOf: url)
+            let imported = try ConfigStore.validateAndDecode(data)
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = L10n.t("确认导入配置", "Replace Current Configuration?", lang: lang)
+            alert.informativeText = L10n.t(
+                "当前设置将被替换为「\(url.lastPathComponent)」中的配置，确定继续吗？",
+                "Your current settings will be replaced with \"\(url.lastPathComponent)\". Continue?",
+                lang: lang
+            )
+            alert.addButton(withTitle: L10n.t("导入", "Import", lang: lang))
+            alert.addButton(withTitle: L10n.t("取消", "Cancel", lang: lang))
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            config = imported
+            flushPendingConfigSave()
+            ConfigStore.save(imported)
+            postConfigChangedNotification()
+            UIAssetCache.shared.invalidateDynamicStatus()
+            prewarmAssetsAndNotify(config: imported)
+            showHUD(L10n.t("已导入配置", "Configuration Imported", lang: imported.language))
+        } catch {
+            showErrorAlert(
+                title: L10n.t("导入配置失败", "Import Failed", lang: lang),
+                message: error.localizedDescription
+            )
+        }
+    }
+
+    func checkForUpdates(presentAlert: Bool = false) {
+        guard !isCheckingUpdate else { return }
+        let lang = config.language
+        isCheckingUpdate = true
+        updateStatus = nil
+        UpdateChecker.checkLatest(currentVersion: rightyVersion, lang: lang) { [weak self] result in
+            guard let self else { return }
+            self.isCheckingUpdate = false
+            self.updateStatus = result
+            guard presentAlert else { return }
+            let alert = NSAlert()
+            switch result {
+            case .upToDate(let ver):
+                alert.alertStyle = .informational
+                alert.messageText = L10n.t("已是最新版本", "You're Up to Date", lang: lang)
+                alert.informativeText = L10n.t("当前小右键 v\(ver) 已是最新发布版本。", "Righty v\(ver) is the latest release.", lang: lang)
+                alert.addButton(withTitle: L10n.t("好", "OK", lang: lang))
+                NSApp.activate(ignoringOtherApps: true)
+                alert.runModal()
+            case .updateAvailable(let ver, let urlStr):
+                alert.alertStyle = .informational
+                alert.messageText = L10n.t("发现新版本 \(ver)", "Update Available: \(ver)", lang: lang)
+                alert.informativeText = L10n.t("当前版本为 v\(rightyVersion)，是否前往 GitHub Releases 下载更新？", "You are running v\(rightyVersion). Open GitHub Releases to download?", lang: lang)
+                alert.addButton(withTitle: L10n.t("前往下载", "Open Releases", lang: lang))
+                alert.addButton(withTitle: L10n.t("稍后", "Later", lang: lang))
+                NSApp.activate(ignoringOtherApps: true)
+                if alert.runModal() == .alertFirstButtonReturn {
+                    openExternal(urlStr)
+                }
+            case .failed(let msg):
+                self.showErrorAlert(title: L10n.t("检查更新失败", "Update Check Failed", lang: lang), message: msg)
+            }
         }
     }
 

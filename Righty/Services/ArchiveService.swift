@@ -123,9 +123,10 @@ extension AppModel {
             }
         }
         if !failures.isEmpty {
-            showErrorAlert(title: "压缩为 zip 失败", message: failures.prefix(5).joined(separator: "\n"))
+            showErrorAlert(title: L10n.t("压缩为 zip 失败", "ZIP Compression Failed", lang: snapshot.language), message: failures.prefix(5).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
+            showHUD(L10n.t("已压缩为 ZIP", "ZIP Archive Created", lang: snapshot.language), systemImage: "archivebox.fill", snapshot: snapshot)
         }
     }
 
@@ -146,9 +147,10 @@ extension AppModel {
             }
         }
         if !failures.isEmpty {
-            showErrorAlert(title: "压缩到单独的 zip 失败", message: failures.prefix(5).joined(separator: "\n"))
+            showErrorAlert(title: L10n.t("压缩到单独的 zip 失败", "ZIP Compression Failed", lang: snapshot.language), message: failures.prefix(5).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
+            showHUD(L10n.t("已生成 \(all.count) 个 ZIP 包", "Created \(all.count) ZIP Archive(s)", lang: snapshot.language), systemImage: "archivebox.fill", snapshot: snapshot)
         }
     }
 
@@ -178,9 +180,10 @@ extension AppModel {
             }
         }
         if !failures.isEmpty {
-            showErrorAlert(title: "压缩到单独的 7z 失败", message: failures.prefix(5).joined(separator: "\n"))
+            showErrorAlert(title: L10n.t("压缩到单独的 7z 失败", "7z Compression Failed", lang: snapshot.language), message: failures.prefix(5).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
+            showHUD(L10n.t("已生成 \(all.count) 个 7z 包", "Created \(all.count) 7z Archive(s)", lang: snapshot.language), systemImage: "archivebox.fill", snapshot: snapshot)
         }
     }
 
@@ -235,9 +238,10 @@ extension AppModel {
             }
         }
         if !failures.isEmpty {
-            showErrorAlert(title: "压缩为 7z 失败", message: failures.prefix(5).joined(separator: "\n"))
+            showErrorAlert(title: L10n.t("压缩为 7z 失败", "7z Compression Failed", lang: snapshot.language), message: failures.prefix(5).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
+            showHUD(L10n.t("已压缩为 7z", "7z Archive Created", lang: snapshot.language), systemImage: "archivebox.fill", snapshot: snapshot)
         }
     }
 
@@ -266,9 +270,10 @@ extension AppModel {
             }
         }
         if !failures.isEmpty {
-            showErrorAlert(title: "压缩为 tar.gz 失败", message: failures.prefix(5).joined(separator: "\n"))
+            showErrorAlert(title: L10n.t("压缩为 tar.gz 失败", "tar.gz Compression Failed", lang: snapshot.language), message: failures.prefix(5).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
+            showHUD(L10n.t("已压缩为 tar.gz", "tar.gz Archive Created", lang: snapshot.language), systemImage: "archivebox.fill", snapshot: snapshot)
         }
     }
 
@@ -332,7 +337,11 @@ extension AppModel {
             let use7z = formatPopup.indexOfSelectedItem == 1 && has7z
             let deleteOriginal = deleteCheck.state == .on
 
-            self.commandQueue.async {
+            self.heavyCommandQueue.addOperation {
+                let label = L10n.t("正在加密压缩…", "Creating encrypted archive…", lang: snapshot.language)
+                let token = self.beginBackgroundTask(label)
+                self.showHUD(label, systemImage: "lock.doc.fill", style: .progress, duration: 2.0, snapshot: snapshot)
+                defer { self.endBackgroundTask(token) }
                 if use7z {
                     self.compressTo7z(command, password: password, deleteOriginal: deleteOriginal, snapshot: snapshot)
                 } else {
@@ -373,9 +382,10 @@ extension AppModel {
             }
         }
         if !failures.isEmpty {
-            showErrorAlert(title: "加密压缩失败", message: failures.prefix(5).joined(separator: "\n"))
+            showErrorAlert(title: L10n.t("加密压缩失败", "Encrypted Compression Failed", lang: snapshot.language), message: failures.prefix(5).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
+            showHUD(L10n.t("已生成加密 ZIP", "Encrypted ZIP Created", lang: snapshot.language), systemImage: "lock.doc.fill", snapshot: snapshot)
         }
     }
 
@@ -413,9 +423,10 @@ extension AppModel {
             }
         }
         if !failures.isEmpty {
-            showErrorAlert(title: "解压失败", message: failures.prefix(5).joined(separator: "\n"))
+            showErrorAlert(title: L10n.t("解压失败", "Extraction Failed", lang: snapshot.language), message: failures.prefix(5).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
+            showHUD(L10n.t("解压完成（\(archives.count) 项）", "Extracted \(archives.count) archive(s)", lang: snapshot.language), systemImage: "archivebox.fill", snapshot: snapshot)
         }
     }
 

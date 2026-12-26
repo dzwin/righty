@@ -10,118 +10,19 @@ extension AppModel {
 
     // MARK: - 文件信息
 
-    private func quickFolderSizeSummary(for directory: URL, maxItems: Int = 3000) -> String {
-        let fm = FileManager.default
-        guard let enumerator = fm.enumerator(
-            at: directory,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-            options: []
-        ) else {
-            return "—"
-        }
-        var totalBytes: Int64 = 0
-        var count = 0
-        var truncated = false
-        for case let fileURL as URL in enumerator {
-            count += 1
-            if count > maxItems {
-                truncated = true
-                break
-            }
-            if let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-               values.isRegularFile == true,
-               let size = values.fileSize {
-                totalBytes += Int64(size)
-            }
-        }
-        let bcf = ByteCountFormatter()
-        let sizeText = bcf.string(fromByteCount: totalBytes)
-        return truncated ? "约 \(sizeText)+（超过 \(maxItems) 项）" : "\(sizeText)（\(count) 项）"
-    }
-
-    private func imagePixelDimensions(for url: URL) -> String? {
-        guard ToolboxCatalog.isImageURL(url),
-              let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
-              let w = props[kCGImagePropertyPixelWidth] as? Int,
-              let h = props[kCGImagePropertyPixelHeight] as? Int else {
-            return nil
-        }
-        return "\(w) × \(h) px"
-    }
-
     func showFileInfo(_ command: PendingCommand, snapshot: RightyConfig) {
         let urls = selectedURLs(command)
         guard !urls.isEmpty else {
             AppLog.write("文件信息: 没有选中项")
             return
         }
-        let df = DateFormatter()
-        df.dateStyle = .medium
-        df.timeStyle = .short
-        let bcf = ByteCountFormatter()
-        var blocks: [String] = []
-        for url in urls.prefix(5) {
-            let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-            let fileType = attrs?[.type] as? FileAttributeType
-            let isSymlink = fileType == .typeSymbolicLink
-            let isPackage = (try? url.resourceValues(forKeys: [.isPackageKey]).isPackage) == true
-            let isDir = fileType == .typeDirectory && !isPackage
-            let sizeStr: String
-            if isSymlink {
-                let target = (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) ?? "未知目标"
-                sizeStr = "指向 → \(target)"
-            } else if isDir || isPackage {
-                sizeStr = quickFolderSizeSummary(for: url)
-            } else {
-                sizeStr = (attrs?[.size] as? NSNumber).map { bcf.string(fromByteCount: $0.int64Value) } ?? "-"
-            }
-            let kind: String
-            if isSymlink {
-                kind = "符号链接"
-            } else if isPackage {
-                kind = UTType(filenameExtension: url.pathExtension)?.localizedDescription ?? "包"
-            } else if isDir {
-                kind = "文件夹"
-            } else {
-                kind = UTType(filenameExtension: url.pathExtension)?.localizedDescription ?? "文件"
-            }
-            let modified = (attrs?[.modificationDate] as? Date).map { df.string(from: $0) } ?? "-"
-            let created = (attrs?[.creationDate] as? Date).map { df.string(from: $0) } ?? "-"
-            let hidden = (try? url.resourceValues(forKeys: [.isHiddenKey]).isHidden) ?? false
-            let locked = MenuModelBuilder.isLockedEntry(atPath: url.path)
-            var lines = [
-                url.lastPathComponent,
-                "类型：\(kind)",
-                "大小：\(sizeStr)",
-            ]
-            if let dim = imagePixelDimensions(for: url) {
-                lines.append("尺寸：\(dim)")
-            }
-            lines += [
-                "修改：\(modified)",
-                "创建：\(created)",
-                "状态：\(hidden ? "已隐藏" : "正常") · \(locked ? "已锁定" : "未锁定")",
-                "路径：\(url.path)",
-            ]
-            blocks.append(lines.joined(separator: "\n"))
-        }
-        if urls.count > 5 {
-            blocks.append("…另有 \(urls.count - 5) 项")
-        }
-        let text = blocks.joined(separator: "\n\n")
         AppLog.write("文件信息: \(AppLog.summarize(paths: urls.map(\.path)))")
-        DispatchQueue.main.async {
-            let alert = NSAlert()
-            alert.messageText = "文件信息"
-            alert.informativeText = text
-            alert.addButton(withTitle: "好")
-            alert.addButton(withTitle: "拷贝信息")
-            NSApp.activate(ignoringOtherApps: true)
-            if alert.runModal() == .alertSecondButtonReturn {
-                self.writePasteboardString(text)
-                self.playCompletionSoundIfEnabled(snapshot: snapshot)
-            }
+        FileInfoWindowPresenter.shared.show(
+            urls: urls,
+            appearance: snapshot.appearance,
+            language: snapshot.language
+        ) { [weak self] toast in
+            self?.showHUD(toast, snapshot: snapshot)
         }
     }
 
@@ -173,6 +74,10 @@ extension AppModel {
         guard !names.isEmpty else { return }
         writePasteboardString(names.joined(separator: "\n"))
         playCompletionSoundIfEnabled(snapshot: snapshot)
+        let msg = names.count == 1
+            ? L10n.t("已拷贝名称", "Name Copied", lang: snapshot.language)
+            : L10n.t("已拷贝 \(names.count) 项名称", "Copied \(names.count) Names", lang: snapshot.language)
+        showHUD(msg, systemImage: "doc.on.doc.fill", snapshot: snapshot)
         AppLog.write("拷贝名称: \(AppLog.summarize(paths: names))")
     }
 
@@ -183,7 +88,7 @@ extension AppModel {
         }
         guard !paths.isEmpty else {
             AppLog.write("拷贝路径失败: 无目标")
-            showErrorAlert(title: "拷贝路径失败", message: "无法确定当前访达目录，请确认已允许小右键控制访达。")
+            showErrorAlert(title: L10n.t("拷贝路径失败", "Copy Path Failed", lang: snapshot.language), message: L10n.t("无法确定当前访达目录，请确认已允许小右键控制访达。", "Unable to determine active Finder folder. Allow Automation access to Finder.", lang: snapshot.language))
             return
         }
         if snapshot.copyRealPath {
@@ -191,13 +96,17 @@ extension AppModel {
         }
         writePasteboardString(paths.joined(separator: "\n"))
         playCompletionSoundIfEnabled(snapshot: snapshot)
+        let msg = paths.count == 1
+            ? L10n.t("已拷贝路径", "Path Copied", lang: snapshot.language)
+            : L10n.t("已拷贝 \(paths.count) 项路径", "Copied \(paths.count) Paths", lang: snapshot.language)
+        showHUD(msg, systemImage: "link", snapshot: snapshot)
         AppLog.write("拷贝路径(real=\(snapshot.copyRealPath)): \(AppLog.summarize(paths: paths))")
     }
 
     func addCommonDirectory(_ command: PendingCommand, snapshot: RightyConfig) {
         guard let directory = resolveWorkDirectory(command) else {
             AppLog.write("添加到常用目录失败: 无法确定目录")
-            showErrorAlert(title: "添加到常用目录失败", message: "无法确定当前访达目录，请确认已允许小右键控制访达。")
+            showErrorAlert(title: L10n.t("添加到常用目录失败", "Failed to Add Favorite", lang: snapshot.language), message: L10n.t("无法确定当前访达目录，请确认已允许小右键控制访达。", "Unable to determine active Finder folder. Allow Automation access to Finder.", lang: snapshot.language))
             return
         }
         let path = directory.path
@@ -207,10 +116,12 @@ extension AppModel {
             if self.config.commonDirs.contains(where: { MenuModelBuilder.normalizedPath($0.path).lowercased() == normalizedKey }) {
                 AppLog.writeAsync("添加到常用目录: 已存在 \(path)")
                 self.beep()
+                self.showHUD(L10n.t("已在常用目录中", "Already in Favorites", lang: snapshot.language), systemImage: "star.fill", style: .warning, snapshot: snapshot)
                 return
             }
             self.config.commonDirs.append(CommonDir(name: name.isEmpty ? path : name, path: path))
             self.playCompletionSoundIfEnabled(snapshot: snapshot)
+            self.showHUD(L10n.t("已添加到常用目录", "Added to Favorites", lang: snapshot.language), systemImage: "star.fill", snapshot: snapshot)
             AppLog.writeAsync("添加到常用目录: \(path)")
         }
     }
@@ -417,6 +328,10 @@ extension AppModel {
             return false
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
+            let msg = isMove
+                ? L10n.t("已移动 \(urls.count) 项", "Moved \(urls.count) item(s)", lang: snapshot.language)
+                : L10n.t("已复制 \(urls.count) 项", "Copied \(urls.count) item(s)", lang: snapshot.language)
+            showHUD(msg, systemImage: isMove ? "arrow.right.doc.on.clipboard" : "doc.on.doc.fill", snapshot: snapshot)
             return true
         }
     }
@@ -470,6 +385,11 @@ extension AppModel {
         } else {
             stopCutHiddenMonitor()
         }
+        showHUD(
+            L10n.t("已剪切 \(paths.count) 项", "Cut \(paths.count) item(s)", lang: snapshot.language),
+            systemImage: "scissors",
+            snapshot: snapshot
+        )
         AppLog.write("剪切: \(AppLog.summarize(paths: paths)) hide=\(shouldHide) changeCount=\(changeCount)")
     }
 
@@ -600,9 +520,10 @@ extension AppModel {
             }
         }
         if !failures.isEmpty {
-            showErrorAlert(title: "授予写入权限失败", message: failures.prefix(5).joined(separator: "\n"))
+            showErrorAlert(title: L10n.t("授予写入权限失败", "Grant Write Permission Failed", lang: snapshot.language), message: failures.prefix(5).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
+            showHUD(L10n.t("已授予写入权限", "Write Permission Granted", lang: snapshot.language), systemImage: "lock.open.fill", snapshot: snapshot)
         }
     }
 
@@ -615,6 +536,10 @@ extension AppModel {
             showErrorAlert(title: "\(hidden ? "隐藏" : "取消隐藏")失败", message: errors.prefix(3).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
+            let msg = hidden
+                ? L10n.t("已隐藏 \(urls.count) 项", "Hidden \(urls.count) item(s)", lang: snapshot.language)
+                : L10n.t("已取消隐藏 \(urls.count) 项", "Unhidden \(urls.count) item(s)", lang: snapshot.language)
+            showHUD(msg, systemImage: hidden ? "eye.slash.fill" : "eye.fill", snapshot: snapshot)
         }
     }
 
@@ -624,10 +549,23 @@ extension AppModel {
     ]
 
     func setAllHidden(_ hidden: Bool, command: PendingCommand, snapshot: RightyConfig) {
+        let lang = snapshot.language
         guard let directory = resolveContainingDirectory(command) else {
             AppLog.write("\(hidden ? "隐藏" : "取消隐藏")所有文件失败: 无法确定目录")
-            showErrorAlert(title: "\(hidden ? "隐藏" : "取消隐藏")失败", message: "无法确定当前访达目录，请确认已允许小右键控制访达。")
+            showErrorAlert(title: L10n.t("\(hidden ? "隐藏" : "取消隐藏")失败", hidden ? "Hide Failed" : "Unhide Failed", lang: lang), message: L10n.t("无法确定当前访达目录，请确认已允许小右键控制访达。", "Unable to determine active Finder folder.", lang: lang))
             return
+        }
+        // 隐藏所有文件时禁止作用于系统根目录/系统关键目录，并对普通目录二次确认防止误操作
+        if hidden {
+            let resolvedLower = MenuModelBuilder.normalizedPath(directory.path).lowercased()
+            let isHardProtected = MenuModelBuilder.protectedSystemPaths.contains(resolvedLower)
+            if isHardProtected {
+                showErrorAlert(
+                    title: L10n.t("无法隐藏系统目录内容", "Cannot Hide System Directory Contents", lang: lang),
+                    message: L10n.t("系统关键目录不允许批量隐藏。", "Batch hiding is blocked for critical system directories.", lang: lang)
+                )
+                return
+            }
         }
         do {
             let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
@@ -635,16 +573,43 @@ extension AppModel {
             let paths = names
                 .filter { !Self.systemMetadataFileNames.contains($0) }
                 .map { directory.appendingPathComponent($0).path }
+            if hidden && !paths.isEmpty {
+                var confirmed = false
+                DispatchQueue.main.sync {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = L10n.t(
+                        "确定隐藏「\(directory.lastPathComponent)」中的全部 \(paths.count) 项吗？",
+                        "Hide all \(paths.count) items in \"\(directory.lastPathComponent)\"?",
+                        lang: lang
+                    )
+                    alert.informativeText = L10n.t(
+                        "隐藏后可随时右键「取消隐藏所有文件」或按 ⇧⌘. 查看。",
+                        "You can restore them via \"Unhide All Files\" or press ⇧⌘. in Finder.",
+                        lang: lang
+                    )
+                    alert.addButton(withTitle: L10n.t("隐藏全部", "Hide All", lang: lang))
+                    alert.addButton(withTitle: L10n.t("取消", "Cancel", lang: lang))
+                    if let first = alert.buttons.first { first.hasDestructiveAction = true }
+                    NSApp.activate(ignoringOtherApps: true)
+                    confirmed = alert.runModal() == .alertFirstButtonReturn
+                }
+                guard confirmed else { return }
+            }
             let errors = setHiddenFlag(hidden, paths: paths)
             AppLog.write("\(hidden ? "隐藏" : "取消隐藏")所有文件: dir=\(directory.path) count=\(paths.count)")
             if !errors.isEmpty {
-                showErrorAlert(title: "\(hidden ? "隐藏" : "取消隐藏")部分项目失败", message: errors.prefix(3).joined(separator: "\n"))
+                showErrorAlert(title: L10n.t("\(hidden ? "隐藏" : "取消隐藏")部分项目失败", "Some Items Failed", lang: lang), message: errors.prefix(3).joined(separator: "\n"))
             } else {
                 playCompletionSoundIfEnabled(snapshot: snapshot)
+                let msg = hidden
+                    ? L10n.t("已隐藏目录中 \(paths.count) 项", "Hidden \(paths.count) item(s)", lang: lang)
+                    : L10n.t("已取消隐藏 \(paths.count) 项", "Unhidden \(paths.count) item(s)", lang: lang)
+                showHUD(msg, systemImage: hidden ? "eye.slash.fill" : "eye.fill", snapshot: snapshot)
             }
         } catch {
             AppLog.write("\(hidden ? "隐藏" : "取消隐藏")所有文件失败: \(directory.path) \(error.localizedDescription)")
-            showErrorAlert(title: "\(hidden ? "隐藏" : "取消隐藏")失败", message: error.localizedDescription)
+            showErrorAlert(title: L10n.t("\(hidden ? "隐藏" : "取消隐藏")失败", hidden ? "Hide Failed" : "Unhide Failed", lang: lang), message: error.localizedDescription)
         }
     }
 
@@ -701,9 +666,16 @@ extension AppModel {
         }
         AppLog.write("\(locked ? "锁定" : "取消锁定"): \(AppLog.summarize(paths: paths)) errors=\(errors.count)")
         if !errors.isEmpty {
-            showErrorAlert(title: "\(locked ? "锁定" : "取消锁定")失败", message: errors.prefix(3).joined(separator: "\n"))
+            showErrorAlert(title: L10n.t("\(locked ? "锁定" : "取消锁定")失败", locked ? "Lock Failed" : "Unlock Failed", lang: snapshot.language), message: errors.prefix(3).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
+            showHUD(
+                locked
+                    ? L10n.t("已锁定 \(targets.count) 项", "Locked \(targets.count) item(s)", lang: snapshot.language)
+                    : L10n.t("已取消锁定 \(targets.count) 项", "Unlocked \(targets.count) item(s)", lang: snapshot.language),
+                systemImage: locked ? "lock.fill" : "lock.open.fill",
+                snapshot: snapshot
+            )
         }
     }
 
@@ -730,9 +702,15 @@ extension AppModel {
             }
         }
         if !failures.isEmpty {
-            showErrorAlert(title: "切换文件扩展名失败", message: failures.prefix(5).joined(separator: "\n"))
+            showErrorAlert(title: L10n.t("切换文件扩展名失败", "Toggle Extension Failed", lang: snapshot.language), message: failures.prefix(5).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
+            showHUD(
+                targetHidden
+                    ? L10n.t("已隐藏扩展名", "Extensions Hidden", lang: snapshot.language)
+                    : L10n.t("已显示扩展名", "Extensions Shown", lang: snapshot.language),
+                snapshot: snapshot
+            )
         }
     }
 
@@ -758,18 +736,19 @@ extension AppModel {
             }
             AppLog.writeAsync("设置为墙纸: \(imageURL.path) screens=\(screens.count) errors=\(failures.count)")
             if !failures.isEmpty {
-                self.showErrorAlert(title: "设置为墙纸失败", message: failures.first ?? "无法更新桌面壁纸")
+                self.showErrorAlert(title: L10n.t("设置为墙纸失败", "Set Wallpaper Failed", lang: snapshot.language), message: failures.first ?? "Failed to update wallpaper")
             } else {
                 self.playCompletionSoundIfEnabled(snapshot: snapshot)
+                self.showHUD(L10n.t("已设置为桌面墙纸", "Wallpaper Updated", lang: snapshot.language), systemImage: "photo.fill", snapshot: snapshot)
             }
         }
     }
 
-    func printSelectedFiles(_ command: PendingCommand) {
+    func printSelectedFiles(_ command: PendingCommand, snapshot: RightyConfig) {
         let files = selectedURLs(command).filter { !ToolboxCatalog.isDirectoryURL($0) }
         guard !files.isEmpty else {
             AppLog.write("打印文件: 没有选中可打印的文件")
-            showErrorAlert(title: "无法打印", message: "请选择文件后再执行打印操作。")
+            showErrorAlert(title: L10n.t("无法打印", "Cannot Print", lang: snapshot.language), message: L10n.t("请选择文件后再执行打印操作。", "Select one or more files before printing.", lang: snapshot.language))
             return
         }
         // 使用 -- 分隔选项与文件路径，避免以 - 开头的文件名被误判为参数
@@ -777,7 +756,10 @@ extension AppModel {
         let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
         AppLog.write("打印文件: \(AppLog.summarize(paths: files.map(\.path))) status=\(result.status) out=\(output)")
         if result.status != 0 {
-            showErrorAlert(title: "打印失败", message: output.isEmpty ? "请检查系统设置中是否已配置默认打印机。" : output)
+            showErrorAlert(title: L10n.t("打印失败", "Print Failed", lang: snapshot.language), message: output.isEmpty ? L10n.t("请检查系统设置中是否已配置默认打印机。", "Check that a default printer is configured in System Settings.", lang: snapshot.language) : output)
+        } else {
+            playCompletionSoundIfEnabled(snapshot: snapshot)
+            showHUD(L10n.t("已发送到打印机", "Sent to Printer", lang: snapshot.language), systemImage: "printer.fill", snapshot: snapshot)
         }
     }
 
@@ -874,7 +856,8 @@ extension AppModel {
             initialText: primaryText,
             alternateContent: alternateContent,
             title: subtitle,
-            appearance: snapshot.appearance
+            appearance: snapshot.appearance,
+            language: snapshot.language
         )
     }
 
@@ -898,9 +881,10 @@ extension AppModel {
             }
         }
         if !failures.isEmpty {
-            showErrorAlert(title: "设置图标失败", message: failures.prefix(5).joined(separator: "\n"))
+            showErrorAlert(title: L10n.t("设置图标失败", "Set Icon Failed", lang: snapshot.language), message: failures.prefix(5).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
+            showHUD(L10n.t("已更新图标", "Icon Updated", lang: snapshot.language), systemImage: "paintbrush.fill", snapshot: snapshot)
         }
     }
 
@@ -919,9 +903,10 @@ extension AppModel {
             }
         }
         if !failures.isEmpty {
-            showErrorAlert(title: "删除自定义图标失败", message: failures.prefix(5).joined(separator: "\n"))
+            showErrorAlert(title: L10n.t("删除自定义图标失败", "Restore Icon Failed", lang: snapshot.language), message: failures.prefix(5).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
+            showHUD(L10n.t("已还原默认图标", "Default Icon Restored", lang: snapshot.language), systemImage: "arrow.counterclockwise", snapshot: snapshot)
         }
     }
 

@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>小右键</string>
+	<string>Righty</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIconFile</key>
@@ -17,9 +17,10 @@
 	<key>CFBundleLocalizations</key>
 	<array>
 		<string>zh-Hans</string>
+		<string>en</string>
 	</array>
 	<key>CFBundleName</key>
-	<string>小右键</string>
+	<string>Righty</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -28,14 +29,16 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
+	<key>LSHasLocalizedDisplayName</key>
+	<true/>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>小右键需要通过访达获取当前窗口所在目录，用于在右键位置执行新建文件、进入终端等操作。</string>
+	<string>Righty needs Automation access to Finder to locate the active folder for creating files, opening terminals, and running actions.</string>
 	<key>NSHumanReadableCopyright</key>
-	<string>小右键 Righty</string>
+	<string>Righty</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSServices</key>
@@ -49,7 +52,7 @@
 			<key>NSMessage</key>
 			<string>generateQRCodeService</string>
 			<key>NSPortName</key>
-			<string>小右键</string>
+			<string>Righty</string>
 			<key>NSSendTypes</key>
 			<array>
 				<string>public.utf8-plain-text</string>

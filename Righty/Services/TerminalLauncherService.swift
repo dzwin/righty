@@ -150,11 +150,43 @@ extension AppModel {
             }
         }
 
-        // Ghostty：newTab 复用已有窗口开新标签页，newWindow 启动新窗口并指定工作目录
+        // Ghostty：已运行时用 open -a 复用单实例避免 Dock 出现重复图标
         if key == "openGhostty" || lowerName == "ghostty" {
-            let args: [String] = (mode == .newWindow)
-                ? ["-na", appURL.path, "--args", "--working-directory=\(directory.path)"]
-                : ["-a", appURL.path, directory.path]
+            let isRunning = NSWorkspace.shared.runningApplications.contains {
+                $0.bundleIdentifier == "com.mitchellh.ghostty" && !$0.isTerminated
+            }
+            let args: [String]
+            if isRunning {
+                args = ["-a", appURL.path, directory.path]
+            } else if mode == .newWindow {
+                args = ["-na", appURL.path, "--args", "--working-directory=\(directory.path)"]
+            } else {
+                args = ["-a", appURL.path, directory.path]
+            }
+            let res = Shell.run("/usr/bin/open", args)
+            let output = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            AppLog.write("\(displayName): mode=\(mode.rawValue) running=\(isRunning) path=\(directory.path) status=\(res.status) out=\(output)")
+            if res.status != 0 {
+                showErrorAlert(title: "\(displayName)失败", message: output.isEmpty ? "无法启动 \(appURL.lastPathComponent)" : output)
+            }
+            return
+        }
+
+        // Kitty：已运行时直接走内置 kitty --single-instance，避免 open -a 吞掉 --args
+        if key == "openKitty" || lowerName.contains("kitty") {
+            let isRunning = NSWorkspace.shared.runningApplications.contains {
+                $0.bundleIdentifier == "net.kovidgoyal.kitty" && !$0.isTerminated
+            }
+            let kittyBin = appURL.appendingPathComponent("Contents/MacOS/kitty").path
+            if isRunning && FileManager.default.isExecutableFile(atPath: kittyBin) {
+                let cliArgs = ["-1", "--detach", "-d", directory.path]
+                let cliRes = Shell.run(kittyBin, cliArgs, timeout: 10)
+                if cliRes.status == 0 {
+                    AppLog.write("\(displayName)(cli): mode=\(mode.rawValue) path=\(directory.path) status=0")
+                    return
+                }
+            }
+            let args = ["-na", appURL.path, "--args", "--directory", directory.path]
             let res = Shell.run("/usr/bin/open", args)
             let output = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.write("\(displayName): mode=\(mode.rawValue) path=\(directory.path) status=\(res.status) out=\(output)")
@@ -164,25 +196,24 @@ extension AppModel {
             return
         }
 
-        // Kitty：官方 CLI 参数 --directory
-        if lowerName.contains("kitty") {
-            let args = (mode == .newWindow)
-                ? ["-na", appURL.path, "--args", "--directory", directory.path]
-                : ["-a", appURL.path, "--args", "--directory", directory.path]
-            let res = Shell.run("/usr/bin/open", args)
-            let output = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            AppLog.write("\(displayName): mode=\(mode.rawValue) path=\(directory.path) status=\(res.status) out=\(output)")
-            if res.status != 0 {
-                showErrorAlert(title: "\(displayName)失败", message: output.isEmpty ? "无法启动 \(appURL.lastPathComponent)" : output)
+        // WezTerm：已运行时优先调用内置 wezterm cli spawn，准确区分新窗口 / 新标签页
+        if key == "openWezTerm" || lowerName.contains("wezterm") {
+            let isRunning = NSWorkspace.shared.runningApplications.contains {
+                $0.bundleIdentifier == "com.github.wez.wezterm" && !$0.isTerminated
             }
-            return
-        }
-
-        // WezTerm：官方 CLI 参数 start --cwd
-        if lowerName.contains("wezterm") {
-            let args = (mode == .newWindow)
-                ? ["-na", appURL.path, "--args", "start", "--cwd", directory.path]
-                : ["-a", appURL.path, "--args", "start", "--cwd", directory.path]
+            let wezBin = appURL.appendingPathComponent("Contents/MacOS/wezterm").path
+            if isRunning && FileManager.default.isExecutableFile(atPath: wezBin) {
+                let spawnArgs = (mode == .newWindow)
+                    ? ["cli", "spawn", "--new-window", "--cwd", directory.path]
+                    : ["cli", "spawn", "--cwd", directory.path]
+                let cliRes = Shell.run(wezBin, spawnArgs, timeout: 10)
+                if cliRes.status == 0 {
+                    _ = Shell.run("/usr/bin/open", ["-a", appURL.path], timeout: 10)
+                    AppLog.write("\(displayName)(cli): mode=\(mode.rawValue) path=\(directory.path) status=0")
+                    return
+                }
+            }
+            let args = ["-na", appURL.path, "--args", "start", "--cwd", directory.path]
             let res = Shell.run("/usr/bin/open", args)
             let output = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.write("\(displayName): mode=\(mode.rawValue) path=\(directory.path) status=\(res.status) out=\(output)")
@@ -193,7 +224,7 @@ extension AppModel {
         }
 
         // Alacritty：已运行时通过 msg create-window 避免 open -a 吞掉 --args，未运行时直接 -na 启动
-        if lowerName.contains("alacritty") {
+        if key == "openAlacritty" || lowerName.contains("alacritty") {
             let alacrittyBin = appURL.appendingPathComponent("Contents/MacOS/alacritty").path
             if FileManager.default.isExecutableFile(atPath: alacrittyBin) {
                 let msgRes = Shell.run(alacrittyBin, ["msg", "create-window", "--working-directory", directory.path], timeout: 10)

@@ -9,6 +9,8 @@ struct GeneralPage: View {
     @State private var copiedEngineKey: String?
     @State private var copyResetWorkItem: DispatchWorkItem?
 
+    private var lang: AppLanguage { model.config.language }
+
     var body: some View {
         VStack(spacing: 0) {
             GlassPageHeader(section: .general)
@@ -30,6 +32,7 @@ struct GeneralPage: View {
             model.refreshExtensionState()
             model.refreshLaunchAtLoginState()
             model.refreshAccessibilityState()
+            model.refreshFullDiskAccessState()
         }
         .onDisappear {
             copyResetWorkItem?.cancel()
@@ -37,15 +40,18 @@ struct GeneralPage: View {
         }
     }
 
-    // MARK: 1. 外观与启动
+    // MARK: 1. 语言、外观与启动
 
     private var appearanceAndStartupCard: some View {
-        GlassSectionCard(icon: "ui_nav_general", title: "外观与启动") {
+        GlassSectionCard(icon: "ui_nav_general", title: L10n.t("外观与启动", "Appearance & Startup", lang: lang)) {
             VStack(spacing: 0) {
-                settingRow(title: "外观模式", subtitle: "实时切换液态玻璃浅色、深色或自动跟随系统") {
-                    Picker("", selection: $model.config.appearance) {
-                        ForEach(AppAppearance.allCases) { mode in
-                            Text(mode.title).tag(mode)
+                settingRow(
+                    title: L10n.t("界面与菜单语言", "Language", lang: lang),
+                    subtitle: L10n.t("主窗口与访达右键菜单同步切换，自定义改名项保留原样", "Applies to both settings window and Finder context menu", lang: lang)
+                ) {
+                    Picker("", selection: $model.config.language) {
+                        ForEach(AppLanguage.allCases) { mode in
+                            Text(L10n.languageTitle(mode, lang: lang)).tag(mode)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -55,10 +61,29 @@ struct GeneralPage: View {
 
                 glassDivider
 
-                settingRow(title: "右键菜单生效范围", subtitle: "仅在系统盘生效，或同时覆盖外接移动硬盘 / U 盘") {
+                settingRow(
+                    title: L10n.t("外观模式", "Appearance", lang: lang),
+                    subtitle: L10n.t("实时切换液态玻璃浅色、深色或自动跟随系统", "Switch between light, dark, or system glass theme", lang: lang)
+                ) {
+                    Picker("", selection: $model.config.appearance) {
+                        ForEach(AppAppearance.allCases) { mode in
+                            Text(L10n.appearanceTitle(mode, lang: lang)).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 268)
+                }
+
+                glassDivider
+
+                settingRow(
+                    title: L10n.t("右键菜单生效范围", "Disk Scope", lang: lang),
+                    subtitle: L10n.t("仅在系统盘生效，或同时覆盖外接移动硬盘 / U 盘", "Limit context menu to system disk or include external drives", lang: lang)
+                ) {
                     Picker("", selection: $model.config.diskScope) {
                         ForEach(DiskScope.allCases) { scope in
-                            Text(scope.title).tag(scope)
+                            Text(L10n.diskScopeTitle(scope, lang: lang)).tag(scope)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -69,8 +94,8 @@ struct GeneralPage: View {
                 glassDivider
 
                 settingSwitchRow(
-                    title: "开机自动启动",
-                    subtitle: "登录 macOS 时静默常驻顶部菜单栏，随时响应右键",
+                    title: L10n.t("开机自动启动", "Launch at Login", lang: lang),
+                    subtitle: L10n.t("登录 macOS 时静默常驻顶部菜单栏，随时响应右键", "Stay silently in the menu bar when you sign in", lang: lang),
                     isOn: Binding(
                         get: { model.launchAtLogin },
                         set: { model.setLaunchAtLogin($0) }
@@ -80,26 +105,34 @@ struct GeneralPage: View {
                 glassDivider
 
                 settingSwitchRow(
-                    title: "显示顶部菜单栏图标",
+                    title: L10n.t("显示顶部菜单栏图标", "Show Menu Bar Icon", lang: lang),
                     subtitle: model.config.showMenuBarIcon
-                        ? "点窗口红叉只关窗口，图标常驻顶部菜单栏"
-                        : "已隐藏菜单栏图标，后续可从「应用程序 → 小右键」打开本窗口",
+                        ? L10n.t("点窗口红叉只关窗口，图标常驻顶部菜单栏", "Closing this window keeps Righty active in the menu bar", lang: lang)
+                        : L10n.t("已隐藏菜单栏图标，后续可从「应用程序 → Righty」打开本窗口", "Menu bar icon hidden. Reopen Righty from /Applications anytime", lang: lang),
                     isOn: $model.config.showMenuBarIcon
                 )
 
                 glassDivider
 
                 settingSwitchRow(
-                    title: "显示右键菜单彩色图标",
-                    subtitle: "在访达右键菜单中为每项操作展示 Apple 液态玻璃徽章与官方 App 图标",
+                    title: L10n.t("显示右键菜单彩色图标", "Show Menu Icons", lang: lang),
+                    subtitle: L10n.t("在访达右键菜单中为每项操作展示图标与官方 App 图标", "Display crisp icons and native app icons in Finder menu", lang: lang),
                     isOn: $model.config.showMenuIcons
                 )
 
                 glassDivider
 
                 settingSwitchRow(
-                    title: "操作完成提示音",
-                    subtitle: "拷贝路径、压缩、解压等后台操作完成后播放轻柔系统提示音",
+                    title: L10n.t("操作悬浮提示（HUD）", "Action Feedback HUD", lang: lang),
+                    subtitle: L10n.t("拷贝路径、新建、压缩解压等操作完成时短暂浮窗提示，不抢焦点", "Show a subtle non-focus-stealing toast when actions complete", lang: lang),
+                    isOn: $model.config.showActionHUD
+                )
+
+                glassDivider
+
+                settingSwitchRow(
+                    title: L10n.t("操作完成提示音", "Sound Feedback", lang: lang),
+                    subtitle: L10n.t("拷贝路径、压缩、解压等后台操作完成后播放轻柔系统提示音", "Play a subtle system sound after actions finish", lang: lang),
                     isOn: $model.config.enableSoundFeedback
                 )
             }
@@ -109,9 +142,13 @@ struct GeneralPage: View {
     // MARK: 2. 云盘目录快捷呼出（iCloud / OneDrive）
 
     private var cloudMenuCard: some View {
-        GlassSectionCard(icon: "ui_common_dir", title: "在 iCloud、OneDrive 文件夹中呼出菜单") {
+        GlassSectionCard(icon: "ui_common_dir", title: L10n.t("在 iCloud、OneDrive 文件夹中呼出菜单", "Cloud Folder Shortcut Menu (iCloud / OneDrive)", lang: lang)) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("macOS 14+ 系统限制第三方访达扩展在 iCloud 桌面/文稿与 OneDrive 同步目录弹出菜单。开启下方任一快捷方式后，即可在云盘目录直接呼出完整的小右键菜单。")
+                Text(L10n.t(
+                    "macOS 14+ 系统限制第三方访达扩展在 iCloud 桌面/文稿与 OneDrive 同步目录弹出菜单。开启下方任一快捷方式后，即可在云盘目录直接呼出完整的小右键菜单。",
+                    "macOS 14+ restricts Finder Sync extensions inside iCloud Drive and OneDrive folders. Enable either shortcut below to open Righty's menu there.",
+                    lang: lang
+                ))
                     .font(.system(size: 12))
                     .foregroundStyle(UI.secondary)
                     .lineSpacing(3)
@@ -120,17 +157,17 @@ struct GeneralPage: View {
                 VStack(spacing: 0) {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("按住修饰键 + 鼠标右键点击")
+                            Text(L10n.t("按住修饰键 + 鼠标右键点击", "Modifier + Right-Click", lang: lang))
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(UI.text)
-                            Text("在访达或桌面按住指定修饰键并右键，立即弹出小右键菜单")
+                            Text(L10n.t("在访达或桌面按住指定修饰键并右键，立即弹出小右键菜单", "Hold the selected modifier key and right-click in Finder", lang: lang))
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(UI.secondary)
                         }
                         Spacer()
                         Picker("", selection: $model.config.cloudMenu.modifier) {
                             ForEach(CloudTriggerModifier.allCases) { mod in
-                                Text(mod.title).tag(mod)
+                                Text(L10n.cloudModifierTitle(mod, lang: lang)).tag(mod)
                             }
                         }
                         .labelsHidden()
@@ -148,8 +185,8 @@ struct GeneralPage: View {
                     glassDivider
 
                     settingSwitchRow(
-                        title: "鼠标中键点击",
-                        subtitle: "在访达窗口或桌面直接按下鼠标滚轮中键呼出菜单",
+                        title: L10n.t("鼠标中键点击", "Middle-Click", lang: lang),
+                        subtitle: L10n.t("在访达窗口或桌面直接按下鼠标滚轮中键呼出菜单", "Press the middle mouse button in Finder or Desktop", lang: lang),
                         isOn: $model.config.cloudMenu.enableMiddleClick
                     )
                 }
@@ -157,13 +194,15 @@ struct GeneralPage: View {
                 if model.config.cloudMenu.isAnyEnabled {
                     HStack(spacing: 10) {
                         StatusPill(
-                            text: model.accessibilityGranted ? "辅助功能已授权 · 已生效" : "需授予辅助功能权限",
+                            text: model.accessibilityGranted
+                                ? L10n.t("辅助功能已授权 · 已生效", "Accessibility Granted", lang: lang)
+                                : L10n.t("需授予辅助功能权限", "Accessibility Permission Needed", lang: lang),
                             tint: model.accessibilityGranted ? UI.green : UI.orange,
                             dot: true
                         )
                         Spacer()
                         if !model.accessibilityGranted {
-                            GlassButton(title: "前往辅助功能设置", systemImage: "hand.raised.fill", role: .primary) {
+                            GlassButton(title: L10n.t("前往辅助功能设置", "Open Accessibility", lang: lang), systemImage: "hand.raised.fill", role: .primary) {
                                 model.openAccessibilitySettings()
                             }
                         }
@@ -179,15 +218,19 @@ struct GeneralPage: View {
     private var blacklistCard: some View {
         GlassSectionCard(
             icon: "ui_hide_hidden",
-            title: "目录黑名单",
+            title: L10n.t("目录黑名单", "Ignored Folders", lang: lang),
             accessory: {
-                GlassButton(title: "添加目录", systemImage: "plus") {
+                GlassButton(title: L10n.t("添加目录", "Add Folder", lang: lang), systemImage: "plus") {
                     model.addBlacklistDirectoriesViaPanel()
                 }
             }
         ) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("在黑名单目录及其子目录下右键时，自动隐藏小右键菜单（例如不希望打扰的特殊同步目录）。")
+                Text(L10n.t(
+                    "在黑名单目录及其子目录下右键时，自动隐藏小右键菜单（例如不希望打扰的特殊同步目录）。",
+                    "Hide Righty's context menu inside these folders and their subfolders.",
+                    lang: lang
+                ))
                     .font(.system(size: 12))
                     .foregroundStyle(UI.secondary)
 
@@ -196,7 +239,7 @@ struct GeneralPage: View {
                         Image(systemName: "checkmark.shield")
                             .font(.system(size: 13))
                             .foregroundStyle(UI.tertiary)
-                        Text("当前无黑名单目录，小右键在全部允许的目录中生效")
+                        Text(L10n.t("当前无黑名单目录，小右键在全部允许的目录中生效", "No ignored folders. Righty is active everywhere allowed.", lang: lang))
                             .font(.system(size: 12.5))
                             .foregroundStyle(UI.tertiary)
                     }
@@ -211,7 +254,7 @@ struct GeneralPage: View {
                         let lastPath = model.config.blacklistedDirs.last
                         ForEach(model.config.blacklistedDirs, id: \.self) { path in
                             HStack(spacing: 10) {
-                                Image(nsImage: UIAssetCache.shared.icon(forFilePath: path))
+                                Image(nsImage: UIAssetCache.shared.icon(forFilePath: MenuModelBuilder.expandTildePath(path)))
                                     .resizable()
                                     .interpolation(.high)
                                     .frame(width: 22, height: 22)
@@ -264,11 +307,13 @@ struct GeneralPage: View {
         let _ = model.assetRefreshToken
         return GlassSectionCard(
             icon: "ui_tool_grantWrite",
-            title: "本地引擎与系统权限",
+            title: L10n.t("本地引擎与系统权限", "Local Engines & Permissions", lang: lang),
             accessory: {
-                GlassButton(title: "重新检测", systemImage: "arrow.clockwise") {
+                GlassButton(title: L10n.t("重新检测", "Re-check", lang: lang), systemImage: "arrow.clockwise") {
                     UIAssetCache.shared.invalidateDynamicStatus()
                     model.refreshAccessibilityState()
+                    model.refreshFullDiskAccessState()
+                    model.notifyFinderCacheRefresh()
                     model.prewarmAssetsAndNotify(config: model.config)
                 }
             }
@@ -279,10 +324,12 @@ struct GeneralPage: View {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("7-Zip 多格式压缩解压引擎")
+                        Text(L10n.t("7-Zip 多格式压缩解压引擎", "7-Zip Engine (7zz)", lang: lang))
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(UI.text)
-                        Text(has7z ? "7zz 已就绪 · 支持 7z / RAR / 加密压缩解压" : "未安装 · 终端执行 brew install sevenzip")
+                        Text(has7z
+                             ? L10n.t("7zz 已就绪 · 支持 7z / RAR / 加密压缩解压", "7zz ready · 7z, RAR, and encrypted archives enabled", lang: lang)
+                             : L10n.t("未安装 · 终端执行 brew install sevenzip", "Not installed · run: brew install sevenzip", lang: lang))
                             .font(.system(size: 11.5, design: .monospaced))
                             .foregroundStyle(UI.secondary)
                             .textSelection(.enabled)
@@ -290,13 +337,17 @@ struct GeneralPage: View {
                     Spacer(minLength: 10)
                     if !has7z {
                         GlassButton(
-                            title: copiedEngineKey == "7z" ? "已复制" : "复制命令",
+                            title: copiedEngineKey == "7z" ? L10n.t("已复制", "Copied", lang: lang) : L10n.t("复制命令", "Copy", lang: lang),
                             systemImage: copiedEngineKey == "7z" ? "checkmark" : "doc.on.doc"
                         ) {
                             copyInstallCommand("brew install sevenzip", key: "7z")
                         }
                     }
-                    StatusPill(text: has7z ? "已就绪" : "未安装", tint: has7z ? UI.green : UI.orange, dot: true)
+                    StatusPill(
+                        text: has7z ? L10n.t("已就绪", "Ready", lang: lang) : L10n.t("未安装", "Missing", lang: lang),
+                        tint: has7z ? UI.green : UI.orange,
+                        dot: true
+                    )
                 }
                 .padding(.vertical, 8)
 
@@ -304,10 +355,12 @@ struct GeneralPage: View {
 
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("WebP 图片编码引擎（支持 HEIC/PNG/JPG）")
+                        Text(L10n.t("WebP 图片编码引擎（支持 HEIC/PNG/JPG）", "WebP Encoder (cwebp)", lang: lang))
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(UI.text)
-                        Text(hasWebP ? "cwebp 已就绪 · 支持多格式互转 WebP" : "未安装 · 终端执行 brew install webp")
+                        Text(hasWebP
+                             ? L10n.t("cwebp 已就绪 · 支持多格式互转 WebP", "cwebp ready · convert raster images to WebP", lang: lang)
+                             : L10n.t("未安装 · 终端执行 brew install webp", "Not installed · run: brew install webp", lang: lang))
                             .font(.system(size: 11.5, design: .monospaced))
                             .foregroundStyle(UI.secondary)
                             .textSelection(.enabled)
@@ -315,32 +368,45 @@ struct GeneralPage: View {
                     Spacer(minLength: 10)
                     if !hasWebP {
                         GlassButton(
-                            title: copiedEngineKey == "webp" ? "已复制" : "复制命令",
+                            title: copiedEngineKey == "webp" ? L10n.t("已复制", "Copied", lang: lang) : L10n.t("复制命令", "Copy", lang: lang),
                             systemImage: copiedEngineKey == "webp" ? "checkmark" : "doc.on.doc"
                         ) {
                             copyInstallCommand("brew install webp", key: "webp")
                         }
                     }
-                    StatusPill(text: hasWebP ? "已就绪" : "未安装", tint: hasWebP ? UI.green : UI.orange, dot: true)
+                    StatusPill(
+                        text: hasWebP ? L10n.t("已就绪", "Ready", lang: lang) : L10n.t("未安装", "Missing", lang: lang),
+                        tint: hasWebP ? UI.green : UI.orange,
+                        dot: true
+                    )
                 }
                 .padding(.vertical, 8)
 
                 glassDivider
 
-                permissionActionRow(
-                    title: "完全磁盘访问权限",
-                    subtitle: "保障桌面、文稿、下载及受保护目录的文件读写、改图标与解压缩畅通",
-                    buttonTitle: "打开设置"
+                settingRow(
+                    title: L10n.t("完全磁盘访问权限", "Full Disk Access", lang: lang),
+                    subtitle: L10n.t("保障桌面、文稿、下载及受保护目录的文件读写、改图标与解压缩畅通", "Ensures smooth file operations, icons, and archives in protected folders", lang: lang)
                 ) {
-                    openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+                    HStack(spacing: 8) {
+                        if model.fullDiskAccessGranted {
+                            StatusPill(text: L10n.t("已授权", "Granted", lang: lang), tint: UI.green, dot: true)
+                        }
+                        GlassButton(
+                            title: model.fullDiskAccessGranted ? L10n.t("管理", "Manage", lang: lang) : L10n.t("打开设置", "Open Settings", lang: lang),
+                            systemImage: "arrow.up.forward"
+                        ) {
+                            openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+                        }
+                    }
                 }
 
                 glassDivider
 
                 permissionActionRow(
-                    title: "自动化 · 控制访达",
-                    subtitle: "用于获取当前访达目录、新建文件定位与打开终端",
-                    buttonTitle: "打开设置"
+                    title: L10n.t("自动化 · 控制访达", "Automation · Finder", lang: lang),
+                    subtitle: L10n.t("用于获取当前访达目录、新建文件定位与打开终端", "Required to detect active Finder folder and target actions", lang: lang),
+                    buttonTitle: L10n.t("打开设置", "Open Settings", lang: lang)
                 ) {
                     openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")
                 }
@@ -348,17 +414,17 @@ struct GeneralPage: View {
                 glassDivider
 
                 settingRow(
-                    title: "辅助功能权限",
+                    title: L10n.t("辅助功能权限", "Accessibility", lang: lang),
                     subtitle: model.accessibilityGranted
-                        ? "已授权 · 云盘快捷菜单与「新建后自动重命名」均可正常生效"
-                        : "用于云盘快捷呼出菜单及「新建文件后自动进入重命名」"
+                        ? L10n.t("已授权 · 云盘快捷菜单与「新建后自动重命名」均可正常生效", "Granted · Cloud menu shortcuts and auto-rename are active", lang: lang)
+                        : L10n.t("用于云盘快捷呼出菜单及「新建文件后自动进入重命名」", "Used for cloud folder shortcuts and auto-rename after creating files", lang: lang)
                 ) {
                     HStack(spacing: 8) {
                         if model.accessibilityGranted {
-                            StatusPill(text: "已授权", tint: UI.green, dot: true)
+                            StatusPill(text: L10n.t("已授权", "Granted", lang: lang), tint: UI.green, dot: true)
                         }
                         GlassButton(
-                            title: model.accessibilityGranted ? "管理" : "打开设置",
+                            title: model.accessibilityGranted ? L10n.t("管理", "Manage", lang: lang) : L10n.t("打开设置", "Open Settings", lang: lang),
                             systemImage: "arrow.up.forward"
                         ) {
                             model.openAccessibilitySettings()
@@ -369,9 +435,9 @@ struct GeneralPage: View {
                 glassDivider
 
                 permissionActionRow(
-                    title: "访达扩展开关",
-                    subtitle: "在系统「登录项与扩展 → 访达」中管理扩展启用状态",
-                    buttonTitle: "打开设置"
+                    title: L10n.t("访达扩展开关", "Finder Extensions", lang: lang),
+                    subtitle: L10n.t("在系统「登录项与扩展 → 访达」中管理扩展启用状态", "Manage the Finder Sync extension in System Settings", lang: lang),
+                    buttonTitle: L10n.t("打开设置", "Open Settings", lang: lang)
                 ) {
                     if #available(macOS 15.0, *) {
                         openExternal("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")

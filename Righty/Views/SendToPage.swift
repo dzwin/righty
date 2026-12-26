@@ -9,11 +9,19 @@ struct SendToPage: View {
     @State private var mode: SendToMode = .copy
     @State private var draggedID: UUID?
 
+    private var lang: AppLanguage { model.config.language }
+
     enum SendToMode: String, CaseIterable, Identifiable {
-        case copy = "复制文件到…"
-        case move = "移动文件到…"
+        case copy
+        case move
         var id: String { rawValue }
         var isMove: Bool { self == .move }
+        func title(lang: AppLanguage) -> String {
+            switch self {
+            case .copy: return L10n.t("复制文件到…", "Copy to…", lang: lang)
+            case .move: return L10n.t("移动文件到…", "Move to…", lang: lang)
+            }
+        }
     }
 
     private var dirsBinding: Binding<[CommonDir]> {
@@ -31,8 +39,15 @@ struct SendToPage: View {
     var body: some View {
         VStack(spacing: 0) {
             GlassPageHeader(section: .sendTo) {
-                GlassButton(title: "重置", systemImage: "arrow.counterclockwise") {
-                    model.confirmReset(title: "确认重置目标目录", message: "当前「\(mode.rawValue)」目标列表将恢复为默认目录（桌面/下载/文稿）。") {
+                GlassButton(title: L10n.t("重置", "Reset", lang: lang), systemImage: "arrow.counterclockwise") {
+                    model.confirmReset(
+                        title: L10n.t("确认重置目标目录", "Reset Target Folders", lang: lang),
+                        message: L10n.t(
+                            "当前「\(mode.title(lang: lang))」目标列表将恢复为默认目录（桌面/下载/文稿）。",
+                            "Reset targets for \"\(mode.title(lang: lang))\" back to Desktop, Downloads, and Documents?",
+                            lang: lang
+                        )
+                    ) {
                         if mode.isMove {
                             model.config.moveToDirs = RightyConfig.defaultSendToDirs()
                         } else {
@@ -40,7 +55,7 @@ struct SendToPage: View {
                         }
                     }
                 }
-                GlassButton(title: "添加目录", systemImage: "folder.badge.plus", role: .primary) {
+                GlassButton(title: L10n.t("添加目录", "Add Folder", lang: lang), systemImage: "folder.badge.plus", role: .primary) {
                     model.addSendToDirectoriesViaPanel(isMove: mode.isMove)
                 }
             }
@@ -49,7 +64,7 @@ struct SendToPage: View {
             HStack(spacing: 14) {
                 Picker("", selection: $mode) {
                     ForEach(SendToMode.allCases) { item in
-                        Text(item.rawValue).tag(item)
+                        Text(item.title(lang: lang)).tag(item)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -59,7 +74,7 @@ struct SendToPage: View {
                 Spacer()
 
                 HStack(spacing: 8) {
-                    Text("在右键菜单中启用「\(mode.rawValue)」")
+                    Text(L10n.t("在右键菜单中启用「\(mode.title(lang: lang))」", "Show \"\(mode.title(lang: lang))\" in menu", lang: lang))
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(UI.text)
                         .lineLimit(1)
@@ -126,10 +141,14 @@ struct SendToPage: View {
                 .interpolation(.high)
                 .scaledToFit()
                 .frame(width: 48, height: 48)
-            Text("还没有预设目标目录")
+            Text(L10n.t("还没有预设目标目录", "No preset folders yet", lang: lang))
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(UI.text)
-            Text("点击右上角「添加目录」预设常用归档位置；即使列表为空，右键菜单依然内置「选择文件夹…」可随时临时选取。")
+            Text(L10n.t(
+                "点击右上角「添加目录」预设常用归档位置；即使列表为空，右键菜单依然内置「选择文件夹…」可随时临时选取。",
+                "Click Add Folder to pin common destinations. \"Choose Folder…\" is always available in the menu.",
+                lang: lang
+            ))
                 .font(.system(size: 12.5))
                 .foregroundStyle(UI.secondary)
                 .multilineTextAlignment(.center)

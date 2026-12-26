@@ -33,9 +33,10 @@ struct FileIconsPage: View {
 
     var body: some View {
         let _ = model.assetRefreshToken
+        let lang = model.config.language
         VStack(spacing: 0) {
             GlassPageHeader(section: .fileIcons) {
-                GlassHeaderTogglePill(title: "启用菜单", isOn: $model.config.enableFileIconMenu)
+                GlassHeaderTogglePill(title: L10n.t("启用菜单", "Enabled", lang: lang), isOn: $model.config.enableFileIconMenu)
 
                 MasterTogglePill(
                     state: masterCheckState,
@@ -43,16 +44,16 @@ struct FileIconsPage: View {
                     onToggle: toggleAll
                 )
 
-                GlassButton(title: "重置", systemImage: "arrow.counterclockwise") {
+                GlassButton(title: L10n.t("重置", "Reset", lang: lang), systemImage: "arrow.counterclockwise") {
                     model.confirmReset(
-                        title: "确认重置文件夹图标",
-                        message: "将恢复为 16 个内置默认图标，并清理已导入的自定义图标文件，确定继续吗？"
+                        title: L10n.t("确认重置文件夹图标", "Reset Folder Icons", lang: lang),
+                        message: L10n.t("将恢复为 16 个内置默认图标，并清理已导入的自定义图标文件，确定继续吗？", "Restore the 16 built-in icons and delete imported custom icons?", lang: lang)
                     ) {
                         model.resetFolderIconsToDefault()
                     }
                 }
 
-                GlassButton(title: "导入图标", systemImage: "plus", role: .primary) {
+                GlassButton(title: L10n.t("导入图标", "Import", lang: lang), systemImage: "plus", role: .primary) {
                     model.importCustomFolderIconViaPanel()
                 }
             }
@@ -62,13 +63,17 @@ struct FileIconsPage: View {
                 Image(systemName: "hand.draw")
                     .font(.system(size: 12))
                     .foregroundStyle(UI.accent)
-                Text("拖拽卡片调整顺序 · 点击名称改名 · 支持导入 PNG / ICNS / JPG")
+                Text(L10n.t("拖拽卡片调整顺序 · 点击名称改名 · 支持导入 PNG / ICNS / JPG", "Drag to reorder · Click name to rename · Supports PNG / ICNS / JPG", lang: lang))
                     .font(.system(size: 12))
                     .foregroundStyle(UI.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 8)
-                Text("已启用 \(model.config.folderIcons.filter(\.enabled).count) / \(model.config.folderIcons.count)")
+                Text(L10n.t(
+                    "已启用 \(model.config.folderIcons.filter(\.enabled).count) / \(model.config.folderIcons.count)",
+                    "\(model.config.folderIcons.filter(\.enabled).count) / \(model.config.folderIcons.count) enabled",
+                    lang: lang
+                ))
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(UI.tertiary)
                     .lineLimit(1)
@@ -112,16 +117,18 @@ struct FileIconsPage: View {
 }
 
 private struct FolderIconGalleryCard: View {
+    @EnvironmentObject var model: AppModel
     @Binding var item: FolderIconItem
     let previewImage: NSImage?
     let onDelete: (() -> Void)?
     @State private var hovering = false
 
     var body: some View {
+        let lang = model.config.language
         VStack(spacing: 10) {
             // 卡片顶栏：内置/自定义标签 + 开关 + 自定义删除按钮
             HStack(spacing: 6) {
-                Text(item.isBuiltin ? "内置" : "自定义")
+                Text(item.isBuiltin ? L10n.t("内置", "Built-in", lang: lang) : L10n.t("自定义", "Custom", lang: lang))
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(item.isBuiltin ? UI.tertiary : UI.accent)
                     .padding(.horizontal, 7)
@@ -141,7 +148,7 @@ private struct FolderIconGalleryCard: View {
                     .buttonStyle(.plain)
                     .opacity(hovering ? 1 : 0)
                     .allowsHitTesting(hovering)
-                    .help("删除此自定义图标")
+                    .help(L10n.t("删除此自定义图标", "Delete custom icon", lang: lang))
                 }
 
                 Toggle("", isOn: $item.enabled)
@@ -168,8 +175,11 @@ private struct FolderIconGalleryCard: View {
 
             // 底部可编辑名称
             EditableGlassTextField(
-                placeholder: "图标名称",
-                text: $item.name,
+                placeholder: L10n.t("图标名称", "Icon Name", lang: lang),
+                text: Binding(
+                    get: { L10n.folderIconName(for: item, lang: lang) },
+                    set: { item.name = $0 }
+                ),
                 font: .system(size: 12.5, weight: .medium),
                 alignment: .center
             )

@@ -27,10 +27,11 @@ macOS 原生访达右键缺少不少日常高频功能——新建文件、直�
 
 **小右键**只把右键这件事做到干净顺手：
 
-- **纯原生、极轻快** — Swift + AppKit + SwiftUI 原生开发，常驻顶部菜单栏，**待机 0% CPU**（基于 `kqueue` 内核目录监听，无定时轮询）。
-- **零广告、零账号、零联网** — 不夹带截图或清理插件，所有配置都存在本地 JSON 文件里。
+- **纯原生、极轻快** — Swift + AppKit + SwiftUI 原生开发，常驻顶部菜单栏，**待机 0% CPU**（基于 `kqueue` 内核目录监听，无定时轮询）；轻量操作与耗时压缩/解压/图片转换分队列并行，大文件处理不阻塞日常右键点击。
+- **零广告、零账号、默认零联网** — 不夹带截图或清理插件，仅提供手动点击的 **检查更新**（GitHub Releases）；所有配置均保存在本地 JSON 并支持一键**导出 / 导入**。
+- **中英文双语原生支持** — 物理包名为 `Righty.app`（中文 macOS 显示为 **小右键**，英文系统显示为 **Righty**），支持应用内切换「跟随系统 / 简体中文 / English」，设置界面与访达右键菜单即时同步切换。
 - **全场景覆盖** — 支持系统盘、外接移动硬盘，也支持在 **iCloud 桌面/文稿与 OneDrive** 目录中通过快捷键或鼠标中键呼出完整菜单。
-- **默认安全克制** — 遇重名自动加序号绝不静默覆盖；解压自动校验 Zip Slip 与符号链接越界；保护 `.app` / `.pages` 等包目录不被误操作破坏。
+- **默认安全克制 + 悬浮反馈** — 全新安装默认折叠分组保持右键清爽；「隐藏所有文件」增加二次确认与系统目录保护；解压校验 Zip Slip 与符号链接越界；提供不抢焦点的液态玻璃 **操作悬浮提示（HUD）** 与菜单栏忙碌状态指示。
 
 ---
 
@@ -58,7 +59,7 @@ macOS 原生访达右键缺少不少日常高频功能——新建文件、直�
     <td align="center" width="50%">
       <img src="docs/screenshots/toolbox.png" alt="工具箱" />
       <br />
-      <sub><b>工具箱</b> — 分类筛选、子菜单折叠、32 款终端/编辑器与自定义 App</sub>
+      <sub><b>工具箱</b> — 分类筛选、子菜单折叠、36 款终端/编辑器与自定义 App</sub>
     </td>
   </tr>
 </table>
@@ -85,24 +86,24 @@ macOS 原生访达右键缺少不少日常高频功能——新建文件、直�
 - **智能锁定 / 取消锁定** — 自动识别选中项状态单行切换（`chflags -h uchg`），空白处也可锁定当前目录。
 - **隐藏 / 取消隐藏** — 单独或批量切换隐藏标记，无需重启访达，也不会误暴露 `Icon\r` 图标元数据。
 - **解散文件夹** — 把文件夹内容提至上级并安全移除空目录（非递归 `rmdir`，自动跳过 `.DS_Store` 和 `Icon\r`）。
-- **更多实用操作** — 文件信息（含目录体积与图片像素尺寸）、根据文件名新建文件夹、拷贝名称、拷贝路径（原始路径 / 解析真实符号链接路径）、发送快捷方式到桌面、隔空投送、彻底删除（默认二次确认）、授予写入权限、隐藏/显示文件扩展名、设置为墙纸、打印、**修复乱码文件名**（GBK / Big5 / Shift-JIS 预览确认后批量修复）、**转换成二维码**（支持全局「服务 → 小右键：转换成二维码」）。
+- **更多实用操作** — **独立文件信息检查器**（异步统计目录体积、图片像素尺寸、流式 **SHA-256 / MD5** 校验值与一键复制）、根据文件名新建文件夹、拷贝名称、拷贝路径（原始路径 / 解析真实符号链接路径）、发送快捷方式到桌面、隔空投送、彻底删除（默认二次确认 + 受保护目录拦截）、授予写入权限、隐藏/显示文件扩展名、设置为墙纸、打印、**修复乱码文件名**（GBK / Big5 / Shift-JIS 预览确认后批量修复）、**转换成二维码**（支持全局「服务 → 小右键：转换成二维码」）。
 
 ### 5. 图片与图标集转换
-仅在选中图片时自动出现：
+仅在选中位图图片时自动出现（自动排除矢量 `.svg`）：
 - **格式互转**：`WebP`（通过 `cwebp`，自动桥接 HEIC/GIF/BMP）、`HEIC`、`JPG`、`PNG`
-- **开发者图标集**：`.icns`、Mac `.iconset`、iOS `.appiconset`（自动生成 `Contents.json`）
+- **开发者图标集**：`.icns`、Mac `.iconset`、iOS `.appiconset`（自动生成 `Contents.json`），统一采用**等比缩放透明留白**绘制，非 1:1 图片不再拉伸变形。
 
 ### 6. 多格式压缩与解压
 - **压缩**：`ZIP`、`7z`、`tar.gz`、**加密压缩（ZIP / 7z 密码弹窗）**、压缩并删除原文件、多选分别压缩为独立 ZIP / 7z。
 - **解压**：支持 `.zip` / `.7z` / `.rar` / `.tar` / `.tar.gz` / `.tgz` / `.tar.bz2` / `.tbz2` / `.tar.xz` / `.txz` / `.gz` / `.bz2` / `.xz` / `.cpio` / `.xar` / `.iso`，支持单根目录智能防套娃、密码输错重试、流式解压以及 **Zip Slip / 符号链接越界安全校验**。
 
-### 7. 进入 32 款主流终端与编辑器（+ 任意自定义 App）
+### 7. 进入 36 款主流终端与编辑器（+ 任意自定义 App）
 仅当本机已安装对应应用时才会在右键菜单中展示，保持菜单清爽。
 
 | 分类 | 内置支持的应用 |
 | :--- | :--- |
-| **终端** *(支持新窗口 / 新标签页)* | 终端、iTerm2、Ghostty、Warp、Tabby、Hyper（自定义 App 亦原生适配 Kitty / WezTerm / Alacritty） |
-| **代码编辑器** | VS Code、Cursor、Windsurf、Zed、Antigravity、Fleet、Sublime Text、Sublime Merge、CotEditor、Emacs、Visual Studio、HBuilderX |
+| **终端** *(支持新窗口 / 新标签页)* | 终端、iTerm2、Ghostty、Warp、Tabby、Hyper、Kitty、WezTerm、Alacritty |
+| **代码编辑器** | Xcode、VS Code、Cursor、Windsurf、Zed、Antigravity、Fleet、Sublime Text、Sublime Merge、CotEditor、Emacs、Visual Studio、HBuilderX |
 | **JetBrains 全家桶** | IntelliJ IDEA、WebStorm、PyCharm、GoLand、CLion、PhpStorm、Rider、DataGrip、RubyMine、Android Studio、AppCode |
 | **文档与笔记** | Obsidian、Typora、MarkText |
 
@@ -111,12 +112,12 @@ macOS 原生访达右键缺少不少日常高频功能——新建文件、直�
 ## 安装与使用
 
 1. 前往 [GitHub Releases](https://github.com/dzwin/righty/releases) 下载最新安装包（`.dmg` 或 `.zip`）。
-2. 将 **`小右键.app`** 拖入 `/Applications`（应用程序）目录。
+2. 将 **`Righty.app`** 拖入 `/Applications`（应用程序）目录（中文系统自动显示为 **小右键**）。
 3. 由于开源版目前使用本地 ad-hoc 签名（未经过 Apple 公证），首次打开前若系统提示「已损坏」，在终端执行一次以下命令移除隔离属性即可：
    ```sh
-   xattr -cr "/Applications/小右键.app"
+   xattr -cr /Applications/Righty.app
    ```
-4. 打开 **`小右键.app`**，首次启动会自动注册并启用访达扩展。
+4. 打开 **`Righty.app`**，首次启动会静默注册并启用访达扩展（不会突然强制重启访达打断当前操作）；若菜单尚未出现，点击应用或菜单栏的「重启访达」即可生效。
 
 ### 可选命令行引擎
 如需使用 `7z` / `RAR` / `xz` 压缩解压或 `WebP` 图片转换，通过 [Homebrew](https://brew.sh) 安装即可（未安装不影响其余全部功能）：
@@ -154,7 +155,7 @@ bash scripts/run_tests.sh
 # 2. 构建 Release 发行包（DMG + ZIP + SHA256SUMS）
 bash scripts/package_release.sh ../outs
 
-# 3. 构建并直接替换安装到 /Applications/小右键.app
+# 3. 构建并直接替换安装到 /Applications/Righty.app
 bash scripts/package_release.sh --install ../outs
 ```
 

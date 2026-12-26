@@ -26,39 +26,47 @@ targets:
       - path: Righty
         excludes:
           - "FolderIcons"
+          - "Resources"
       - path: Shared
       # 512px 内置文件夹图标保持文件夹引用，避免被压扁或重名冲突
       - path: Righty/FolderIcons
         type: folder
         buildPhase: resources
+      - path: Righty/Resources/zh-Hans.lproj
+        type: folder
+        buildPhase: resources
+      - path: Righty/Resources/en.lproj
+        type: folder
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.dzwin.righty
-        # 中文名做 PRODUCT_NAME，模块名保持英文
-        PRODUCT_NAME: 小右键
+        PRODUCT_NAME: Righty
         PRODUCT_MODULE_NAME: Righty
     info:
       path: Righty/Info.plist
       properties:
-        CFBundleDisplayName: 小右键
-        CFBundleName: 小右键
+        CFBundleDisplayName: Righty
+        CFBundleName: Righty
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSMinimumSystemVersion: "14.0"
+        LSHasLocalizedDisplayName: true
         CFBundleLocalizations:
           - zh-Hans
+          - en
         NSPrincipalClass: NSApplication
-        NSHumanReadableCopyright: 小右键 Righty
+        NSHumanReadableCopyright: Righty
         LSApplicationCategoryType: public.app-category.utilities
         CFBundleIconFile: AppIcon
         # 菜单栏应用，不显示 Dock 图标
         LSUIElement: true
-        NSAppleEventsUsageDescription: 小右键需要通过访达获取当前窗口所在目录，用于在右键位置执行新建文件、进入终端等操作。
+        NSAppleEventsUsageDescription: Righty needs Automation access to Finder to locate the active folder for creating files, opening terminals, and running actions.
         NSServices:
           - NSMenuItem:
-              default: 小右键：转换成二维码
+              default: "小右键：转换成二维码"
             NSMessage: generateQRCodeService
-            NSPortName: 小右键
+            NSPortName: Righty
             NSSendTypes:
               - public.utf8-plain-text
               - NSStringPboardType
@@ -72,9 +80,16 @@ targets:
       - path: RightyExt
         excludes:
           - "MenuIcons"
+          - "Resources"
       - path: Shared
       # 用文件夹引用，免得 PNG 被压成单分辨率 TIFF 丢掉 @2x
       - path: RightyExt/MenuIcons
+        type: folder
+        buildPhase: resources
+      - path: RightyExt/Resources/zh-Hans.lproj
+        type: folder
+        buildPhase: resources
+      - path: RightyExt/Resources/en.lproj
         type: folder
         buildPhase: resources
     settings:
@@ -95,12 +110,14 @@ targets:
     info:
       path: RightyExt/Info.plist
       properties:
-        CFBundleDisplayName: 小右键 访达扩展
+        CFBundleDisplayName: Righty Finder Extension
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSMinimumSystemVersion: "14.0"
+        LSHasLocalizedDisplayName: true
         CFBundleLocalizations:
           - zh-Hans
+          - en
         NSExtension:
           NSExtensionAttributes: {}
           NSExtensionPointIdentifier: com.apple.FinderSync

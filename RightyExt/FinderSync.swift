@@ -135,6 +135,10 @@ final class FinderSync: FIFinderSync {
         cacheLock.lock()
         cachedConfig = nil
         cachedConfigStamp = nil
+        appURLCache.removeAll()
+        customAppExistsCache.removeAll()
+        appIconCache.removeAll()
+        folderIconCache.removeAll()
         cacheLock.unlock()
     }
 
@@ -276,6 +280,7 @@ final class FinderSync: FIFinderSync {
         menu.autoenablesItems = false
 
         let config = loadConfigCached()
+        let lang = config.language
         let showIcons = config.showMenuIcons
         func icon(_ name: String) -> NSImage? {
             showIcons ? menuCopy(menuIcon(name)) : nil
@@ -311,11 +316,12 @@ final class FinderSync: FIFinderSync {
         logAsync("右键菜单: container=\(menuKind == .contextualMenuForContainer) selected=\(AppLog.summarize(paths: selectedPaths)) targeted=\(targeted?.path ?? "nil")")
 
         // 新建文件
-        let newFileItem = NSMenuItem(title: "新建文件", action: nil, keyEquivalent: "")
+        let newFileTitle = L10n.t("新建文件", "New File", lang: lang)
+        let newFileItem = NSMenuItem(title: newFileTitle, action: nil, keyEquivalent: "")
         newFileItem.image = icon("new_file")
-        let newFileMenu = NSMenu(title: "新建文件")
+        let newFileMenu = NSMenu(title: newFileTitle)
         newFileMenu.autoenablesItems = false
-        let viaPanelItem = NSMenuItem(title: "通过窗口创建新文件", action: #selector(createNewFileViaPanel(_:)), keyEquivalent: "")
+        let viaPanelItem = NSMenuItem(title: L10n.t("通过窗口创建新文件", "New File via Save Panel…", lang: lang), action: #selector(createNewFileViaPanel(_:)), keyEquivalent: "")
         viaPanelItem.target = self
         viaPanelItem.image = showIcons ? genericDocumentIcon() : nil
         viaPanelItem.tag = register(context: context)
@@ -326,14 +332,14 @@ final class FinderSync: FIFinderSync {
         }
         for type in enabledTypes {
             let ext = type.normalizedExt
-            let item = NSMenuItem(title: type.name, action: #selector(createNewFile(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: L10n.newFileName(for: type, lang: lang), action: #selector(createNewFile(_:)), keyEquivalent: "")
             item.target = self
             item.image = showIcons ? systemFileIcon(forExtension: ext) : nil
             item.tag = register(context: context, ext: ext, templatePath: type.templatePath)
             newFileMenu.addItem(item)
         }
         if enabledTypes.isEmpty {
-            let empty = NSMenuItem(title: "（没有可用的文件类型）", action: nil, keyEquivalent: "")
+            let empty = NSMenuItem(title: L10n.t("（没有可用的文件类型）", "(No file types enabled)", lang: lang), action: nil, keyEquivalent: "")
             empty.isEnabled = false
             newFileMenu.addItem(empty)
         }
@@ -344,12 +350,13 @@ final class FinderSync: FIFinderSync {
 
         // 复制文件到… / 移动文件到…
         if isItemContext && config.enableCopyToMenu {
-            let copyToItem = NSMenuItem(title: "复制文件到…", action: nil, keyEquivalent: "")
+            let copyTitle = L10n.t("复制文件到…", "Copy to…", lang: lang)
+            let copyToItem = NSMenuItem(title: copyTitle, action: nil, keyEquivalent: "")
             copyToItem.image = icon("send_to_copy")
-            let copyMenu = NSMenu(title: "复制文件到…")
+            let copyMenu = NSMenu(title: copyTitle)
             copyMenu.autoenablesItems = false
             for dir in config.copyToDirs {
-                let item = NSMenuItem(title: dir.name, action: #selector(copyToDirectory(_:)), keyEquivalent: "")
+                let item = NSMenuItem(title: L10n.commonDirName(for: dir, lang: lang), action: #selector(copyToDirectory(_:)), keyEquivalent: "")
                 item.target = self
                 item.image = showIcons ? finderFolderIcon(path: dir.path) : nil
                 item.tag = register(context: context, path: dir.path)
@@ -358,7 +365,7 @@ final class FinderSync: FIFinderSync {
             if !config.copyToDirs.isEmpty {
                 copyMenu.addItem(.separator())
             }
-            let chooseCopy = NSMenuItem(title: "选择文件夹…", action: #selector(copyToDirectory(_:)), keyEquivalent: "")
+            let chooseCopy = NSMenuItem(title: L10n.t("选择文件夹…", "Choose Folder…", lang: lang), action: #selector(copyToDirectory(_:)), keyEquivalent: "")
             chooseCopy.target = self
             chooseCopy.image = icon("folder")
             chooseCopy.tag = register(context: context, path: nil)
@@ -368,12 +375,13 @@ final class FinderSync: FIFinderSync {
         }
 
         if isItemContext && config.enableMoveToMenu {
-            let moveToItem = NSMenuItem(title: "移动文件到…", action: nil, keyEquivalent: "")
+            let moveTitle = L10n.t("移动文件到…", "Move to…", lang: lang)
+            let moveToItem = NSMenuItem(title: moveTitle, action: nil, keyEquivalent: "")
             moveToItem.image = icon("send_to_move")
-            let moveMenu = NSMenu(title: "移动文件到…")
+            let moveMenu = NSMenu(title: moveTitle)
             moveMenu.autoenablesItems = false
             for dir in config.moveToDirs {
-                let item = NSMenuItem(title: dir.name, action: #selector(moveToDirectory(_:)), keyEquivalent: "")
+                let item = NSMenuItem(title: L10n.commonDirName(for: dir, lang: lang), action: #selector(moveToDirectory(_:)), keyEquivalent: "")
                 item.target = self
                 item.image = showIcons ? finderFolderIcon(path: dir.path) : nil
                 item.tag = register(context: context, path: dir.path)
@@ -382,7 +390,7 @@ final class FinderSync: FIFinderSync {
             if !config.moveToDirs.isEmpty {
                 moveMenu.addItem(.separator())
             }
-            let chooseMove = NSMenuItem(title: "选择文件夹…", action: #selector(moveToDirectory(_:)), keyEquivalent: "")
+            let chooseMove = NSMenuItem(title: L10n.t("选择文件夹…", "Choose Folder…", lang: lang), action: #selector(moveToDirectory(_:)), keyEquivalent: "")
             chooseMove.target = self
             chooseMove.image = icon("folder")
             chooseMove.tag = register(context: context, path: nil)
@@ -393,19 +401,20 @@ final class FinderSync: FIFinderSync {
 
         // 常用目录
         if config.showCommonDirectoryMenu {
-            let commonItem = NSMenuItem(title: "常用目录", action: nil, keyEquivalent: "")
+            let commonTitle = L10n.t("常用目录", "Favorite Folders", lang: lang)
+            let commonItem = NSMenuItem(title: commonTitle, action: nil, keyEquivalent: "")
             commonItem.image = icon("common_dir")
-            let commonMenu = NSMenu(title: "常用目录")
+            let commonMenu = NSMenu(title: commonTitle)
             commonMenu.autoenablesItems = false
             for dir in config.commonDirs {
-                let item = NSMenuItem(title: dir.name, action: #selector(openCommonDirectory(_:)), keyEquivalent: "")
+                let item = NSMenuItem(title: L10n.commonDirName(for: dir, lang: lang), action: #selector(openCommonDirectory(_:)), keyEquivalent: "")
                 item.target = self
                 item.image = showIcons ? finderFolderIcon(path: dir.path) : nil
                 item.tag = register(context: context, path: dir.path)
                 commonMenu.addItem(item)
             }
             if config.commonDirs.isEmpty {
-                let empty = NSMenuItem(title: "（暂无常用目录）", action: nil, keyEquivalent: "")
+                let empty = NSMenuItem(title: L10n.t("（暂无常用目录）", "(No favorite folders)", lang: lang), action: nil, keyEquivalent: "")
                 empty.isEnabled = false
                 commonMenu.addItem(empty)
             }
@@ -415,13 +424,14 @@ final class FinderSync: FIFinderSync {
 
         // 文件（夹）图标
         if isItemContext && config.enableFileIconMenu {
-            let iconRoot = NSMenuItem(title: "文件（夹）图标", action: nil, keyEquivalent: "")
+            let iconTitle = L10n.t("文件（夹）图标", "Folder Icon", lang: lang)
+            let iconRoot = NSMenuItem(title: iconTitle, action: nil, keyEquivalent: "")
             iconRoot.image = icon("file_icon")
-            let iconSubmenu = NSMenu(title: "文件（夹）图标")
+            let iconSubmenu = NSMenu(title: iconTitle)
             iconSubmenu.autoenablesItems = false
             let enabledIcons = config.folderIcons.filter(\.enabled)
             for folderIcon in enabledIcons {
-                let item = NSMenuItem(title: folderIcon.name, action: #selector(setFileIcon(_:)), keyEquivalent: "")
+                let item = NSMenuItem(title: L10n.folderIconName(for: folderIcon, lang: lang), action: #selector(setFileIcon(_:)), keyEquivalent: "")
                 item.target = self
                 item.image = showIcons ? folderIconMenuImage(folderIcon) : nil
                 item.tag = register(context: context, iconPath: folderIcon.imagePath)
@@ -430,7 +440,7 @@ final class FinderSync: FIFinderSync {
             if !enabledIcons.isEmpty {
                 iconSubmenu.addItem(.separator())
             }
-            let clearItem = NSMenuItem(title: "删除自定义图标", action: #selector(clearFileIcon(_:)), keyEquivalent: "")
+            let clearItem = NSMenuItem(title: L10n.t("删除自定义图标", "Remove Custom Icon", lang: lang), action: #selector(clearFileIcon(_:)), keyEquivalent: "")
             clearItem.target = self
             clearItem.image = showIcons ? (icon("clear_icon") ?? symbolMenuIcon("arrow.counterclockwise")) : nil
             clearItem.tag = register(context: context)
@@ -441,7 +451,7 @@ final class FinderSync: FIFinderSync {
 
         // 剪切后的动态「粘贴（移动 N 项）」入口
         if let cutState = CutClipboardStore.activeState() {
-            let pasteTitle = "粘贴（移动 \(cutState.paths.count) 项）"
+            let pasteTitle = L10n.t("粘贴（移动 \(cutState.paths.count) 项）", "Paste (Move \(cutState.paths.count) item(s))", lang: lang)
             let pasteItem = NSMenuItem(title: pasteTitle, action: #selector(pasteCutFiles(_:)), keyEquivalent: "")
             pasteItem.target = self
             pasteItem.image = showIcons ? (icon("tool_pasteCut") ?? symbolMenuIcon("doc.on.clipboard")) : nil
@@ -468,7 +478,8 @@ final class FinderSync: FIFinderSync {
                     for: item,
                     descriptor: descriptor,
                     allTargetsLocked: plan.allTargetsLocked,
-                    singleSelectedName: plan.singleSelectedName
+                    singleSelectedName: plan.singleSelectedName,
+                    lang: lang
                 )
                 let mi = NSMenuItem(title: displayTitle, action: #selector(runToolboxAction(_:)), keyEquivalent: "")
                 mi.target = self
@@ -496,9 +507,10 @@ final class FinderSync: FIFinderSync {
                 if let submenu = groupSubmenus[group] {
                     submenu.addItem(menuItem)
                 } else {
-                    let parent = NSMenuItem(title: group.menuTitle, action: nil, keyEquivalent: "")
+                    let groupTitle = L10n.groupTitle(group, lang: lang)
+                    let parent = NSMenuItem(title: groupTitle, action: nil, keyEquivalent: "")
                     parent.image = showIcons ? (icon("group_\(group.rawValue)") ?? symbolMenuIcon(group.menuSymbol)) : nil
-                    let submenu = NSMenu(title: group.menuTitle)
+                    let submenu = NSMenu(title: groupTitle)
                     submenu.autoenablesItems = false
                     submenu.addItem(menuItem)
                     parent.submenu = submenu
@@ -719,7 +731,7 @@ final class FinderSync: FIFinderSync {
         }) {
             return
         }
-        // RightyExt.appex -> PlugIns -> Contents -> 小右键.app
+        // RightyExt.appex -> PlugIns -> Contents -> Righty.app
         let appURL = Bundle.main.bundleURL
             .deletingLastPathComponent()
             .deletingLastPathComponent()

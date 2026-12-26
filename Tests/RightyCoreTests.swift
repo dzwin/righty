@@ -34,6 +34,11 @@ struct RightyCoreTests {
         run("MenuModelBuilder protected critical path vs symlink shortcuts") { try testProtectedCriticalPathVsSymlinks() }
         run("MenuModelBuilder normalizedPath, trailing-slash symlink blacklist and transfer guard") { try testNormalizedPathBlacklistAndTransferGuard() }
         run("Shell.runToFile stream decompression, failure cleanup and timeout") { try testShellRunToFileDecompressionAndCleanup() }
+        run("L10n bilingual names and dynamic titles") { try testLocalizationAndDynamicTitles() }
+        run("RightyConfig defaults, legacy decode and import validation") { try testConfigDefaultsAndImportValidation() }
+        run("VersionCompare semantic comparison") { try testVersionCompare() }
+        run("FileHash streaming SHA-256 and MD5") { try testFileHashStreaming() }
+        run("ToolboxCatalog.isImageURL rejects SVG and accepts raster formats") { try testImageURLFiltering() }
 
         print("\nSummary: \(passed) passed, \(failed) failed")
         if failed > 0 {
@@ -920,5 +925,145 @@ struct RightyCoreTests {
             try expectEqual(r.status, 0, "循环流式解压第 \(i) 次应成功")
             try fm.removeItem(at: iterOut)
         }
+    }
+
+    // MARK: - 24. L10n 双语与动态标题
+
+    private static func testLocalizationAndDynamicTitles() throws {
+        try expectEqual(L10n.isEnglish(.en), true, ".en 应返回英文")
+        try expectEqual(L10n.isEnglish(.zhHans), false, ".zhHans 应返回中文")
+
+        let zipDesc = ToolboxCatalog.descriptor(for: "compressZip")!
+        let defaultZip = ToolboxItem(key: "compressZip", name: zipDesc.name, enabled: true)
+        try expectEqual(
+            MenuModelBuilder.dynamicTitle(for: defaultZip, descriptor: zipDesc, allTargetsLocked: false, singleSelectedName: "notes.md", lang: .en),
+            "Compress to \"notes.md.zip\"",
+            "英文单选动态标题应正确"
+        )
+        try expectEqual(
+            MenuModelBuilder.dynamicTitle(for: defaultZip, descriptor: zipDesc, allTargetsLocked: false, singleSelectedName: "notes.md", lang: .zhHans),
+            "压缩为 \"notes.md.zip\"",
+            "中文单选动态标题应正确"
+        )
+
+        let customZip = ToolboxItem(key: "compressZip", name: "MyZip", enabled: true)
+        try expectEqual(
+            MenuModelBuilder.dynamicTitle(for: customZip, descriptor: zipDesc, allTargetsLocked: false, singleSelectedName: "notes.md", lang: .en),
+            "MyZip",
+            "用户改名项在英文模式下也应保留自定义名称"
+        )
+
+        let lockDesc = ToolboxCatalog.descriptor(for: "toggleLock")!
+        let defaultLock = ToolboxItem(key: "toggleLock", name: lockDesc.name, enabled: true)
+        try expectEqual(
+            MenuModelBuilder.dynamicTitle(for: defaultLock, descriptor: lockDesc, allTargetsLocked: true, singleSelectedName: nil, lang: .en),
+            "Unlock",
+            "英文已锁定状态应显示 Unlock"
+        )
+        try expectEqual(
+            MenuModelBuilder.dynamicTitle(for: defaultLock, descriptor: lockDesc, allTargetsLocked: false, singleSelectedName: nil, lang: .en),
+            "Lock",
+            "英文未锁定状态应显示 Lock"
+        )
+
+        try expectEqual(L10n.newFileName(for: NewFileType(name: "文本文件 (.txt)", ext: "txt"), lang: .en), "Plain Text (.txt)", "内置新建类型应切换英文")
+        try expectEqual(L10n.newFileName(for: NewFileType(name: "我的模板 (.md)", ext: "md"), lang: .en), "我的模板 (.md)", "自定义新建类型名应保持不变")
+        try expectEqual(L10n.folderIconName(for: FolderIconItem(key: "code", name: "代码", imagePath: "builtin:code"), lang: .en), "Code", "内置文件夹图标名应切换英文")
+        try expect(ToolboxCatalog.descriptor(for: "openXcode") != nil, "应内置 Xcode")
+        try expect(ToolboxCatalog.descriptor(for: "openKitty") != nil, "应内置 Kitty")
+        try expect(ToolboxCatalog.descriptor(for: "openWezTerm") != nil, "应内置 WezTerm")
+        try expect(ToolboxCatalog.descriptor(for: "openAlacritty") != nil, "应内置 Alacritty")
+    }
+
+    // MARK: - 25. 配置默认值、旧版兼容与导入校验
+
+    private static func testConfigDefaultsAndImportValidation() throws {
+        let fresh = RightyConfig.default
+        try expectEqual(fresh.language, .system, "新配置默认语言应为 .system")
+        try expectEqual(fresh.showActionHUD, true, "新配置默认开启 HUD")
+        try expectEqual(fresh.menuGrouping.mergeFileOperations, true, "新配置默认折叠文件操作")
+        try expectEqual(fresh.menuGrouping.mergeImageConversion, true, "新配置默认折叠图片转换")
+        try expectEqual(fresh.menuGrouping.mergeOpenInApp, true, "新配置默认折叠进入 App")
+        try expectEqual(fresh.menuGrouping.mergeArchive, true, "新配置默认折叠压缩与解压")
+
+        // 旧配置缺失 menuGrouping/language/showActionHUD 时保持原先平铺行为不突变
+        let legacyData = Data(#"{"showMenuIcons": true}"#.utf8)
+        let legacy = try JSONDecoder().decode(RightyConfig.self, from: legacyData)
+        try expectEqual(legacy.menuGrouping.mergeFileOperations, false, "旧配置缺失 menuGrouping 时应保持不折叠")
+        try expectEqual(legacy.menuGrouping.mergeArchive, false, "旧配置缺失 menuGrouping 时应保持压缩不折叠")
+        try expectEqual(legacy.language, .system, "旧配置缺失 language 应回退 .system")
+        try expectEqual(legacy.showActionHUD, true, "旧配置缺失 showActionHUD 应回退 true")
+
+        // 导入校验：拒绝非配置 JSON，接受合法导出的配置
+        var rejected = false
+        do {
+            _ = try ConfigStore.validateAndDecode(Data(#"{"hello": "world"}"#.utf8))
+        } catch {
+            rejected = true
+        }
+        try expect(rejected, "无关 JSON 必须被 validateAndDecode 拒绝")
+
+        var custom = fresh
+        custom.language = .en
+        custom.showActionHUD = false
+        let encoded = try JSONEncoder().encode(custom)
+        let roundTripped = try ConfigStore.validateAndDecode(encoded)
+        try expectEqual(roundTripped.language, .en, "导出再导入应保留语言设置")
+        try expectEqual(roundTripped.showActionHUD, false, "导出再导入应保留 HUD 设置")
+    }
+
+    // MARK: - 26. 语义版本号比较
+
+    private static func testVersionCompare() throws {
+        try expectEqual(VersionCompare.compare("1.0.0", "v1.0.0"), .orderedSame, "带 v 前缀同版本应相等")
+        try expectEqual(VersionCompare.compare("1.0.0", "v1.0.1"), .orderedAscending, "1.0.0 < v1.0.1")
+        try expectEqual(VersionCompare.compare("1.0.0", "v1.2"), .orderedAscending, "1.0.0 < v1.2")
+        try expectEqual(VersionCompare.compare("1.10.0", "1.2.9"), .orderedDescending, "1.10.0 > 1.2.9")
+        try expectEqual(VersionCompare.compare("2.0.0", "v1.9.9-beta.1"), .orderedDescending, "2.0.0 > v1.9.9-beta.1")
+    }
+
+    // MARK: - 27. FileHash 流式 SHA-256 & MD5
+
+    private static func testFileHashStreaming() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-hash-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+
+        // 空文件已知哈希
+        let emptyFile = base.appendingPathComponent("empty.bin")
+        try Data().write(to: emptyFile)
+        let emptyHash = try FileHash.computeHashes(for: emptyFile)
+        try expectEqual(emptyHash?.sha256, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "空文件 SHA-256 应匹配标准值")
+        try expectEqual(emptyHash?.md5, "d41d8cd98f00b204e9800998ecf8427e", "空文件 MD5 应匹配标准值")
+
+        // "abc" 已知哈希
+        let abcFile = base.appendingPathComponent("abc.txt")
+        try Data("abc".utf8).write(to: abcFile)
+        let abcHash = try FileHash.computeHashes(for: abcFile)
+        try expectEqual(abcHash?.sha256, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "abc SHA-256 应匹配标准值")
+        try expectEqual(abcHash?.md5, "900150983cd24fb0d6963f7d28e17f72", "abc MD5 应匹配标准值")
+
+        // 超过 1 MiB 多分块文件与系统 shasum -a 256 / md5 -q 结果一致
+        let bigFile = base.appendingPathComponent("big.bin")
+        let bigData = Data((0..<(1_500_000)).map { UInt8($0 & 0xFF) })
+        try bigData.write(to: bigFile)
+        let bigHash = try FileHash.computeHashes(for: bigFile)
+        let sysSHA = Shell.run("/usr/bin/shasum", ["-a", "256", bigFile.path], timeout: 10).output.split(separator: " ").first.map(String.init)
+        let sysMD5 = Shell.run("/sbin/md5", ["-q", bigFile.path], timeout: 10).output.trimmingCharacters(in: .whitespacesAndNewlines)
+        try expectEqual(bigHash?.sha256, sysSHA, "大文件流式 SHA-256 应与 shasum 一致")
+        try expectEqual(bigHash?.md5, sysMD5, "大文件流式 MD5 应与 md5 一致")
+    }
+
+    // MARK: - 28. ToolboxCatalog.isImageURL 过滤 SVG
+
+    private static func testImageURLFiltering() throws {
+        try expect(!ToolboxCatalog.isImageURL(URL(fileURLWithPath: "/tmp/icon.svg")), ".svg 不应触发位图转换菜单")
+        try expect(!ToolboxCatalog.isImageURL(URL(fileURLWithPath: "/tmp/icon.svgz")), ".svgz 不应触发位图转换菜单")
+        try expect(ToolboxCatalog.isImageURL(URL(fileURLWithPath: "/tmp/photo.png")), ".png 应识别为图片")
+        try expect(ToolboxCatalog.isImageURL(URL(fileURLWithPath: "/tmp/photo.jpg")), ".jpg 应识别为图片")
+        try expect(ToolboxCatalog.isImageURL(URL(fileURLWithPath: "/tmp/photo.heic")), ".heic 应识别为图片")
+        try expect(ToolboxCatalog.isImageURL(URL(fileURLWithPath: "/tmp/photo.webp")), ".webp 应识别为图片")
+        try expect(ToolboxCatalog.isImageURL(URL(fileURLWithPath: "/tmp/app.icns")), ".icns 应识别为图片")
     }
 }

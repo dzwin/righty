@@ -22,13 +22,23 @@ struct ToolboxPage: View {
     }
 
     enum ToolboxFilter: String, CaseIterable, Identifiable {
-        case all = "全部"
-        case fileOps = "文件操作"
-        case imageConvert = "图片转换"
-        case openInApp = "进入 App"
-        case archive = "压缩解压"
+        case all
+        case fileOps
+        case imageConvert
+        case openInApp
+        case archive
 
         var id: String { rawValue }
+
+        func title(lang: AppLanguage) -> String {
+            switch self {
+            case .all: return L10n.t("全部", "All", lang: lang)
+            case .fileOps: return L10n.t("文件操作", "File Actions", lang: lang)
+            case .imageConvert: return L10n.t("图片转换", "Images", lang: lang)
+            case .openInApp: return L10n.t("进入 App", "Open With", lang: lang)
+            case .archive: return L10n.t("压缩解压", "Archive", lang: lang)
+            }
+        }
 
         var symbol: String {
             switch self {
@@ -71,7 +81,9 @@ struct ToolboxPage: View {
         if onlyInstalledApps && desc.group == .openInApp && !isInstalledApp(desc) {
             return false
         }
-        return matchesSearch(item.name, extra: desc.hint + " " + item.key)
+        let localizedName = L10n.toolboxName(for: item, descriptor: desc, lang: model.config.language)
+        let localizedHint = L10n.toolboxHint(for: desc, lang: model.config.language)
+        return matchesSearch(item.name + " " + localizedName, extra: desc.hint + " " + localizedHint + " " + item.key)
     }
 
     private func matchesCustomApp(_ app: CustomOpenApp) -> Bool {
@@ -114,6 +126,7 @@ struct ToolboxPage: View {
 
     var body: some View {
         let _ = model.assetRefreshToken
+        let lang = model.config.language
         let visibleTools = visibleToolboxIndices
         let visibleApps = visibleCustomAppIndices
         let visibleToolIDSet = Set(visibleTools.map { model.config.toolboxItems[$0].id })
@@ -126,17 +139,23 @@ struct ToolboxPage: View {
                 MasterTogglePill(
                     state: checkState,
                     titleOverride: isFiltered
-                        ? (checkState == .on ? "停用当前筛选" : "启用当前筛选")
+                        ? (checkState == .on
+                           ? L10n.t("停用当前筛选", "Disable Filtered", lang: lang)
+                           : L10n.t("启用当前筛选", "Enable Filtered", lang: lang))
                         : nil,
                     disabled: totalVisible == 0,
                     onToggle: {
                         toggleAllVisible(toolboxIndices: visibleTools, customAppIndices: visibleApps, currentState: checkState)
                     }
                 )
-                GlassButton(title: "重置", systemImage: "arrow.counterclockwise") {
+                GlassButton(title: L10n.t("重置", "Reset", lang: lang), systemImage: "arrow.counterclockwise") {
                     model.confirmReset(
-                        title: "确认重置工具箱",
-                        message: "内置工具箱开关、排序、终端打开方式及菜单合并选项将恢复为默认设置（自定义 App 保留）。"
+                        title: L10n.t("确认重置工具箱", "Reset Toolbox", lang: lang),
+                        message: L10n.t(
+                            "内置工具箱开关、排序、终端打开方式及菜单合并选项将恢复为默认设置（自定义 App 保留）。",
+                            "Built-in toolbox toggles, order, terminal modes, and folding will reset to defaults (custom apps are kept).",
+                            lang: lang
+                        )
                     ) {
                         var next = model.config
                         next.toolboxItems = RightyConfig.default.toolboxItems
@@ -148,7 +167,7 @@ struct ToolboxPage: View {
                         model.config = next
                     }
                 }
-                GlassButton(title: "添加 App", systemImage: "plus", role: .primary) {
+                GlassButton(title: L10n.t("添加 App", "Add App", lang: lang), systemImage: "plus", role: .primary) {
                     let prevCount = model.config.customOpenApps.count
                     model.addCustomOpenAppViaPanel()
                     if model.config.customOpenApps.count > prevCount,
@@ -175,10 +194,10 @@ struct ToolboxPage: View {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 28, weight: .light))
                             .foregroundStyle(UI.tertiary)
-                        Text("没有匹配的工具项")
+                        Text(L10n.t("没有匹配的工具项", "No matching items", lang: lang))
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(UI.text)
-                        Text("尝试切换分类标签、清空搜索词或关闭「仅看已安装」筛选。")
+                        Text(L10n.t("尝试切换分类标签、清空搜索词或关闭「仅看已安装」筛选。", "Try changing the category, clearing search, or turning off Installed Only.", lang: lang))
                             .font(.system(size: 12))
                             .foregroundStyle(UI.secondary)
                     }
@@ -270,7 +289,8 @@ struct ToolboxPage: View {
     }
 
     private var filterBar: some View {
-        HStack(spacing: 5) {
+        let lang = model.config.language
+        return HStack(spacing: 5) {
             ForEach(ToolboxFilter.allCases) { filter in
                 let isSelected = selectedFilter == filter
                 Button {
@@ -281,7 +301,7 @@ struct ToolboxPage: View {
                     HStack(spacing: 4) {
                         Image(systemName: filter.symbol)
                             .font(.system(size: 10.5, weight: .semibold))
-                        Text(filter.rawValue)
+                        Text(filter.title(lang: lang))
                             .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
                             .lineLimit(1)
                         Text("\(countForFilter(filter))")
@@ -316,35 +336,36 @@ struct ToolboxPage: View {
 
             Spacer(minLength: 6)
 
-            GlassSearchField(placeholder: "搜索工具或编辑器…", text: $searchText)
+            GlassSearchField(placeholder: L10n.t("搜索工具或编辑器…", "Search tools or apps…", lang: lang), text: $searchText)
                 .focused($searchFocused)
                 .frame(minWidth: 136, maxWidth: 200)
         }
     }
 
     private var groupingStrip: some View {
-        HStack(spacing: 10) {
+        let lang = model.config.language
+        return HStack(spacing: 10) {
             HStack(spacing: 5) {
                 Image(systemName: "rectangle.stack")
                     .font(.system(size: 11.5))
                     .foregroundStyle(UI.accent)
-                Text("子菜单折叠：")
+                Text(L10n.t("子菜单折叠：", "Fold submenus:", lang: lang))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(UI.secondary)
                     .lineLimit(1)
             }
             .fixedSize(horizontal: true, vertical: false)
 
-            groupChip("文件操作", isOn: $model.config.menuGrouping.mergeFileOperations)
-            groupChip("图片转换", isOn: $model.config.menuGrouping.mergeImageConversion)
-            groupChip("进入 App", isOn: $model.config.menuGrouping.mergeOpenInApp)
-            groupChip("压缩与解压", isOn: $model.config.menuGrouping.mergeArchive)
+            groupChip(L10n.t("文件操作", "File Actions", lang: lang), isOn: $model.config.menuGrouping.mergeFileOperations)
+            groupChip(L10n.t("图片转换", "Images", lang: lang), isOn: $model.config.menuGrouping.mergeImageConversion)
+            groupChip(L10n.t("进入 App", "Open With", lang: lang), isOn: $model.config.menuGrouping.mergeOpenInApp)
+            groupChip(L10n.t("压缩与解压", "Archive", lang: lang), isOn: $model.config.menuGrouping.mergeArchive)
 
             Spacer(minLength: 8)
 
             if selectedFilter == .all || selectedFilter == .openInApp {
                 HStack(spacing: 6) {
-                    Text("仅看已安装 App")
+                    Text(L10n.t("仅看已安装 App", "Installed Only", lang: lang))
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(UI.secondary)
                         .lineLimit(1)
@@ -422,9 +443,9 @@ private struct CustomAppGlassRow: View {
 
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
-                    EditableGlassTextField(placeholder: "显示名称", text: $app.name)
+                    EditableGlassTextField(placeholder: L10n.t("显示名称", "Display Name", lang: model.config.language), text: $app.name)
                         .opacity(app.enabled ? 1.0 : 0.65)
-                    StatusPill(text: "自定义 App", tint: UI.accent)
+                    StatusPill(text: L10n.t("自定义 App", "Custom App", lang: model.config.language), tint: UI.accent)
                 }
                 Text(app.appPath)
                     .font(.system(size: 11, design: .monospaced))
@@ -436,27 +457,27 @@ private struct CustomAppGlassRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 8) {
-                Toggle("终端模式", isOn: $app.isTerminal)
+                Toggle(L10n.t("终端模式", "Terminal", lang: model.config.language), isOn: $app.isTerminal)
                     .toggleStyle(.checkbox)
                     .font(.system(size: 11.5))
                     .foregroundStyle(UI.secondary)
-                    .help("开启后总是以目录路径打开")
+                    .help(L10n.t("开启后总是以目录路径打开", "Always launch with folder path", lang: model.config.language))
 
                 if !exists {
-                    StatusPill(text: "路径失效", tint: UI.orange, dot: true)
+                    StatusPill(text: L10n.t("路径失效", "Missing", lang: model.config.language), tint: UI.orange, dot: true)
                 }
 
                 if app.isTerminal {
                     Picker("", selection: $app.terminalOpenMode) {
                         ForEach(TerminalOpenMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
+                            Text(L10n.terminalOpenModeTitle(mode, lang: model.config.language)).tag(mode)
                         }
                     }
                     .labelsHidden()
                     .controlSize(.small)
-                    .frame(width: 148)
+                    .frame(width: 158)
                 } else if exists {
-                    StatusPill(text: "已安装", tint: UI.green, dot: true)
+                    StatusPill(text: L10n.t("已安装", "Installed", lang: model.config.language), tint: UI.green, dot: true)
                 }
 
                 Button(action: onDelete) {
@@ -512,15 +533,29 @@ private struct ToolboxGlassRow: View {
                 .opacity(item.enabled ? 1.0 : 0.55)
 
             VStack(alignment: .leading, spacing: 1) {
-                EditableGlassTextField(placeholder: "显示名称", text: $item.name)
+                EditableGlassTextField(
+                    placeholder: L10n.t("显示名称", "Display Name", lang: model.config.language),
+                    text: Binding(
+                        get: {
+                            if let desc = descriptor {
+                                return L10n.toolboxName(for: item, descriptor: desc, lang: model.config.language)
+                            }
+                            return item.name
+                        },
+                        set: { item.name = $0 }
+                    )
+                )
                     .opacity(item.enabled ? 1.0 : 0.65)
-                if let hint = descriptor?.hint, !hint.isEmpty {
-                    Text(hint)
-                        .font(.system(size: 11))
-                        .foregroundStyle(UI.tertiary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .padding(.leading, 7)
+                if let desc = descriptor {
+                    let hint = L10n.toolboxHint(for: desc, lang: model.config.language)
+                    if !hint.isEmpty {
+                        Text(hint)
+                            .font(.system(size: 11))
+                            .foregroundStyle(UI.tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .padding(.leading, 7)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -537,12 +572,13 @@ private struct ToolboxGlassRow: View {
 
     @ViewBuilder
     private var optionControl: some View {
+        let lang = model.config.language
         if isTerminalItem {
             HStack(spacing: 8) {
                 if let desc = descriptor, desc.appBundleID != nil || desc.appName != nil {
                     let installed = UIAssetCache.shared.appURL(for: desc) != nil
                     if !installed {
-                        StatusPill(text: "未安装", tint: UI.tertiary)
+                        StatusPill(text: L10n.t("未安装", "Not installed", lang: lang), tint: UI.tertiary)
                     }
                 }
                 Picker("", selection: Binding(
@@ -550,46 +586,58 @@ private struct ToolboxGlassRow: View {
                     set: { model.config.terminalOpenModes[item.key] = $0 }
                 )) {
                     ForEach(TerminalOpenMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
+                        Text(L10n.terminalOpenModeTitle(mode, lang: lang)).tag(mode)
                     }
                 }
                 .labelsHidden()
                 .controlSize(.small)
-                .frame(width: 152)
+                .frame(width: 162)
             }
         } else if item.key == "permanentDelete" {
             Picker("", selection: $model.config.confirmPermanentDelete) {
-                Text("需要再次确认").tag(true)
-                Text("不需要再次确认").tag(false)
+                Text(L10n.t("需要再次确认", "Ask Confirmation", lang: lang)).tag(true)
+                Text(L10n.t("不需要再次确认", "Delete Immediately", lang: lang)).tag(false)
             }
             .labelsHidden()
             .controlSize(.small)
-            .frame(width: 152)
+            .frame(width: 162)
         } else if item.key == "cut" {
             Picker("", selection: $model.config.hideFilesWhenCutting) {
-                Text("剪切时隐藏选中的文件").tag(true)
-                Text("剪切时不隐藏选中的文件").tag(false)
+                Text(L10n.t("剪切时隐藏选中的文件", "Hide items when cut", lang: lang)).tag(true)
+                Text(L10n.t("剪切时不隐藏选中的文件", "Keep items visible", lang: lang)).tag(false)
             }
             .labelsHidden()
             .controlSize(.small)
             .frame(width: 186)
         } else if item.key == "copyPath" {
             Picker("", selection: $model.config.copyRealPath) {
-                Text("原始路径").tag(false)
-                Text("真实路径（解析符号链接）").tag(true)
+                Text(L10n.t("原始路径", "Original Path", lang: lang)).tag(false)
+                Text(L10n.t("真实路径（解析符号链接）", "Real Path (resolve symlinks)", lang: lang)).tag(true)
             }
             .labelsHidden()
             .controlSize(.small)
-            .frame(width: 186)
+            .frame(width: 196)
         } else if item.key == "compress7z" || item.key == "compress7zDelete" || item.key == "compressSeparate7z" {
             let ready = UIAssetCache.shared.has7zTool()
-            StatusPill(text: ready ? "7zz 已就绪" : "需安装 7zz", tint: ready ? UI.green : UI.orange, dot: true)
+            StatusPill(
+                text: ready ? L10n.t("7zz 已就绪", "7zz Ready", lang: lang) : L10n.t("需安装 7zz", "Requires 7zz", lang: lang),
+                tint: ready ? UI.green : UI.orange,
+                dot: true
+            )
         } else if item.key == "convertWebP" {
             let ready = UIAssetCache.shared.hasCWEBPTool()
-            StatusPill(text: ready ? "cwebp 已就绪" : "需安装 cwebp", tint: ready ? UI.green : UI.orange, dot: true)
+            StatusPill(
+                text: ready ? L10n.t("cwebp 已就绪", "cwebp Ready", lang: lang) : L10n.t("需安装 cwebp", "Requires cwebp", lang: lang),
+                tint: ready ? UI.green : UI.orange,
+                dot: true
+            )
         } else if let desc = descriptor, desc.appBundleID != nil || desc.appName != nil {
             let installed = UIAssetCache.shared.appURL(for: desc) != nil
-            StatusPill(text: installed ? "已安装" : "未安装", tint: installed ? UI.green : UI.tertiary, dot: installed)
+            StatusPill(
+                text: installed ? L10n.t("已安装", "Installed", lang: lang) : L10n.t("未安装", "Not installed", lang: lang),
+                tint: installed ? UI.green : UI.tertiary,
+                dot: installed
+            )
         }
     }
 }
@@ -621,10 +669,18 @@ struct ToolboxRowIcon: View {
                 .scaledToFit()
                 .frame(width: 28, height: 28)
         } else {
-            Image(systemName: ToolboxCatalog.descriptor(for: key)?.symbol ?? "wrench")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(UI.accent)
-                .frame(width: 28, height: 28)
+            ZStack {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(UI.glassCardElevated)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(UI.glassStrokeBottom, lineWidth: 0.7)
+                    )
+                Image(systemName: ToolboxCatalog.descriptor(for: key)?.symbol ?? "wrench")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(UI.accent)
+            }
+            .frame(width: 28, height: 28)
         }
     }
 }

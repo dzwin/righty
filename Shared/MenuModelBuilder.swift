@@ -293,22 +293,38 @@ enum MenuModelBuilder {
         for item: ToolboxItem,
         descriptor: ToolboxDescriptor,
         allTargetsLocked: Bool,
-        singleSelectedName: String?
+        singleSelectedName: String?,
+        lang: AppLanguage = .zhHans
     ) -> String {
+        let english = L10n.isEnglish(lang)
         if item.key == "toggleLock" && item.name == descriptor.name {
+            if english {
+                return allTargetsLocked ? "Unlock" : "Lock"
+            }
             return allTargetsLocked ? "取消锁定" : "锁定"
         }
         if let singleName = singleSelectedName, item.name == descriptor.name {
-            switch item.key {
-            case "compressZip": return "压缩为 \"\(singleName).zip\""
-            case "compressZipDelete": return "压缩为 \"\(singleName).zip\" 并删除原文件"
-            case "compress7z": return "压缩为 \"\(singleName).7z\""
-            case "compress7zDelete": return "压缩为 \"\(singleName).7z\" 并删除原文件"
-            case "compressTarGz": return "压缩为 \"\(singleName).tar.gz\""
-            default: break
+            if english {
+                switch item.key {
+                case "compressZip": return "Compress to \"\(singleName).zip\""
+                case "compressZipDelete": return "Compress to \"\(singleName).zip\" & Delete"
+                case "compress7z": return "Compress to \"\(singleName).7z\""
+                case "compress7zDelete": return "Compress to \"\(singleName).7z\" & Delete"
+                case "compressTarGz": return "Compress to \"\(singleName).tar.gz\""
+                default: break
+                }
+            } else {
+                switch item.key {
+                case "compressZip": return "压缩为 \"\(singleName).zip\""
+                case "compressZipDelete": return "压缩为 \"\(singleName).zip\" 并删除原文件"
+                case "compress7z": return "压缩为 \"\(singleName).7z\""
+                case "compress7zDelete": return "压缩为 \"\(singleName).7z\" 并删除原文件"
+                case "compressTarGz": return "压缩为 \"\(singleName).tar.gz\""
+                default: break
+                }
             }
         }
-        return item.name
+        return L10n.toolboxName(for: item, descriptor: descriptor, lang: lang)
     }
 
     static func buildPlan(

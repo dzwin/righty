@@ -27,10 +27,11 @@ macOS Finder's context menu is missing everyday essentials—creating new files,
 
 **Righty** is built to be the opposite:
 
-- **100% Native & Lightweight** — Written in Swift, AppKit, and SwiftUI. Lives quietly in the menu bar with **0% idle CPU** (kernel `kqueue` event watcher, no polling timers).
-- **Zero Bloat, Zero Telemetry** — No accounts, no ads, no analytics, no network calls. All settings live in a plain local JSON file.
+- **100% Native & Lightweight** — Written in Swift, AppKit, and SwiftUI. Lives quietly in the menu bar with **0% idle CPU** (kernel `kqueue` event watcher, no polling timers). Fast actions and heavy archive/image jobs run on separate queues so long compressions never block everyday clicks.
+- **Zero Bloat, Zero Telemetry** — No accounts, no ads, no analytics, no automatic network requests (only a manual **Check for Updates** button in About & Status / menu bar). All settings live in a plain local JSON file with one-click **Export / Import**.
+- **Bilingual (English & 简体中文)** — Physical bundle name `Righty.app` (displays as **小右键** on Chinese macOS and **Righty** on English macOS), with an in-app language switcher (`System / 简体中文 / English`) applying immediately to both UI and Finder context menu.
 - **Works Everywhere** — Local disks, external drives, and **iCloud Drive / OneDrive** (via optional modifier + right-click or middle-click shortcut menu).
-- **Safe by Default** — Never overwrites existing files on collision, guards against Zip Slip / symlink escapes during extraction, and protects `.app` / `.pages` bundles from accidental corruption.
+- **Safe by Default & Crisp Feedback** — Clean folded submenus on fresh installs, confirmation before hiding all files, Zip Slip / symlink-escape extraction guards, protected critical-path checks, and an optional non-focus-stealing **Action Feedback HUD**.
 
 ---
 
@@ -58,7 +59,7 @@ macOS Finder's context menu is missing everyday essentials—creating new files,
     <td align="center" width="50%">
       <img src="docs/screenshots/toolbox.png" alt="Toolbox" />
       <br />
-      <sub><b>Toolbox</b> — Category filters, submenu folding & 32 built-in terminals/editors</sub>
+      <sub><b>Toolbox</b> — Category filters, submenu folding & 36 built-in terminals/editors</sub>
     </td>
   </tr>
 </table>
@@ -85,24 +86,24 @@ macOS Finder's context menu is missing everyday essentials—creating new files,
 - **Smart Lock / Unlock** — Single context-aware menu item that flips between Lock and Unlock (`chflags -h uchg`).
 - **Hide / Unhide** — Toggle hidden flags on selected items or everything in the current directory without restarting Finder.
 - **Dissolve Folder** — Hoist folder contents up to the parent directory and safely remove the empty folder (`rmdir`, skips `.DS_Store` & `Icon\r`).
-- **More Utilities** — File Info (with folder size & image dimensions), New Folder from Filename, Copy Name, Copy Path (raw or symlink-resolved), Desktop Shortcut, AirDrop, Permanent Delete (with confirmation), Grant Write Permission, Toggle File Extension, Set as Wallpaper, Print, **Fix Garbled Filenames** (GBK/Big5/Shift-JIS preview & batch rename), and **QR Code Generator** (plus macOS global Services: *Services → 小右键：转换成二维码*).
+- **More Utilities** — **File Info Inspector** (async folder size, image dimensions, streaming **SHA-256 / MD5** checksums), New Folder from Filename, Copy Name, Copy Path (raw or symlink-resolved), Desktop Shortcut, AirDrop, Permanent Delete (with confirmation & critical-path guards), Grant Write Permission, Toggle File Extension, Set as Wallpaper, Print, **Fix Garbled Filenames** (GBK/Big5/Shift-JIS preview & batch rename), and **QR Code Generator** (plus macOS global Services: *Services → Righty: Generate QR Code*).
 
 ### 5. Image & Icon Conversion
-Appears automatically when images are selected:
+Appears automatically when raster images are selected (excludes vector `.svg`):
 - **Formats**: `WebP` (via `cwebp`, auto-bridges HEIC/GIF/BMP), `HEIC`, `JPG`, `PNG`
-- **App Icons**: `.icns`, macOS `.iconset`, and iOS `.appiconset` (with `Contents.json`)
+- **App Icons**: `.icns`, macOS `.iconset`, and iOS `.appiconset` (with `Contents.json`), all rendered with **aspect-fit transparent padding** so non-square images never stretch.
 
 ### 6. Multi-Format Archive & Extract
 - **Compress**: `ZIP`, `7z`, `tar.gz`, **Password-Protected ZIP / 7z**, Compress & Delete Original, and Separate ZIP / 7z for multi-selection.
 - **Extract**: `.zip`, `.7z`, `.rar`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2`, `.tar.xz`, `.txz`, `.gz`, `.bz2`, `.xz`, `.cpio`, `.xar`, `.iso` — with smart single-root unwrapping, password retry dialog, streaming decompression, and **Zip Slip / symlink escape protection**.
 
-### 7. Open in 32 Terminals & Editors (+ Any Custom App)
+### 7. Open in 36 Terminals & Editors (+ Any Custom App)
 Only installed apps appear in your Finder menu—zero clutter.
 
 | Category | Built-in Apps |
 | :--- | :--- |
-| **Terminals** *(New Window / New Tab)* | Terminal, iTerm2, Ghostty, Warp, Tabby, Hyper (+ Kitty, WezTerm, Alacritty via Custom App) |
-| **Code Editors** | VS Code, Cursor, Windsurf, Zed, Antigravity, Fleet, Sublime Text, Sublime Merge, CotEditor, Emacs, Visual Studio, HBuilderX |
+| **Terminals** *(New Window / New Tab)* | Terminal, iTerm2, Ghostty, Warp, Tabby, Hyper, Kitty, WezTerm, Alacritty |
+| **Code Editors** | Xcode, VS Code, Cursor, Windsurf, Zed, Antigravity, Fleet, Sublime Text, Sublime Merge, CotEditor, Emacs, Visual Studio, HBuilderX |
 | **JetBrains IDEs** | IntelliJ IDEA, WebStorm, PyCharm, GoLand, CLion, PhpStorm, Rider, DataGrip, RubyMine, Android Studio, AppCode |
 | **Notes & Docs** | Obsidian, Typora, MarkText |
 
@@ -111,12 +112,12 @@ Only installed apps appear in your Finder menu—zero clutter.
 ## Installation
 
 1. Download the latest release (`.dmg` or `.zip`) from [GitHub Releases](https://github.com/dzwin/righty/releases).
-2. Drag **`小右键.app`** into `/Applications`.
+2. Drag **`Righty.app`** into `/Applications` (displays as **小右键** on Chinese macOS).
 3. Because release builds are currently ad-hoc signed (not Apple-notarized), clear the macOS quarantine attribute once in Terminal before first launch:
    ```sh
-   xattr -cr "/Applications/小右键.app"
+   xattr -cr /Applications/Righty.app
    ```
-4. Open **`小右键.app`**. On first launch, it registers and enables the Finder Sync extension automatically.
+4. Open **`Righty.app`**. On first launch, it silently registers and enables the Finder Sync extension (without forcibly restarting Finder). If the menu does not appear right away, click **Restart Finder** in the app or menu bar.
 
 ### Optional CLI Engines
 For `7z` / `RAR` / `xz` archive support and `WebP` conversion, install via [Homebrew](https://brew.sh):
@@ -154,7 +155,7 @@ bash scripts/run_tests.sh
 # 2. Build Release (.dmg, .zip, SHA256SUMS)
 bash scripts/package_release.sh ../outs
 
-# 3. Build and install directly into /Applications/小右键.app
+# 3. Build and install directly into /Applications/Righty.app
 bash scripts/package_release.sh --install ../outs
 ```
 

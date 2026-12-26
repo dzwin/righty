@@ -31,6 +31,7 @@ extension AppModel {
             }
             AppLog.write("新建文件: \(destination.path)")
             playCompletionSoundIfEnabled(snapshot: snapshot)
+            showHUD(L10n.t("已新建 \(destination.lastPathComponent)", "Created \(destination.lastPathComponent)", lang: snapshot.language), snapshot: snapshot)
             if snapshot.autoOpenCreatedFile {
                 DispatchQueue.main.async {
                     NSWorkspace.shared.open(destination)
@@ -56,21 +57,42 @@ extension AppModel {
         try? fm.setAttributes(attrs, ofItemAtPath: url.path)
     }
 
-    // 在访达里选中新文件并按回车进入重命名
+    // 在访达里选中新文件并确认选中项匹配后再按回车进入重命名，避免误改其他文件
     func selectAndBeginRenameInFinder(_ url: URL) {
         let renameScript = """
         on run argv
             set targetPath to item 1 of argv
             tell application "Finder"
                 activate
-                select (POSIX file targetPath as alias)
+                set targetAlias to (POSIX file targetPath as alias)
+                set expectedPath to POSIX path of targetAlias
+                select targetAlias
             end tell
-            delay 0.12
-            tell application "System Events"
-                tell process "Finder"
-                    key code 36
+            set matched to false
+            repeat 6 times
+                delay 0.08
+                tell application "Finder"
+                    try
+                        set curSel to selection
+                        if (count of curSel) is 1 then
+                            set selPath to POSIX path of (item 1 of curSel as alias)
+                            if selPath is expectedPath then
+                                set matched to true
+                            end if
+                        end if
+                    end try
                 end tell
-            end tell
+                if matched then exit repeat
+            end repeat
+            if matched then
+                tell application "System Events"
+                    tell process "Finder"
+                        key code 36
+                    end tell
+                end tell
+                return "renamed"
+            end if
+            return "selected_only"
         end run
         """
         let res = AppleScriptRunner.run(renameScript, arguments: [url.path])
@@ -140,6 +162,7 @@ extension AppModel {
             }
             AppLog.writeAsync("新建文件(窗口): \(url.path)")
             playCompletionSoundIfEnabled(snapshot: snapshot)
+            showHUD(L10n.t("已新建 \(url.lastPathComponent)", "Created \(url.lastPathComponent)", lang: snapshot.language), snapshot: snapshot)
             if snapshot.autoOpenCreatedFile {
                 NSWorkspace.shared.open(url)
             }

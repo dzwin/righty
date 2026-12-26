@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import UniformTypeIdentifiers
 
 struct ToolboxItem: Codable, Identifiable, Hashable {
@@ -127,6 +128,10 @@ enum ToolboxCatalog {
             ("openWarp", "进入 Warp", "dev.warp.Warp-Stable", ["dev.warp.Warp-Preview"], "Warp", true),
             ("openTabby", "进入 Tabby", "org.tabby", [], "Tabby", true),
             ("openHyper", "进入 Hyper", "co.zeit.hyper", [], "Hyper", true),
+            ("openKitty", "进入 Kitty", "net.kovidgoyal.kitty", [], "kitty", true),
+            ("openWezTerm", "进入 WezTerm", "com.github.wez.wezterm", [], "WezTerm", true),
+            ("openAlacritty", "进入 Alacritty", "org.alacritty", [], "Alacritty", true),
+            ("openXcode", "进入 Xcode", "com.apple.dt.Xcode", ["com.apple.dt.Xcode-beta"], "Xcode", false),
             ("openVSCode", "进入 VSCode", "com.microsoft.VSCode", ["com.microsoft.VSCodeInsiders"], "Visual Studio Code", false),
             ("openCursor", "进入 Cursor", "com.todesktop.230313mzl4w4u92", [], "Cursor", false),
             ("openWindsurf", "进入 Windsurf", "com.exafunction.windsurf", [], "Windsurf", false),
@@ -207,15 +212,26 @@ enum ToolboxCatalog {
         return values.isDirectory == true && values.isPackage != true
     }
 
+    private static let supportedRasterUTIs: Set<String> = {
+        let identifiers = (CGImageSourceCopyTypeIdentifiers() as? [String]) ?? []
+        return Set(identifiers)
+    }()
+
     static func isImageURL(_ url: URL) -> Bool {
         if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
             return false
         }
         let ext = url.pathExtension.lowercased()
         guard !ext.isEmpty else { return false }
+        // SVG 属于矢量图形，macOS sips / ImageIO 无法按位图可靠转换
+        if ext == "svg" || ext == "svgz" { return false }
         if ext == "icns" { return true }
-        guard let type = UTType(filenameExtension: ext) else { return false }
-        return type.conforms(to: .image)
+        guard let type = UTType(filenameExtension: ext), type.conforms(to: .image) else { return false }
+        if supportedRasterUTIs.contains(type.identifier) { return true }
+        return supportedRasterUTIs.contains { rawUTI in
+            guard let supported = UTType(rawUTI) else { return false }
+            return type.conforms(to: supported)
+        }
     }
 
     static let supportedArchiveExtensions: Set<String> = [

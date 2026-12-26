@@ -31,7 +31,7 @@ STAGE_DIR="$(mktemp -d /tmp/righty-stage.XXXXXX)"
 DMG_STAGE="$(mktemp -d /tmp/righty-dmg-stage.XXXXXX)"
 
 cleanup() {
-    local built="$DERIVED_DIR/Build/Products/Release/小右键.app"
+    local built="$DERIVED_DIR/Build/Products/Release/Righty.app"
     if [ -x "$LSREG" ]; then
         "$LSREG" -u "$built/Contents/PlugIns/RightyExt.appex" 2>/dev/null || true
         "$LSREG" -u "$built" 2>/dev/null || true
@@ -50,8 +50,8 @@ xcodebuild \
     ONLY_ACTIVE_ARCH=NO \
     clean build
 
-BUILT_APP="$DERIVED_DIR/Build/Products/Release/小右键.app"
-CLEAN_APP="$STAGE_DIR/小右键.app"
+BUILT_APP="$DERIVED_DIR/Build/Products/Release/Righty.app"
+CLEAN_APP="$STAGE_DIR/Righty.app"
 DMG_NAME="Righty-${VERSION}-macos.dmg"
 ZIP_NAME="Righty-${VERSION}-macos.zip"
 
@@ -63,10 +63,21 @@ codesign --force --sign - --entitlements "$ROOT_DIR/RightyExt/RightyExt.entitlem
     "$CLEAN_APP/Contents/PlugIns/RightyExt.appex"
 codesign --force --sign - --timestamp=none "$CLEAN_APP"
 
-echo "==> 校验签名、双架构与安全权限（严禁 Release 残留 get-task-allow）"
+echo "==> 校验多语言资源、签名、双架构与安全权限"
+for lproj in \
+    "$CLEAN_APP/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" \
+    "$CLEAN_APP/Contents/Resources/en.lproj/InfoPlist.strings" \
+    "$CLEAN_APP/Contents/PlugIns/RightyExt.appex/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" \
+    "$CLEAN_APP/Contents/PlugIns/RightyExt.appex/Contents/Resources/en.lproj/InfoPlist.strings"; do
+    if [ ! -f "$lproj" ]; then
+        echo "ERROR: 缺少多语言资源文件：$lproj" >&2
+        exit 1
+    fi
+done
+
 codesign --verify --deep --strict --verbose=2 "$CLEAN_APP"
 
-MAIN_BIN="$CLEAN_APP/Contents/MacOS/小右键"
+MAIN_BIN="$CLEAN_APP/Contents/MacOS/Righty"
 EXT_BIN="$CLEAN_APP/Contents/PlugIns/RightyExt.appex/Contents/MacOS/RightyExt"
 for bin in "$MAIN_BIN" "$EXT_BIN"; do
     ARCH_LIST="$(lipo -archs "$bin")"
@@ -86,16 +97,16 @@ done
 echo "安全检查通过：Release 产物不含 get-task-allow。"
 
 echo "==> 清理旧发行文件（不保留散装 .app 防止系统重复索引）"
-rm -rf "$OUT_DIR/小右键.app" "$OUT_DIR/$DMG_NAME" "$OUT_DIR/$ZIP_NAME" "$OUT_DIR/SHA256SUMS.txt"
+rm -rf "$OUT_DIR/Righty.app" "$OUT_DIR/小右键.app" "$OUT_DIR/$DMG_NAME" "$OUT_DIR/$ZIP_NAME" "$OUT_DIR/SHA256SUMS.txt"
 
 echo "==> 生成 $ZIP_NAME"
-(cd "$STAGE_DIR" && ditto -c -k --norsrc --keepParent "小右键.app" "$OUT_DIR/$ZIP_NAME")
+(cd "$STAGE_DIR" && ditto -c -k --norsrc --keepParent "Righty.app" "$OUT_DIR/$ZIP_NAME")
 
 echo "==> 生成 $DMG_NAME"
-ditto --norsrc "$CLEAN_APP" "$DMG_STAGE/小右键.app"
+ditto --norsrc "$CLEAN_APP" "$DMG_STAGE/Righty.app"
 ln -s /Applications "$DMG_STAGE/Applications"
 hdiutil create \
-    -volname "小右键 ${VERSION}" \
+    -volname "Righty ${VERSION}" \
     -srcfolder "$DMG_STAGE" \
     -fs APFS \
     -ov \
@@ -106,25 +117,37 @@ echo "==> 生成并校验 SHA256SUMS.txt"
 (cd "$OUT_DIR" && shasum -a 256 "$DMG_NAME" "$ZIP_NAME" > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
 
 if [ "$INSTALL_APP" -eq 1 ]; then
-    echo "==> 替换安装到 /Applications/小右键.app 并刷新访达"
+    echo "==> 替换安装到 /Applications/Righty.app（清理旧版 小右键.app）并刷新访达"
+    killall Righty 2>/dev/null || true
     killall 小右键 2>/dev/null || true
     killall RightyExt 2>/dev/null || true
     for _ in $(seq 1 30); do
-        if ! pgrep -x "小右键" >/dev/null 2>&1; then break; fi
+        if ! pgrep -x "Righty" >/dev/null 2>&1 && ! pgrep -x "小右键" >/dev/null 2>&1; then break; fi
         sleep 0.1
     done
+    if pgrep -x "Righty" >/dev/null 2>&1; then
+        pkill -9 -x "Righty" 2>/dev/null || true
+        sleep 0.2
+    fi
     if pgrep -x "小右键" >/dev/null 2>&1; then
         pkill -9 -x "小右键" 2>/dev/null || true
         sleep 0.2
     fi
-    rm -rf /Applications/小右键.app
-    ditto --norsrc "$CLEAN_APP" /Applications/小右键.app
-    xattr -cr /Applications/小右键.app
-    "$LSREG" -f -R /Applications/小右键.app
-    /usr/bin/pluginkit -a /Applications/小右键.app/Contents/PlugIns/RightyExt.appex
+    if [ -d "/Applications/小右键.app" ]; then
+        if [ -x "$LSREG" ]; then
+            "$LSREG" -u "/Applications/小右键.app/Contents/PlugIns/RightyExt.appex" 2>/dev/null || true
+            "$LSREG" -u "/Applications/小右键.app" 2>/dev/null || true
+        fi
+        rm -rf "/Applications/小右键.app"
+    fi
+    rm -rf /Applications/Righty.app
+    ditto --norsrc "$CLEAN_APP" /Applications/Righty.app
+    xattr -cr /Applications/Righty.app
+    "$LSREG" -f -R /Applications/Righty.app
+    /usr/bin/pluginkit -a /Applications/Righty.app/Contents/PlugIns/RightyExt.appex
     /usr/bin/pluginkit -e use -i com.dzwin.righty.finder
     /usr/bin/killall Finder 2>/dev/null || true
-    /usr/bin/open /Applications/小右键.app
+    /usr/bin/open /Applications/Righty.app
 fi
 
 echo "==> 发行包构建完成:"

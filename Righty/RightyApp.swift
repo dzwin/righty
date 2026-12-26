@@ -52,6 +52,22 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             .store(in: &cancellables)
         applyAppearance(model.config.appearance)
 
+        model.$config
+            .map(\.language)
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] lang in
+                self?.applyLanguage(lang)
+            }
+            .store(in: &cancellables)
+
+        model.$activeBackgroundTasks
+            .receive(on: RunLoop.main)
+            .sink { [weak self] tasks in
+                self?.updateStatusItemAppearance(activeTasks: tasks)
+            }
+            .store(in: &cancellables)
+
         // 登录项自启或由访达扩展拉起（--background）时只驻留菜单栏，不弹设置窗口
         if !shouldLaunchSilently() {
             showMainWindow()
@@ -77,7 +93,7 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         false
     }
 
-    // 即使隐藏了菜单栏图标或关闭了窗口，再次打开「小右键.app」也能直接唤起主设置窗口
+    // 即使隐藏了菜单栏图标或关闭了窗口，再次打开 Righty.app 也能直接唤起主设置窗口
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showMainWindow()
         return true
@@ -104,13 +120,42 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         }
     }
 
-    // 外观设置只作用于主窗口和二维码弹窗，顶部菜单栏和云盘右键菜单跟随系统
+    // 外观设置只作用于主窗口、二维码弹窗和文件信息窗口，菜单栏和右键菜单跟随系统
     private func applyAppearance(_ mode: AppAppearance) {
         currentAppearanceMode = mode
         let target = Self.nsAppearance(for: mode)
         NSApp.appearance = nil
         mainWindow?.appearance = target
         QRCodeWindowPresenter.shared.applyAppearance(mode)
+        FileInfoWindowPresenter.shared.applyAppearance(mode)
+    }
+
+    private func applyLanguage(_ lang: AppLanguage) {
+        mainWindow?.title = L10n.appName(lang: lang)
+        setupMainMenu()
+        rebuildStatusMenu()
+        updateStatusItemAppearance(activeTasks: model.activeBackgroundTasks)
+        FileInfoWindowPresenter.shared.applyLanguage(lang)
+    }
+
+    private func updateStatusItemAppearance(activeTasks: [(id: UUID, label: String)]) {
+        guard let button = statusItem?.button else { return }
+        let lang = model.config.language
+        if activeTasks.isEmpty {
+            let image = NSImage(systemSymbolName: "cursorarrow.click.2", accessibilityDescription: L10n.appName(lang: lang))
+            image?.isTemplate = true
+            button.image = image
+            button.toolTip = L10n.appName(lang: lang)
+        } else {
+            let image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: L10n.appName(lang: lang))
+            image?.isTemplate = true
+            button.image = image
+            button.toolTip = L10n.t(
+                "正在执行 \(activeTasks.count) 项任务：\(activeTasks.map(\.label).joined(separator: "、"))",
+                "Running \(activeTasks.count) task(s): \(activeTasks.map(\.label).joined(separator: ", "))",
+                lang: lang
+            )
+        }
     }
 
     // MARK: - 主窗口管理
@@ -131,7 +176,7 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             backing: .buffered,
             defer: false
         )
-        window.title = "小右键"
+        window.title = L10n.appName(lang: model.config.language)
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isOpaque = false
@@ -191,37 +236,65 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
 
     private func rebuildStatusMenu() {
         guard let menu = statusMenu else { return }
+        let lang = model.config.language
         menu.removeAllItems()
 
-        let openItem = NSMenuItem(title: "打开小右键", action: #selector(showMainWindow), keyEquivalent: "")
+        let openItem = NSMenuItem(title: L10n.t("打开小右键", "Open Righty", lang: lang), action: #selector(showMainWindow), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
 
         menu.addItem(.separator())
 
-        let stateItem = NSMenuItem(title: "访达扩展：\(model.extensionState)", action: nil, keyEquivalent: "")
+        if !model.activeBackgroundTasks.isEmpty {
+            let busyItem = NSMenuItem(
+                title: L10n.t(
+                    "后台进行中（\(model.activeBackgroundTasks.count)）：\(model.activeBackgroundTasks[0].label)",
+                    "Running (\(model.activeBackgroundTasks.count)): \(model.activeBackgroundTasks[0].label)",
+                    lang: lang
+                ),
+                action: nil,
+                keyEquivalent: ""
+            )
+            busyItem.isEnabled = false
+            menu.addItem(busyItem)
+            menu.addItem(.separator())
+        }
+
+        let stateItem = NSMenuItem(
+            title: L10n.t("访达扩展：\(model.extensionState)", "Finder Extension: \(model.extensionState)", lang: lang),
+            action: nil,
+            keyEquivalent: ""
+        )
         stateItem.isEnabled = false
         menu.addItem(stateItem)
 
         if model.extensionEnabled {
-            let disableItem = NSMenuItem(title: "停用访达扩展", action: #selector(disableExtensionAction), keyEquivalent: "")
+            let disableItem = NSMenuItem(title: L10n.t("停用访达扩展", "Disable Finder Extension", lang: lang), action: #selector(disableExtensionAction), keyEquivalent: "")
             disableItem.target = self
             menu.addItem(disableItem)
         } else {
-            let enableItem = NSMenuItem(title: "启用访达扩展", action: #selector(enableExtensionAction), keyEquivalent: "")
+            let enableItem = NSMenuItem(title: L10n.t("启用访达扩展", "Enable Finder Extension", lang: lang), action: #selector(enableExtensionAction), keyEquivalent: "")
             enableItem.target = self
             menu.addItem(enableItem)
         }
 
-        let restartItem = NSMenuItem(title: "重启访达", action: #selector(restartFinderAction), keyEquivalent: "")
+        let restartItem = NSMenuItem(title: L10n.t("重启访达", "Restart Finder", lang: lang), action: #selector(restartFinderAction), keyEquivalent: "")
         restartItem.target = self
         menu.addItem(restartItem)
 
+        let updateItem = NSMenuItem(title: L10n.t("检查更新…", "Check for Updates…", lang: lang), action: #selector(checkUpdatesAction), keyEquivalent: "")
+        updateItem.target = self
+        menu.addItem(updateItem)
+
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "退出小右键", action: #selector(quitAppAction), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: L10n.t("退出小右键", "Quit Righty", lang: lang), action: #selector(quitAppAction), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
+    }
+
+    @objc private func checkUpdatesAction() {
+        model.checkForUpdates(presentAlert: true)
     }
 
     @objc private func enableExtensionAction() {
@@ -254,12 +327,14 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             return
         }
         let appearance = currentAppearanceMode
+        let lang = model.config.language
         DispatchQueue.main.async {
             QRCodeWindowPresenter.shared.show(
                 initialText: text,
                 alternateContent: nil,
-                title: "选中文本",
-                appearance: appearance
+                title: L10n.t("选中文本", "Selected Text", lang: lang),
+                appearance: appearance,
+                language: lang
             )
         }
     }
@@ -267,33 +342,34 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     // MARK: - 主菜单
 
     private func setupMainMenu() {
+        let lang = model.config.language
         let mainMenu = NSMenu()
 
         let appMenuItem = NSMenuItem()
-        let appMenu = NSMenu(title: "小右键")
-        appMenu.addItem(withTitle: "打开小右键", action: #selector(showMainWindow), keyEquivalent: ",")
+        let appMenu = NSMenu(title: L10n.appName(lang: lang))
+        appMenu.addItem(withTitle: L10n.t("打开小右键", "Open Righty", lang: lang), action: #selector(showMainWindow), keyEquivalent: ",")
         appMenu.items.last?.target = self
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "退出小右键", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: L10n.t("退出小右键", "Quit Righty", lang: lang), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
         let editMenuItem = NSMenuItem()
-        let editMenu = NSMenu(title: "编辑")
-        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
-        editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        let editMenu = NSMenu(title: L10n.t("编辑", "Edit", lang: lang))
+        editMenu.addItem(withTitle: L10n.t("撤销", "Undo", lang: lang), action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: L10n.t("重做", "Redo", lang: lang), action: Selector(("redo:")), keyEquivalent: "Z")
         editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: L10n.t("剪切", "Cut", lang: lang), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: L10n.t("拷贝", "Copy", lang: lang), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L10n.t("粘贴", "Paste", lang: lang), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: L10n.t("全选", "Select All", lang: lang), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
         let windowMenuItem = NSMenuItem()
-        let windowMenu = NSMenu(title: "窗口")
-        windowMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        windowMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        let windowMenu = NSMenu(title: L10n.t("窗口", "Window", lang: lang))
+        windowMenu.addItem(withTitle: L10n.t("关闭窗口", "Close Window", lang: lang), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(withTitle: L10n.t("最小化", "Minimize", lang: lang), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 
