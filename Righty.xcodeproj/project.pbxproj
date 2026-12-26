@@ -49,6 +49,7 @@
 		2CD02F5973C848734A037560 /* ui_tool_lockFile.png in Resources */ = {isa = PBXBuildFile; fileRef = CC5F6B6495816C53FB8D6943 /* ui_tool_lockFile.png */; };
 		3178B348921463F919F19944 /* ui_tool_openCLion.png in Resources */ = {isa = PBXBuildFile; fileRef = 9940CDE7602742C9F2A12C67 /* ui_tool_openCLion.png */; };
 		3284EDDB2E8A96E112A08776 /* ui_tool_unlockFile.png in Resources */ = {isa = PBXBuildFile; fileRef = 8F400C0C72D2EC6949262609 /* ui_tool_unlockFile.png */; };
+		333943ACF031431656578230 /* BackgroundTaskQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE7FFD335950B80FD467814F /* BackgroundTaskQueue.swift */; };
 		36730F944CDFB91EB4B41478 /* ui_tool_compressZip.png in Resources */ = {isa = PBXBuildFile; fileRef = 11CE1146B1FDE3436F133B17 /* ui_tool_compressZip.png */; };
 		377690633994EA8DC8F784C6 /* ArchiveService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAFDEFDB6AB783BAC074B42D /* ArchiveService.swift */; };
 		37ED5C4147E5F7FDAEB3C602 /* ui_tool_shortcutDesktop.png in Resources */ = {isa = PBXBuildFile; fileRef = 663BA49FD83B2A34B62CFBCD /* ui_tool_shortcutDesktop.png */; };
@@ -116,6 +117,7 @@
 		AB3B4A9DD1F1A1D03DE34A6D /* ui_tool_openWebStorm.png in Resources */ = {isa = PBXBuildFile; fileRef = 3746E070D8085745DB65B243 /* ui_tool_openWebStorm.png */; };
 		AC73F9C3370708F20DD0D42E /* CommandWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55A38EADC63812492F4DF550 /* CommandWatcher.swift */; };
 		AC76B5CA4BE43B62BD02FF29 /* GarbledNameFixer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D7A2DF78EF2A6D027FAA41E /* GarbledNameFixer.swift */; };
+		AF9177887CABAF351CDFD185 /* BackgroundTaskQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE7FFD335950B80FD467814F /* BackgroundTaskQueue.swift */; };
 		B037C798DF66350EA22A161D /* ui_tool_openFleet.png in Resources */ = {isa = PBXBuildFile; fileRef = 58CBC25B6D51AD3ADC79AB20 /* ui_tool_openFleet.png */; };
 		B045C3B58E717DEB29C987C3 /* ui_tool_openPyCharm.png in Resources */ = {isa = PBXBuildFile; fileRef = 2AC70AD9F6C2A7B481E49F15 /* ui_tool_openPyCharm.png */; };
 		B1B4FCC277B38EB60C0C23F5 /* CutClipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89E56AEF912ABEA8E32C6D3E /* CutClipboard.swift */; };
@@ -306,6 +308,7 @@
 		CC11EF93D79B638AEE6852E9 /* ui_tool_openITerm2.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = ui_tool_openITerm2.png; sourceTree = "<group>"; };
 		CC5F6B6495816C53FB8D6943 /* ui_tool_lockFile.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = ui_tool_lockFile.png; sourceTree = "<group>"; };
 		CE0D7D15F3CFED867E5A979C /* RightyExt.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = RightyExt.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		CE7FFD335950B80FD467814F /* BackgroundTaskQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTaskQueue.swift; sourceTree = "<group>"; };
 		D4A9060EC94F8752FDD6DA55 /* ToolboxPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolboxPage.swift; sourceTree = "<group>"; };
 		D5011E2839469BB5ABFF4657 /* ui_tool_airDrop.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = ui_tool_airDrop.png; sourceTree = "<group>"; };
 		D560AE160B9048F6985202E6 /* ui_tool_decompressHere.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = ui_tool_decompressHere.png; sourceTree = "<group>"; };
@@ -348,6 +351,7 @@
 			children = (
 				2DA890C9EB64D1FA47E427DA /* AppLog.swift */,
 				8C35C8487B89E6F4B879108C /* ArchiveSecurity.swift */,
+				CE7FFD335950B80FD467814F /* BackgroundTaskQueue.swift */,
 				378B86501E0977D6CD707D79 /* Config.swift */,
 				89E56AEF912ABEA8E32C6D3E /* CutClipboard.swift */,
 				4461284620AC12D35D8359EE /* FileHash.swift */,
@@ -771,6 +775,7 @@
 			files = (
 				ED5677318183F187E17AA660 /* AppLog.swift in Sources */,
 				C6105501D684AA372FB3B757 /* ArchiveSecurity.swift in Sources */,
+				AF9177887CABAF351CDFD185 /* BackgroundTaskQueue.swift in Sources */,
 				91BBC9DF765BB6A857ABE148 /* Config.swift in Sources */,
 				B1B4FCC277B38EB60C0C23F5 /* CutClipboard.swift in Sources */,
 				6D47F81D93DB0A8F65E0F9C8 /* FileHash.swift in Sources */,
@@ -793,6 +798,7 @@
 				A59EE4F0593081921D994655 /* AppModel.swift in Sources */,
 				D68E37D2F79547018997FA7B /* ArchiveSecurity.swift in Sources */,
 				377690633994EA8DC8F784C6 /* ArchiveService.swift in Sources */,
+				333943ACF031431656578230 /* BackgroundTaskQueue.swift in Sources */,
 				11FF7CEB84E72B8872E4832C /* CloudMenuMonitor.swift in Sources */,
 				AC73F9C3370708F20DD0D42E /* CommandWatcher.swift in Sources */,
 				B2520D5C0EA06B77AB1673A2 /* CommonDirsPage.swift in Sources */,

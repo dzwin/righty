@@ -28,32 +28,58 @@ extension AppModel {
             if Shell.isCancelled(taskID: taskID) { return }
             let parent = source.deletingLastPathComponent()
             let base = source.deletingPathExtension().lastPathComponent
+            var activeOutput: URL?
+            defer {
+                if let activeOutput {
+                    Shell.unregisterStagingURL(activeOutput, for: taskID)
+                }
+            }
             do {
                 let output: URL
                 switch format {
                 case "webp":
                     output = uniqueURL(in: parent, name: base + ".webp", isDirectory: false)
+                    activeOutput = output
+                    Shell.registerStagingURL(output, for: taskID)
                     try convertWithCWEBP(source, destination: output, taskID: taskID)
                 case "icns":
                     output = uniqueURL(in: parent, name: base + ".icns", isDirectory: false)
+                    activeOutput = output
+                    Shell.registerStagingURL(output, for: taskID)
                     try convertToICNS(source, destination: output, taskID: taskID)
                 case "iconset":
                     output = uniqueURL(in: parent, name: base + ".iconset", isDirectory: true)
-                    try convertToMacIconset(source, destination: output)
+                    activeOutput = output
+                    Shell.registerStagingURL(output, for: taskID)
+                    try convertToMacIconset(source, destination: output, taskID: taskID)
                 case "appiconset":
                     output = uniqueURL(in: parent, name: base + ".appiconset", isDirectory: true)
-                    try convertToIOSIconset(source, destination: output)
+                    activeOutput = output
+                    Shell.registerStagingURL(output, for: taskID)
+                    try convertToIOSIconset(source, destination: output, taskID: taskID)
                 default:
                     let ext = format == "jpg" ? "jpg" : format
                     let sipsFormat = format == "jpg" ? "jpeg" : format
                     output = uniqueURL(in: parent, name: base + "." + ext, isDirectory: false)
+                    activeOutput = output
+                    Shell.registerStagingURL(output, for: taskID)
                     try convertWithSips(source, format: sipsFormat, destination: output, taskID: taskID)
                 }
+                if Shell.isCancelled(taskID: taskID) {
+                    Shell.removePathForcefully(output)
+                    return
+                }
+                Shell.unregisterStagingURL(output, for: taskID)
+                activeOutput = nil
                 AppLog.write("图片转换: \(source.path) -> \(output.path)")
                 if let taskID {
                     updateBackgroundTaskProgress(taskID, percent: Int(Double(idx + 1) / Double(images.count) * 100))
                 }
             } catch {
+                if let activeOutput {
+                    Shell.unregisterStagingURL(activeOutput, for: taskID)
+                    Shell.removePathForcefully(activeOutput)
+                }
                 if (error as NSError).code == 999 || Shell.isCancelled(taskID: taskID) {
                     return
                 }
@@ -204,11 +230,14 @@ extension AppModel {
         ]
     }
 
-    private func writeIconset(_ source: URL, to directory: URL) throws {
+    private func writeIconset(_ source: URL, to directory: URL, taskID: UUID? = nil) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: false)
         do {
             for entry in iconFiles() {
+                if Shell.isCancelled(taskID: taskID) {
+                    throw NSError(domain: "Righty", code: 999, userInfo: [NSLocalizedDescriptionKey: "Cancelled"])
+                }
                 try writeAspectFitIconPNG(from: source, to: directory.appendingPathComponent(entry.name), pixelSize: entry.size)
             }
         } catch {
@@ -225,7 +254,7 @@ extension AppModel {
             Shell.unregisterStagingURL(temp, for: taskID)
             try? fm.removeItem(at: temp)
         }
-        try writeIconset(source, to: temp)
+        try writeIconset(source, to: temp, taskID: taskID)
         let result = Shell.run("/usr/bin/iconutil", ["-c", "icns", temp.path, "-o", destination.path], timeout: 60, taskID: taskID)
         if result.cancelled || Shell.isCancelled(taskID: taskID) {
             try? fm.removeItem(at: destination)
@@ -238,11 +267,11 @@ extension AppModel {
         }
     }
 
-    private func convertToMacIconset(_ source: URL, destination: URL) throws {
-        try writeIconset(source, to: destination)
+    private func convertToMacIconset(_ source: URL, destination: URL, taskID: UUID? = nil) throws {
+        try writeIconset(source, to: destination, taskID: taskID)
     }
 
-    private func convertToIOSIconset(_ source: URL, destination: URL) throws {
+    private func convertToIOSIconset(_ source: URL, destination: URL, taskID: UUID? = nil) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: destination, withIntermediateDirectories: false)
         do {
@@ -259,6 +288,9 @@ extension AppModel {
             ]
             let pixels = Set(specs.map(\.px)).sorted()
             for px in pixels {
+                if Shell.isCancelled(taskID: taskID) {
+                    throw NSError(domain: "Righty", code: 999, userInfo: [NSLocalizedDescriptionKey: "Cancelled"])
+                }
                 try writeAspectFitIconPNG(from: source, to: destination.appendingPathComponent("icon-\(px).png"), pixelSize: px)
             }
             let images: [[String: String]] = specs.map { spec in

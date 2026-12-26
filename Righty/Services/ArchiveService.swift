@@ -50,11 +50,17 @@ extension AppModel {
         NSError(domain: "Righty", code: 999, userInfo: [NSLocalizedDescriptionKey: L10n.t("已取消", "Cancelled", lang: lang)])
     }
 
-    private func progressCallback(for taskID: UUID?) -> ((Data) -> Void)? {
+    private func progressCallback(for taskID: UUID?, itemIndex: Int = 0, totalItems: Int = 1) -> ((Data) -> Void)? {
         guard let taskID else { return nil }
         return { [weak self] data in
             guard let pct = Shell.parseLastPercentage(in: data) else { return }
-            self?.updateBackgroundTaskProgress(taskID, percent: pct)
+            let overall: Int
+            if totalItems > 1 {
+                overall = Int((Double(itemIndex) + Double(pct) / 100.0) / Double(totalItems) * 100.0)
+            } else {
+                overall = pct
+            }
+            self?.updateBackgroundTaskProgress(taskID, percent: overall)
         }
     }
 
@@ -246,9 +252,9 @@ extension AppModel {
         }
         let fm = FileManager.default
         var failures: [String] = []
-        let onChunk = progressCallback(for: taskID)
         for (idx, source) in all.enumerated() {
             if Shell.isCancelled(taskID: taskID) { return }
+            let onChunk = progressCallback(for: taskID, itemIndex: idx, totalItems: all.count)
             let parent = source.deletingLastPathComponent()
             let desiredName = source.lastPathComponent + ".7z"
             let stagingDir: URL
@@ -513,11 +519,9 @@ extension AppModel {
             let use7z = formatPopup.indexOfSelectedItem == 1 && has7z
             let deleteOriginal = deleteCheck.state == .on
 
-            self.heavyCommandQueue.addOperation {
-                let label = L10n.t("正在加密压缩…", "Creating encrypted archive…", lang: lang)
-                let detail = all.count == 1 ? all[0].lastPathComponent : L10n.t("\(all.count) 项", "\(all.count) items", lang: lang)
-                let token = self.beginBackgroundTask(label, detail: detail, systemImage: "lock.doc.fill")
-                defer { self.endBackgroundTask(token) }
+            let label = L10n.t("正在加密压缩…", "Creating encrypted archive…", lang: lang)
+            let detail = all.count == 1 ? all[0].lastPathComponent : L10n.t("\(all.count) 项", "\(all.count) items", lang: lang)
+            self.enqueueHeavyTask(label: label, detail: detail, systemImage: "lock.doc.fill") { token in
                 if use7z {
                     self.compressTo7z(command, password: password, deleteOriginal: deleteOriginal, snapshot: snapshot, taskID: token)
                 } else {
@@ -615,7 +619,15 @@ extension AppModel {
             // 始终解压到压缩包自身所在目录（避免访达列表展开子目录或搜索结果视图里解错目录）
             let destination = archive.deletingLastPathComponent()
             do {
-                let extracted = try extractAnyArchiveSafely(archive, into: destination, forceSubfolder: forceSubfolder, lang: lang, taskID: taskID)
+                let extracted = try extractAnyArchiveSafely(
+                    archive,
+                    into: destination,
+                    forceSubfolder: forceSubfolder,
+                    lang: lang,
+                    taskID: taskID,
+                    itemIndex: idx,
+                    totalItems: archives.count
+                )
                 extractedCount += 1
                 AppLog.write("解压: \(archive.path) -> \(extracted.path)")
                 if deleteOriginal {
@@ -665,7 +677,15 @@ extension AppModel {
             || msg.contains("密码错误")
     }
 
-    private func extractAnyArchiveSafely(_ archive: URL, into destination: URL, forceSubfolder: Bool, lang: AppLanguage, taskID: UUID? = nil) throws -> URL {
+    private func extractAnyArchiveSafely(
+        _ archive: URL,
+        into destination: URL,
+        forceSubfolder: Bool,
+        lang: AppLanguage,
+        taskID: UUID? = nil,
+        itemIndex: Int = 0,
+        totalItems: Int = 1
+    ) throws -> URL {
         let fm = FileManager.default
         let stagingDir = destination.appendingPathComponent(".righty-extract-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: stagingDir, withIntermediateDirectories: false)
@@ -678,7 +698,7 @@ extension AppModel {
         }
 
         do {
-            try runExtractEngine(archive: archive, into: stagingDir, password: nil, lang: lang, taskID: taskID)
+            try runExtractEngine(archive: archive, into: stagingDir, password: nil, lang: lang, taskID: taskID, itemIndex: itemIndex, totalItems: totalItems)
         } catch {
             if (error as NSError).code == 999 || Shell.isCancelled(taskID: taskID) {
                 throw Self.cancelledError(lang: lang)
@@ -695,7 +715,7 @@ extension AppModel {
                     }
                     Self.clearDirectoryContents(stagingDir)
                     do {
-                        try runExtractEngine(archive: archive, into: stagingDir, password: password, lang: lang, taskID: taskID)
+                        try runExtractEngine(archive: archive, into: stagingDir, password: password, lang: lang, taskID: taskID, itemIndex: itemIndex, totalItems: totalItems)
                         succeeded = true
                         break
                     } catch {
@@ -718,6 +738,9 @@ extension AppModel {
 
         // 移出暂存目录前检查解压产物路径边界，防止越界符号链接
         try ArchiveSecurity.validateExtractedDirectory(stagingDir, lang: lang)
+        if Shell.isCancelled(taskID: taskID) {
+            throw Self.cancelledError(lang: lang)
+        }
 
         let allEntries = try fm.contentsOfDirectory(at: stagingDir, includingPropertiesForKeys: nil)
         let realEntries = allEntries.filter { entry in
@@ -764,12 +787,20 @@ extension AppModel {
         }
     }
 
-    private func runExtractEngine(archive: URL, into stagingDir: URL, password: String?, lang: AppLanguage, taskID: UUID? = nil) throws {
+    private func runExtractEngine(
+        archive: URL,
+        into stagingDir: URL,
+        password: String?,
+        lang: AppLanguage,
+        taskID: UUID? = nil,
+        itemIndex: Int = 0,
+        totalItems: Int = 1
+    ) throws {
         let lowerName = archive.lastPathComponent.lowercased()
         let ext = archive.pathExtension.lowercased()
         let sevenZip = Self.find7zTool()
         let timeout = Self.archiveCommandTimeout
-        let onChunk = progressCallback(for: taskID)
+        let onChunk = progressCallback(for: taskID, itemIndex: itemIndex, totalItems: totalItems)
 
         func fail(_ fallback: String, _ result: ShellResult) throws {
             if result.cancelled || Shell.isCancelled(taskID: taskID) {

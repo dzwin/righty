@@ -190,7 +190,13 @@ enum Shell {
                 }
                 if digits > 0 {
                     let precededByDigit = start > 0 && bytes[start - 1] >= 0x30 && bytes[start - 1] <= 0x39
-                    if !precededByDigit {
+                    var probe = start - 1
+                    while probe >= 0 && bytes[probe] == 0x20 {
+                        probe -= 1
+                    }
+                    // 跳过 7zz 收尾行里形如 ": 0% :" 的临时文件改名子百分比，避免进度倒退回 0%
+                    let precededByColon = probe >= 0 && bytes[probe] == 0x3A
+                    if !precededByDigit && !precededByColon {
                         var value = 0
                         for idx in start..<i {
                             value = value * 10 + Int(bytes[idx] - 0x30)
@@ -206,21 +212,33 @@ enum Shell {
         return nil
     }
 
-    // 分块读完管道至 EOF，超出上限后继续排空防止子进程写满缓冲区卡住，且不触发 ObjC NSException
+    // 用 POSIX read 实时读取管道字节流，避免 FileHandle.read(upToCount:) 攒满 64KB 才回调导致进度卡住
     static func drainPipe(_ handle: FileHandle, maxBytes: Int = maxCapturedBytes, onChunk: ((Data) -> Void)? = nil) -> Data {
         var collected = Data()
+        let fd = handle.fileDescriptor
+        guard fd >= 0 else { return collected }
+        let bufferSize = 16384
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: bufferSize, alignment: 1)
+        defer { buffer.deallocate() }
         while true {
-            guard let chunk = try? handle.read(upToCount: 65536), !chunk.isEmpty else {
-                break
-            }
-            onChunk?(chunk)
-            if collected.count < maxBytes {
-                let remain = maxBytes - collected.count
-                if chunk.count <= remain {
-                    collected.append(chunk)
-                } else {
-                    collected.append(chunk.prefix(remain))
+            let n = Darwin.read(fd, buffer, bufferSize)
+            if n > 0 {
+                let chunk = Data(bytes: buffer, count: n)
+                onChunk?(chunk)
+                if collected.count < maxBytes {
+                    let remain = maxBytes - collected.count
+                    if chunk.count <= remain {
+                        collected.append(chunk)
+                    } else {
+                        collected.append(chunk.prefix(remain))
+                    }
                 }
+            } else if n == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                break
             }
         }
         return collected

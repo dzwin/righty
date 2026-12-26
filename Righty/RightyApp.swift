@@ -24,6 +24,7 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     private var cancellables: Set<AnyCancellable> = []
     private var currentAppearanceMode: AppAppearance = .system
     private var isStatusMenuOpen = false
+    private var lastStatusIconBusy: Bool?
 
     // MARK: - App 生命周期
 
@@ -116,6 +117,7 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     func applicationWillTerminate(_ notification: Notification) {
         NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
         model?.flushPendingConfigSave()
+        model?.cancelAllHeavyTasksOnQuit()
         Shell.terminateAllActiveProcesses()
         model?.reclaimAllCutHiddenFilesSynchronouslyOnQuit()
     }
@@ -157,6 +159,7 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         mainWindow?.title = L10n.appName(lang: lang)
         setupMainMenu()
         rebuildStatusMenu()
+        lastStatusIconBusy = nil
         updateStatusItemAppearance(activeTasks: model.activeBackgroundTasks)
         FileInfoWindowPresenter.shared.applyLanguage(lang)
         QRCodeWindowPresenter.shared.applyLanguage(lang)
@@ -166,24 +169,32 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     private func updateStatusItemAppearance(activeTasks: [BackgroundTaskItem]) {
         guard let button = statusItem?.button else { return }
         let lang = model.config.language
-        if activeTasks.isEmpty {
-            let image = NSImage(systemSymbolName: "cursorarrow.click.2", accessibilityDescription: L10n.appName(lang: lang))
+        let isBusy = !activeTasks.isEmpty
+        if lastStatusIconBusy != isBusy {
+            lastStatusIconBusy = isBusy
+            let symbolName = isBusy ? "arrow.triangle.2.circlepath" : "cursorarrow.click.2"
+            let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: L10n.appName(lang: lang))
             image?.isTemplate = true
             button.image = image
+        }
+        if !isBusy {
             button.toolTip = L10n.appName(lang: lang)
         } else {
-            let image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: L10n.appName(lang: lang))
-            image?.isTemplate = true
-            button.image = image
             let summary = activeTasks.map { task in
+                if task.isQueued {
+                    return L10n.t("\(task.label)（排队中）", "\(task.label) (queued)", lang: lang)
+                }
+                if task.isCancelling {
+                    return L10n.t("\(task.label)（正在清理）", "\(task.label) (cleaning up)", lang: lang)
+                }
                 if let pct = task.progressPercent {
                     return "\(task.label) \(pct)%"
                 }
                 return task.label
             }.joined(separator: L10n.t("、", ", ", lang: lang))
             button.toolTip = L10n.t(
-                "正在执行 \(activeTasks.count) 项任务：\(summary)",
-                "Running \(activeTasks.count) task(s): \(summary)",
+                "正在处理 \(activeTasks.count) 项任务：\(summary)",
+                "Processing \(activeTasks.count) task(s): \(summary)",
                 lang: lang
             )
         }
@@ -301,26 +312,32 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         if !model.activeBackgroundTasks.isEmpty {
             for task in model.activeBackgroundTasks {
                 let detailSuffix = task.detail.isEmpty ? "" : "（\(task.detail)）"
-                let progressSuffix: String
-                if task.isCancelling {
-                    progressSuffix = L10n.t(" · 正在清理…", " · Cleaning up…", lang: lang)
-                } else if let pct = task.progressPercent {
-                    let sizeSuffix = task.writtenBytes > 0 ? " · \(ByteCountFormatter.string(fromByteCount: task.writtenBytes, countStyle: .file))" : ""
-                    progressSuffix = " · \(pct)%\(sizeSuffix)"
-                } else if task.writtenBytes > 0 {
-                    progressSuffix = " · \(ByteCountFormatter.string(fromByteCount: task.writtenBytes, countStyle: .file)) · \(formattedElapsed(since: task.startedAt))"
+                let statusTitle: String
+                if task.isQueued {
+                    statusTitle = L10n.t(
+                        "排队中：\(task.label)\(detailSuffix)",
+                        "Queued: \(task.label)\(detailSuffix)",
+                        lang: lang
+                    )
                 } else {
-                    progressSuffix = " · \(formattedElapsed(since: task.startedAt))"
-                }
-                let busyItem = NSMenuItem(
-                    title: L10n.t(
+                    let progressSuffix: String
+                    if task.isCancelling {
+                        progressSuffix = L10n.t(" · 正在清理…", " · Cleaning up…", lang: lang)
+                    } else if let pct = task.progressPercent {
+                        let sizeSuffix = task.writtenBytes > 0 ? " · \(ByteCountFormatter.string(fromByteCount: task.writtenBytes, countStyle: .file))" : ""
+                        progressSuffix = " · \(pct)%\(sizeSuffix)"
+                    } else if task.writtenBytes > 0 {
+                        progressSuffix = " · \(ByteCountFormatter.string(fromByteCount: task.writtenBytes, countStyle: .file)) · \(formattedElapsed(since: task.startedAt ?? task.createdAt))"
+                    } else {
+                        progressSuffix = " · \(formattedElapsed(since: task.startedAt ?? task.createdAt))"
+                    }
+                    statusTitle = L10n.t(
                         "进行中：\(task.label)\(detailSuffix)\(progressSuffix)",
                         "Running: \(task.label)\(detailSuffix)\(progressSuffix)",
                         lang: lang
-                    ),
-                    action: nil,
-                    keyEquivalent: ""
-                )
+                    )
+                }
+                let busyItem = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
                 busyItem.isEnabled = false
                 menu.addItem(busyItem)
 
@@ -340,6 +357,7 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
                     keyEquivalent: ""
                 )
                 cancelAllItem.target = self
+                cancelAllItem.isEnabled = !model.activeBackgroundTasks.allSatisfy(\.isCancelling)
                 menu.addItem(cancelAllItem)
             }
             menu.addItem(.separator())

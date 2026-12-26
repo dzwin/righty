@@ -46,6 +46,8 @@ struct RightyCoreTests {
         run("MenuModelBuilder context-aware menu filtering") { try testContextAwareMenuFiltering() }
         run("Shell cancellation and progress percentage parsing") { try testShellCancellationAndProgressParsing() }
         run("Shell staging registry and quit cleanup") { try testStagingRegistryAndQuitCleanup() }
+        run("Shell.drainPipe real-time streaming and 7zz banner percent parsing") { try testShellStreamingAndBannerPercentParsing() }
+        run("BackgroundTaskQueue concurrency, queued visibility, cancel and cancelAll") { try testBackgroundTaskQueueConcurrencyAndCancel() }
 
         print("\nSummary: \(passed) passed, \(failed) failed")
         if failed > 0 {
@@ -1454,5 +1456,144 @@ struct RightyCoreTests {
         try expectEqual(done.wait(timeout: .now() + 3.0), .success, "退出清理应在 3s 内终止活跃子进程")
         try expectEqual(sleepRes?.cancelled, true, "退出清理应标记任务为 cancelled")
         try expect(!ConfigStore.entryExists(atPath: staging2.path), "退出清理应同步删除全部暂存废料")
+    }
+
+    // MARK: - 36. Shell.drainPipe 实时流式回调与 7zz 收尾横幅百分比解析
+
+    private static func testShellStreamingAndBannerPercentParsing() throws {
+        // 36a. 7zz 结尾 ": 0% :" 临时文件重命名行不应覆盖主进度 100%
+        try expectEqual(
+            Shell.parseLastPercentage(in: Data("100% 1  : 0% : 0 MiB / 81 MiB : temporary".utf8)),
+            100,
+            "应跳过冒号后的 0% 子进度并返回 100%"
+        )
+
+        // 36b. 分段输出应在子进程退出前实时触发 onOutputChunk，而不必攒满 64KB
+        let lock = NSLock()
+        var events: [(time: TimeInterval, percent: Int)] = []
+        let start = Date()
+        let result = Shell.run(
+            "/bin/sh",
+            ["-c", "printf ' 12%% '; sleep 0.35; printf ' 68%% '; sleep 0.35; printf ' 100%% '"],
+            timeout: 5
+        ) { chunk in
+            if let pct = Shell.parseLastPercentage(in: chunk) {
+                lock.lock()
+                events.append((Date().timeIntervalSince(start), pct))
+                lock.unlock()
+            }
+        }
+        let finishedAt = Date().timeIntervalSince(start)
+        try expectEqual(result.status, 0, "流式脚本应正常退出")
+        lock.lock()
+        let captured = events
+        lock.unlock()
+        let earlyEvents = captured.filter { $0.time < finishedAt - 0.15 }
+        try expect(earlyEvents.count >= 2, "退出前应已收到至少 2 段流式进度回调，实际=\(captured)")
+        try expectEqual(captured.map(\.percent), [12, 68, 100], "流式百分比应按顺序到达")
+    }
+
+    // MARK: - 37. BackgroundTaskQueue 并发、排队可见性、单取消与全部取消
+
+    private static func testBackgroundTaskQueueConcurrencyAndCancel() throws {
+        func waitUntil(timeout: TimeInterval = 3.0, _ predicate: () -> Bool) -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                if predicate() { return true }
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            return predicate()
+        }
+
+        // 37a. 入队 3 项任务立即全部可见，取消排队中的第 3 项后永不执行
+        let queueA = BackgroundTaskQueue(maxConcurrent: 2)
+        let release1 = DispatchSemaphore(value: 0)
+        let release2 = DispatchSemaphore(value: 0)
+        let flagLock = NSLock()
+        var thirdStarted = false
+
+        _ = queueA.enqueue(label: "t1") { _ in _ = release1.wait(timeout: .now() + 5) }
+        _ = queueA.enqueue(label: "t2") { _ in _ = release2.wait(timeout: .now() + 5) }
+        let thirdID = queueA.enqueue(label: "t3") { _ in
+            flagLock.lock()
+            thirdStarted = true
+            flagLock.unlock()
+        }
+        try expectEqual(queueA.snapshot.count, 3, "3 项任务入队后必须立即可见")
+        try expect(waitUntil {
+            let snap = queueA.snapshot
+            return snap.filter { $0.state == .running }.count == 2
+                && snap.first(where: { $0.id == thirdID })?.state == .queued
+        }, "应有 2 项 running、第 3 项为 queued")
+
+        let qCancel = queueA.cancel(id: thirdID)
+        try expectEqual(qCancel.cancelledQueuedCount, 1, "取消第 3 项应计入 cancelledQueuedCount")
+        try expectEqual(qCancel.cancelledRunningCount, 0, "取消排队项不应计入 cancelledRunningCount")
+        try expectEqual(queueA.snapshot.count, 2, "取消排队项后快照应只剩 2 项")
+
+        release1.signal()
+        release2.signal()
+        try expect(waitUntil { queueA.snapshot.isEmpty }, "释放前两项后队列应清空")
+        flagLock.lock()
+        let didThirdRun = thirdStarted
+        flagLock.unlock()
+        try expect(!didThirdRun, "已取消的排队任务不得被启动")
+
+        // 37b. cancelAll 同时取消 2 个运行中 + 2 个排队中任务，并清理所有暂存文件
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-queue-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { Shell.removePathForcefully(base) }
+
+        let queueB = BackgroundTaskQueue(maxConcurrent: 2)
+        let countLock = NSLock()
+        var startedCount = 0
+        var stagingURLs: [URL] = []
+        for idx in 1...4 {
+            let stg = base.appendingPathComponent("stg-\(idx)", isDirectory: true)
+            stagingURLs.append(stg)
+            _ = queueB.enqueue(label: "job-\(idx)") { taskID in
+                countLock.lock()
+                startedCount += 1
+                countLock.unlock()
+                try? fm.createDirectory(at: stg, withIntermediateDirectories: true)
+                Shell.registerStagingURL(stg, for: taskID)
+                _ = Shell.run("/bin/sleep", ["10"], timeout: 15, taskID: taskID)
+                Shell.unregisterStagingURL(stg, for: taskID)
+                Shell.removePathForcefully(stg)
+            }
+        }
+        try expect(waitUntil {
+            let snap = queueB.snapshot
+            return snap.count == 4
+                && snap.filter { $0.state == .running }.count == 2
+                && snap.filter { $0.state == .queued }.count == 2
+        }, "4 项任务应保持 2 running + 2 queued")
+
+        let allSummary = queueB.cancelAll()
+        try expectEqual(allSummary.totalCancelled, 4, "cancelAll 应一次性取消全部 4 项")
+        try expectEqual(allSummary.cancelledRunningCount, 2, "cancelAll 应取消 2 项运行中任务")
+        try expectEqual(allSummary.cancelledQueuedCount, 2, "cancelAll 应取消 2 项排队任务")
+        try expect(waitUntil { queueB.snapshot.isEmpty }, "cancelAll 后全部任务应在 3s 内退出")
+        countLock.lock()
+        let finalStarted = startedCount
+        countLock.unlock()
+        try expectEqual(finalStarted, 2, "排队中的 2 项任务在 cancelAll 后绝不能再启动")
+        for stg in stagingURLs {
+            try expect(!ConfigStore.entryExists(atPath: stg.path), "取消后暂存目录 \(stg.lastPathComponent) 必须被彻底清理")
+        }
+
+        // 37c. 高频入队后连点两次 cancelAll（二次应返回 0 且无残留）
+        let queueC = BackgroundTaskQueue(maxConcurrent: 2)
+        for idx in 1...10 {
+            _ = queueC.enqueue(label: "burst-\(idx)") { taskID in
+                _ = Shell.run("/bin/sleep", ["10"], timeout: 15, taskID: taskID)
+            }
+        }
+        let firstCancel = queueC.cancelAll()
+        try expectEqual(firstCancel.totalCancelled, 10, "首次 cancelAll 应取消全部 10 项")
+        let secondCancel = queueC.cancelAll()
+        try expectEqual(secondCancel.totalCancelled, 0, "重复 cancelAll 应去重返回 0")
+        try expect(waitUntil { queueC.snapshot.isEmpty }, "高频取消后队列应彻底清空")
     }
 }

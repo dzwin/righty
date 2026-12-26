@@ -6,9 +6,11 @@ final class TaskProgressPanelState: ObservableObject {
     @Published var tasks: [BackgroundTaskItem] = []
     @Published var language: AppLanguage = .system
     @Published var now: Date = Date()
+    @Published var presentationToken: Int = 0
     var onCancel: ((UUID) -> Void)?
     var onCancelAll: (() -> Void)?
     var onMeasuredHeight: ((CGFloat) -> Void)?
+    var onDragStateChanged: ((Bool) -> Void)?
 }
 
 private final class FloatingProgressPanel: NSPanel {
@@ -17,15 +19,26 @@ private final class FloatingProgressPanel: NSPanel {
 }
 
 private struct PanelDragBackground: NSViewRepresentable {
+    var onDragStateChanged: ((Bool) -> Void)?
+
     final class DragView: NSView {
+        var onDragStateChanged: ((Bool) -> Void)?
         override var mouseDownCanMoveWindow: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func mouseDown(with event: NSEvent) {
+            onDragStateChanged?(true)
             window?.performDrag(with: event)
+            onDragStateChanged?(false)
         }
     }
-    func makeNSView(context: Context) -> NSView { DragView() }
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func makeNSView(context: Context) -> DragView {
+        let view = DragView()
+        view.onDragStateChanged = onDragStateChanged
+        return view
+    }
+    func updateNSView(_ nsView: DragView, context: Context) {
+        nsView.onDragStateChanged = onDragStateChanged
+    }
 }
 
 final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
@@ -39,6 +52,11 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
     private var onRefreshStagingSizes: (() -> Void)?
     private var currentAppearance: AppAppearance = .system
     private var hasUserPlacedPanel = false
+    private var hasActiveTasks = false
+    private var isFadingOut = false
+    private var isDraggingPanel = false
+    private var pendingResizeAfterDrag = false
+    private var lastTaskCount = 0
     private var measuredCardHeight: CGFloat = 0
     private let cardWidth: CGFloat = 348
     private let edgeMargin: CGFloat = 16
@@ -68,13 +86,14 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
             guard let self else { return }
             self.currentAppearance = appearance
             self.state.language = language
-            self.state.tasks = tasks
             self.state.onCancel = onCancel
             self.state.onCancelAll = onCancelAll
             self.onRefreshStagingSizes = onRefreshStagingSizes
             self.panel?.appearance = RightyAppDelegate.nsAppearance(for: appearance)
 
             if tasks.isEmpty {
+                self.hasActiveTasks = false
+                self.lastTaskCount = 0
                 self.showWorkItem?.cancel()
                 self.showWorkItem = nil
                 self.stopTickTimer()
@@ -82,13 +101,30 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
                 return
             }
 
+            let countChanged = tasks.count != self.lastTaskCount
+            let wasFadingOut = self.isFadingOut
+            self.hasActiveTasks = true
+            self.lastTaskCount = tasks.count
+            self.state.tasks = tasks
             self.startTickTimerIfNeeded()
 
             if let existing = self.panel, existing.isVisible {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, let active = self.panel, active.isVisible else { return }
-                    OverlayScrollbarsConfigurator<Int>.applyOverlayScrollers(in: active.contentView)
-                    self.resizePanelKeepingAnchor(active)
+                if wasFadingOut || existing.alphaValue < 0.99 {
+                    self.isFadingOut = false
+                    self.state.presentationToken &+= 1
+                    existing.orderFrontRegardless()
+                    NSAnimationContext.runAnimationGroup { ctx in
+                        ctx.duration = 0.12
+                        ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                        existing.animator().alphaValue = 1
+                    }
+                }
+                if countChanged || wasFadingOut {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, let active = self.panel, active.isVisible else { return }
+                        OverlayScrollbarsConfigurator<Int>.applyOverlayScrollers(in: active.contentView)
+                        self.resizePanelKeepingAnchor(active)
+                    }
                 }
                 return
             }
@@ -98,7 +134,8 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 self.showWorkItem = nil
-                guard !self.state.tasks.isEmpty else { return }
+                guard self.hasActiveTasks, !self.state.tasks.isEmpty else { return }
+                self.state.presentationToken &+= 1
                 self.presentPanel()
             }
             self.showWorkItem = work
@@ -128,6 +165,16 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
                 self.resizePanelKeepingAnchor(active)
             }
         }
+        state.onDragStateChanged = { [weak self] dragging in
+            guard let self else { return }
+            self.isDraggingPanel = dragging
+            if !dragging, self.pendingResizeAfterDrag {
+                self.pendingResizeAfterDrag = false
+                if let active = self.panel, active.isVisible {
+                    self.resizePanelKeepingAnchor(active)
+                }
+            }
+        }
 
         let panel = FloatingProgressPanel(
             contentRect: NSRect(x: 0, y: 0, width: cardWidth, height: initialHeight),
@@ -151,8 +198,11 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
     }
 
     private func estimatedCardHeight(for count: Int) -> CGFloat {
-        let visibleRows = max(1, min(count, 4))
-        return min(CGFloat(56 + visibleRows * 74), 360)
+        if count > 4 {
+            return 56 + 288
+        }
+        let visibleRows = max(1, count)
+        return min(CGFloat(56 + visibleRows * 74), 420)
     }
 
     private func desiredSize() -> NSSize {
@@ -217,6 +267,10 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
     }
 
     private func resizePanelKeepingAnchor(_ panel: FloatingProgressPanel) {
+        if isDraggingPanel {
+            pendingResizeAfterDrag = true
+            return
+        }
         let size = desiredSize()
         let target = clampedFrame(size: size, current: panel.frame, screen: activeScreen(for: panel))
         let current = panel.frame
@@ -236,14 +290,23 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
     }
 
     private func fadeOutPanel() {
-        guard let active = panel, active.isVisible else { return }
+        guard let active = panel, active.isVisible else {
+            state.tasks = []
+            isFadingOut = false
+            hasUserPlacedPanel = false
+            measuredCardHeight = 0
+            return
+        }
+        isFadingOut = true
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.18
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             active.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
-            guard let self, self.state.tasks.isEmpty else { return }
+            guard let self, !self.hasActiveTasks else { return }
+            self.isFadingOut = false
             active.orderOut(nil)
+            self.state.tasks = []
             self.hasUserPlacedPanel = false
             self.measuredCardHeight = 0
         })
@@ -254,7 +317,7 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
         state.now = Date()
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             guard let self else { return }
-            if self.state.tasks.isEmpty {
+            if !self.hasActiveTasks || self.state.tasks.isEmpty {
                 self.stopTickTimer()
                 return
             }
@@ -298,6 +361,7 @@ private struct TaskProgressCardView: View {
                 Spacer()
 
                 if state.tasks.count >= 2 {
+                    let allCancelling = state.tasks.allSatisfy(\.isCancelling)
                     Button {
                         state.onCancelAll?()
                     } label: {
@@ -309,9 +373,11 @@ private struct TaskProgressCardView: View {
                             .background(Capsule().fill(UI.red.opacity(colorScheme == .dark ? 0.16 : 0.10)))
                     }
                     .buttonStyle(.plain)
+                    .disabled(allCancelling)
+                    .opacity(allCancelling ? 0.45 : 1)
                 }
             }
-            .background(PanelDragBackground())
+            .background(PanelDragBackground(onDragStateChanged: state.onDragStateChanged))
 
             if state.tasks.count > 4 {
                 ScrollView(.vertical) {
@@ -326,7 +392,7 @@ private struct TaskProgressCardView: View {
                         }
                     }
                 }
-                .frame(height: 272)
+                .frame(height: 288)
                 .background(OverlayScrollbarsConfigurator(trigger: state.tasks.count))
             } else {
                 VStack(spacing: 8) {
@@ -360,12 +426,15 @@ private struct TaskProgressCardView: View {
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
-                PanelDragBackground()
+                PanelDragBackground(onDragStateChanged: state.onDragStateChanged)
                 GeometryReader { proxy in
                     Color.clear
                         .onAppear { state.onMeasuredHeight?(proxy.size.height) }
                         .onChange(of: proxy.size.height) { _, newHeight in
                             state.onMeasuredHeight?(newHeight)
+                        }
+                        .onChange(of: state.presentationToken) { _, _ in
+                            state.onMeasuredHeight?(proxy.size.height)
                         }
                 }
             }
@@ -393,7 +462,8 @@ private struct TaskProgressRowView: View {
     @State private var isHoveringCancel = false
 
     private var elapsedText: String {
-        let secs = max(0, Int(now.timeIntervalSince(task.startedAt)))
+        let anchor = task.startedAt ?? task.createdAt
+        let secs = max(0, Int(now.timeIntervalSince(anchor)))
         return String(format: "%02d:%02d", secs / 60, secs % 60)
     }
 
@@ -426,6 +496,10 @@ private struct TaskProgressRowView: View {
                         Text(L10n.t("正在清理…", "Cleaning up…", lang: lang))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(UI.orange)
+                    } else if task.isQueued {
+                        Text(L10n.t("排队中", "Queued", lang: lang))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(UI.secondary)
                     } else if let pct = task.progressPercent {
                         Text("\(pct)%")
                             .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
@@ -461,13 +535,21 @@ private struct TaskProgressRowView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(task.isCancelling)
-                .help(L10n.t("取消并清理临时文件", "Cancel and remove temp files", lang: lang))
+                .help(
+                    task.isQueued
+                        ? L10n.t("取消排队任务", "Cancel queued task", lang: lang)
+                        : L10n.t("取消并清理临时文件", "Cancel and remove temp files", lang: lang)
+                )
                 .onHover { hovering in
                     isHoveringCancel = hovering
                 }
             }
 
-            if let pct = task.progressPercent, !task.isCancelling {
+            if task.isQueued {
+                Capsule()
+                    .fill(UI.glassInputFill)
+                    .frame(height: 5)
+            } else if let pct = task.progressPercent, !task.isCancelling {
                 GeometryReader { geo in
                     let fraction = max(0.02, min(1.0, CGFloat(pct) / 100.0))
                     ZStack(alignment: .leading) {
