@@ -67,6 +67,8 @@ final class AppModel: ObservableObject {
     private var localObservers: [NSObjectProtocol] = []
     private var isReloadingConfig = false
     private var postingConfigChangedCount = 0
+    private var pendingActiveRefreshWorkItem: DispatchWorkItem?
+    private var lastDynamicAssetRefreshAt: Date = Date()
 
     init() {
         let loadedResult = ConfigStore.loadWithStatus()
@@ -94,6 +96,7 @@ final class AppModel: ObservableObject {
     }
 
     deinit {
+        pendingActiveRefreshWorkItem?.cancel()
         stopCutHiddenMonitor()
         commandWatcher?.stop()
         distributedObservers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
@@ -303,7 +306,10 @@ final class AppModel: ObservableObject {
     }
 
     func refreshLaunchAtLoginState() {
-        launchAtLogin = SMAppService.mainApp.status == .enabled
+        let enabled = SMAppService.mainApp.status == .enabled
+        if launchAtLogin != enabled {
+            launchAtLogin = enabled
+        }
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
@@ -385,14 +391,26 @@ final class AppModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            self.reloadConfigFromDisk()
-            self.refreshExtensionState()
-            self.refreshLaunchAtLoginState()
-            self.refreshAccessibilityState()
-            self.refreshFullDiskAccessState()
-            self.reclaimAbandonedCutFilesIfNeeded()
-            UIAssetCache.shared.invalidateDynamicStatus()
-            self.prewarmAssetsAndNotify(config: self.config)
+            self.pendingActiveRefreshWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.pendingActiveRefreshWorkItem = nil
+                self.reloadConfigFromDisk()
+                self.refreshExtensionState()
+                self.refreshLaunchAtLoginState()
+                self.refreshAccessibilityState()
+                self.refreshFullDiskAccessState()
+                self.reclaimAbandonedCutFilesIfNeeded()
+                let now = Date()
+                if now.timeIntervalSince(self.lastDynamicAssetRefreshAt) >= 30.0 {
+                    self.lastDynamicAssetRefreshAt = now
+                    UIAssetCache.shared.invalidateDynamicStatus()
+                    self.prewarmAssetsAndNotify(config: self.config)
+                }
+            }
+            self.pendingActiveRefreshWorkItem = work
+            // 推迟到调度中心/取消最小化动画完成后再刷新状态，避免抢占主线程掉帧
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
         })
 
         let watcher = CommandWatcher(directoryURL: ConfigStore.commandsDirectoryURL) { [weak self] in
@@ -788,7 +806,11 @@ final class AppModel: ObservableObject {
             }
             let remembered = UserDefaults.standard.object(forKey: self.extensionEnabledKey) as? Bool ?? true
             let enabled = detected ?? remembered
-            DispatchQueue.main.async { self.extensionEnabled = enabled }
+            DispatchQueue.main.async {
+                if self.extensionEnabled != enabled {
+                    self.extensionEnabled = enabled
+                }
+            }
         }
     }
 

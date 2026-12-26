@@ -78,18 +78,10 @@ struct SidebarView: View {
         }
         .frame(width: 228)
         .frame(maxHeight: .infinity)
-        .background {
-            if UI.usesNativeLiquidGlass {
-                UI.sidebarOverlayFill(frost: glassFrostiness, colorScheme: colorScheme)
-                    .ignoresSafeArea()
-            } else {
-                ZStack {
-                    VisualEffectSurface(material: UI.sidebarMaterial(for: glassFrostiness), blendingMode: .behindWindow)
-                    UI.sidebarFill(frost: glassFrostiness, colorScheme: colorScheme)
-                }
+        .background(
+            UI.sidebarOverlayFill(frost: glassFrostiness, colorScheme: colorScheme)
                 .ignoresSafeArea()
-            }
-        }
+        )
     }
 
     private func badgeCount(for item: SidebarSection) -> Int? {

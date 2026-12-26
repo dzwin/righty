@@ -211,14 +211,18 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     }
 
     @objc func showMainWindow() {
+        let isNew = (mainWindow == nil)
         let window = ensureMainWindow()
-        window.layoutIfNeeded()
-        OverlayScrollbarsConfigurator<Int>.applyOverlayScrollers(in: window.contentView)
-        if window.isMiniaturized {
-            window.deminiaturize(nil)
+        if isNew {
+            window.layoutIfNeeded()
+            OverlayScrollbarsConfigurator<Int>.applyOverlayScrollers(in: window.contentView)
         }
         NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        } else {
+            window.makeKeyAndOrderFront(nil)
+        }
     }
 
     // MARK: - 顶部菜单栏图标

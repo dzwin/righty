@@ -104,14 +104,7 @@ enum UI {
 
     static func canvasMaterial(for frost: Double) -> NSVisualEffectView.Material {
         let t = clampedFrost(frost)
-        if t < 0.45 { return .hudWindow }
-        if t < 0.78 { return .underWindowBackground }
-        return .windowBackground
-    }
-
-    static func sidebarMaterial(for frost: Double) -> NSVisualEffectView.Material {
-        let t = clampedFrost(frost)
-        if t < 0.45 { return .hudWindow }
+        if t < 0.42 { return .popover }
         if t < 0.78 { return .sidebar }
         return .windowBackground
     }
@@ -119,17 +112,9 @@ enum UI {
     static func canvasFill(frost: Double, colorScheme: ColorScheme) -> Color {
         let t = clampedFrost(frost)
         if colorScheme == .dark {
-            return Color(red: 0.075, green: 0.085, blue: 0.110, opacity: 0.04 + t * 0.78)
+            return Color(red: 0.06, green: 0.075, blue: 0.11, opacity: 0.06 + t * 0.76)
         }
-        return Color(red: 0.92, green: 0.945, blue: 0.985, opacity: 0.08 + t * 0.72)
-    }
-
-    static func sidebarFill(frost: Double, colorScheme: ColorScheme) -> Color {
-        let t = clampedFrost(frost)
-        if colorScheme == .dark {
-            return Color(red: 0.06, green: 0.07, blue: 0.095, opacity: 0.04 + t * 0.78)
-        }
-        return Color(red: 0.93, green: 0.95, blue: 0.985, opacity: 0.04 + t * 0.78)
+        return Color(red: 0.91, green: 0.94, blue: 0.985, opacity: 0.10 + t * 0.68)
     }
 
     static func sidebarOverlayFill(frost: Double, colorScheme: ColorScheme) -> Color {
@@ -138,29 +123,6 @@ enum UI {
             return Color(red: 0.02, green: 0.03, blue: 0.05, opacity: 0.14 + t * 0.12)
         }
         return Color(red: 0.84, green: 0.89, blue: 0.97, opacity: 0.14 + t * 0.14)
-    }
-
-    static var usesNativeLiquidGlass: Bool {
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) { return true }
-        #endif
-        return false
-    }
-
-    static func glassTintNSColor(frost: Double, colorScheme: ColorScheme) -> NSColor {
-        let t = clampedFrost(frost)
-        if colorScheme == .dark {
-            return NSColor(srgbRed: 0.06, green: 0.075, blue: 0.11, alpha: 0.04 + t * 0.70)
-        }
-        return NSColor(srgbRed: 0.92, green: 0.945, blue: 0.985, alpha: 0.08 + t * 0.62)
-    }
-
-    static func nativeGlassOverlayFill(frost: Double, colorScheme: ColorScheme) -> Color {
-        let t = clampedFrost(frost)
-        if colorScheme == .dark {
-            return Color(red: 0.075, green: 0.085, blue: 0.115, opacity: t * 0.44)
-        }
-        return Color(red: 0.91, green: 0.938, blue: 0.980, opacity: t * 0.56)
     }
 
     static func cardFill(frost: Double, elevated: Bool, colorScheme: ColorScheme) -> Color {
@@ -260,29 +222,6 @@ func uiImage(_ name: String) -> Image {
 }
 
 // MARK: - 毛玻璃材质与卡片修饰符
-
-#if compiler(>=6.2)
-@available(macOS 26.0, *)
-struct NativeLiquidGlassSurface: NSViewRepresentable {
-    let style: NSGlassEffectView.Style
-    let tintColor: NSColor
-    var cornerRadius: CGFloat = 16
-
-    func makeNSView(context: Context) -> NSGlassEffectView {
-        let view = NSGlassEffectView()
-        view.style = style
-        view.tintColor = tintColor
-        view.cornerRadius = cornerRadius
-        return view
-    }
-
-    func updateNSView(_ nsView: NSGlassEffectView, context: Context) {
-        if nsView.style != style { nsView.style = style }
-        if nsView.tintColor != tintColor { nsView.tintColor = tintColor }
-        if nsView.cornerRadius != cornerRadius { nsView.cornerRadius = cornerRadius }
-    }
-}
-#endif
 
 struct VisualEffectSurface: NSViewRepresentable {
     let material: NSVisualEffectView.Material

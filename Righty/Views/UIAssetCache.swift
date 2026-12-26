@@ -37,7 +37,6 @@ final class UIAssetCache {
         lock.unlock()
         fileExistsCache.removeAllObjects()
         fileIconCache.removeAllObjects()
-        rowIconCache.removeAllObjects()
     }
 
     func evictFolderIconPreview(for imagePath: String) {
