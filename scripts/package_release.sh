@@ -148,8 +148,26 @@ if [ "$INSTALL_APP" -eq 1 ]; then
     xattr -cr /Applications/Righty.app
     "$LSREG" -f -R /Applications/Righty.app
     /usr/bin/pluginkit -a /Applications/Righty.app/Contents/PlugIns/RightyExt.appex
-    /usr/bin/pluginkit -e use -i com.dzwin.righty.finder
-    /usr/bin/killall Finder 2>/dev/null || true
+    # 先 disable 再 enable 并留出 pkd 同步时间，避免 Finder 重启早于扩展 UUID 生效
+    attached=0
+    for _attempt in 1 2; do
+        /usr/bin/pluginkit -e ignore -i com.dzwin.righty.finder 2>/dev/null || true
+        sleep 0.3
+        /usr/bin/pluginkit -e use -i com.dzwin.righty.finder
+        sleep 0.5
+        /usr/bin/killall Finder 2>/dev/null || true
+        for _ in $(seq 1 15); do
+            if pgrep -x "RightyExt" >/dev/null 2>&1; then
+                attached=1
+                break
+            fi
+            sleep 0.2
+        done
+        [ "$attached" -eq 1 ] && break
+    done
+    if [ "$attached" -ne 1 ]; then
+        echo "警告: 重启访达后未检测到 RightyExt 进程，请在系统设置里重新勾选扩展或重启访达。" >&2
+    fi
     /usr/bin/open /Applications/Righty.app
 fi
 
