@@ -1138,9 +1138,11 @@ struct RightyCoreTests {
 
     private static func testGlassOpacityConfigDefaultsAndClamping() throws {
         try expectEqual(RightyConfig.default.glassOpacity, 0.55, "默认 glassOpacity 应为 0.55")
+        try expectEqual(RightyConfig.default.glassBackdropBlur, false, "默认 glassBackdropBlur 应为 false")
 
         let legacy = try JSONDecoder().decode(RightyConfig.self, from: Data(#"{"showMenuIcons": true}"#.utf8))
         try expectEqual(legacy.glassOpacity, 0.55, "旧配置缺失 glassOpacity 时应回退 0.55")
+        try expectEqual(legacy.glassBackdropBlur, false, "旧配置缺失 glassBackdropBlur 时应回退 false")
 
         let low = try JSONDecoder().decode(RightyConfig.self, from: Data(#"{"glassOpacity": -0.4}"#.utf8))
         try expectEqual(low.glassOpacity, 0.0, "负数 glassOpacity 应钳制到 0.0")
@@ -1150,9 +1152,11 @@ struct RightyCoreTests {
 
         var custom = RightyConfig.default
         custom.glassOpacity = 0.25
+        custom.glassBackdropBlur = true
         let encoded = try JSONEncoder().encode(custom)
         let roundTripped = try ConfigStore.validateAndDecode(encoded)
         try expectEqual(roundTripped.glassOpacity, 0.25, "导出再导入应保留 glassOpacity")
+        try expectEqual(roundTripped.glassBackdropBlur, true, "导出再导入应保留 glassBackdropBlur")
     }
 
     // MARK: - 32. 工具箱已安装应用稳定置顶

@@ -274,6 +274,7 @@ struct RightyConfig: Codable, Equatable {
     var appearance: AppAppearance
     var language: AppLanguage
     var glassOpacity: Double
+    var glassBackdropBlur: Bool
 
     static let defaultGlassOpacity: Double = 0.55
 
@@ -327,7 +328,8 @@ struct RightyConfig: Codable, Equatable {
         cloudMenu: CloudMenuConfig = CloudMenuConfig(),
         appearance: AppAppearance = .system,
         language: AppLanguage = .system,
-        glassOpacity: Double = RightyConfig.defaultGlassOpacity
+        glassOpacity: Double = RightyConfig.defaultGlassOpacity,
+        glassBackdropBlur: Bool = false
     ) {
         self.commonDirs = commonDirs
         self.newFileTypes = newFileTypes
@@ -358,6 +360,7 @@ struct RightyConfig: Codable, Equatable {
         self.appearance = appearance
         self.language = language
         self.glassOpacity = Self.clampGlassOpacity(glassOpacity)
+        self.glassBackdropBlur = glassBackdropBlur
     }
 
     static func defaultSendToDirs() -> [CommonDir] {
@@ -376,7 +379,7 @@ struct RightyConfig: Codable, Equatable {
         case enableCopyToMenu, enableMoveToMenu, copyToDirs, moveToDirs
         case enableFileIconMenu, folderIcons, customOpenApps, menuGrouping, hideFilesWhenCutting
         case autoRenameCreatedFile, showMenuBarIcon, diskScope, blacklistedDirs
-        case terminalOpenModes, copyRealPath, enableSoundFeedback, showActionHUD, cloudMenu, appearance, language, glassOpacity
+        case terminalOpenModes, copyRealPath, enableSoundFeedback, showActionHUD, cloudMenu, appearance, language, glassOpacity, glassBackdropBlur
     }
 
     init(from decoder: Decoder) throws {
@@ -410,6 +413,7 @@ struct RightyConfig: Codable, Equatable {
         appearance = (try? container.decodeIfPresent(AppAppearance.self, forKey: .appearance)) ?? .system
         language = (try? container.decodeIfPresent(AppLanguage.self, forKey: .language)) ?? .system
         glassOpacity = Self.clampGlassOpacity((try? container.decodeIfPresent(Double.self, forKey: .glassOpacity)) ?? Self.defaultGlassOpacity)
+        glassBackdropBlur = (try? container.decodeIfPresent(Bool.self, forKey: .glassBackdropBlur)) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -443,6 +447,7 @@ struct RightyConfig: Codable, Equatable {
         try container.encode(appearance, forKey: .appearance)
         try container.encode(language, forKey: .language)
         try container.encode(Self.clampGlassOpacity(glassOpacity), forKey: .glassOpacity)
+        try container.encode(glassBackdropBlur, forKey: .glassBackdropBlur)
     }
 
     // 版本升级时补齐新增的内置项，保留用户原来的开关和排序
@@ -684,7 +689,7 @@ enum ConfigStore {
             "enableFileIconMenu", "folderIcons", "customOpenApps", "menuGrouping", "hideFilesWhenCutting",
             "autoRenameCreatedFile", "showMenuBarIcon", "diskScope", "blacklistedDirs",
             "terminalOpenModes", "copyRealPath", "enableSoundFeedback", "showActionHUD",
-            "cloudMenu", "appearance", "language", "glassOpacity",
+            "cloudMenu", "appearance", "language", "glassOpacity", "glassBackdropBlur",
         ]
         guard !knownKeys.intersection(dict.keys).isEmpty else {
             throw NSError(domain: "Righty", code: 2, userInfo: [NSLocalizedDescriptionKey: L10n.t("未识别到 Righty 配置字段", "No recognized Righty configuration fields found", lang: lang)])

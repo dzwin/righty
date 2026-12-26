@@ -71,6 +71,16 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             }
             .store(in: &cancellables)
 
+        model.$config
+            .map(\.glassBackdropBlur)
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { enabled in
+                FileInfoWindowPresenter.shared.applyGlassBackdropBlur(enabled)
+                QRCodeWindowPresenter.shared.applyGlassBackdropBlur(enabled)
+            }
+            .store(in: &cancellables)
+
         model.$activeBackgroundTasks
             .receive(on: RunLoop.main)
             .sink { [weak self] tasks in
@@ -345,6 +355,7 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         let appearance = currentAppearanceMode
         let lang = model.config.language
         let glassOpacity = model.config.glassOpacity
+        let glassBackdropBlur = model.config.glassBackdropBlur
         DispatchQueue.main.async {
             QRCodeWindowPresenter.shared.show(
                 initialText: text,
@@ -352,7 +363,8 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
                 title: L10n.t("选中文本", "Selected Text", lang: lang),
                 appearance: appearance,
                 language: lang,
-                glassOpacity: glassOpacity
+                glassOpacity: glassOpacity,
+                glassBackdropBlur: glassBackdropBlur
             )
         }
     }

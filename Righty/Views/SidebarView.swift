@@ -7,6 +7,7 @@ struct SidebarView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.glassFrostiness) private var glassFrostiness
+    @Environment(\.glassBackdropBlur) private var glassBackdropBlur
     @Binding var section: SidebarSection
 
     var body: some View {
@@ -79,15 +80,15 @@ struct SidebarView: View {
         .frame(width: 228)
         .frame(maxHeight: .infinity)
         .background {
-            if WindowBackdropBlur.isAvailable {
-                UI.sidebarOverlayFill(frost: glassFrostiness, colorScheme: colorScheme)
-                    .ignoresSafeArea()
-            } else {
+            if glassBackdropBlur {
                 ZStack {
                     VisualEffectSurface(material: UI.sidebarMaterial(for: glassFrostiness), blendingMode: .behindWindow)
                     UI.sidebarFill(frost: glassFrostiness, colorScheme: colorScheme)
                 }
                 .ignoresSafeArea()
+            } else {
+                UI.sidebarOverlayFill(frost: glassFrostiness, colorScheme: colorScheme)
+                    .ignoresSafeArea()
             }
         }
     }

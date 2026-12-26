@@ -21,7 +21,8 @@ extension AppModel {
             urls: urls,
             appearance: snapshot.appearance,
             language: snapshot.language,
-            glassOpacity: snapshot.glassOpacity
+            glassOpacity: snapshot.glassOpacity,
+            glassBackdropBlur: snapshot.glassBackdropBlur
         ) { [weak self] toast in
             self?.showHUD(toast, snapshot: snapshot)
         }
@@ -932,7 +933,8 @@ extension AppModel {
             title: subtitle,
             appearance: snapshot.appearance,
             language: lang,
-            glassOpacity: snapshot.glassOpacity
+            glassOpacity: snapshot.glassOpacity,
+            glassBackdropBlur: snapshot.glassBackdropBlur
         )
     }
 

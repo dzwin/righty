@@ -83,6 +83,14 @@ struct GeneralPage: View {
 
                 glassDivider
 
+                settingSwitchRow(
+                    title: L10n.t("窗口背景磨砂模糊", "Window Backdrop Blur", lang: lang),
+                    subtitle: L10n.t("默认关闭以彻底避免调度中心闪灰与跳变；开启后启用系统毛玻璃虚化", "Off by default for flicker-free Mission Control; enable for frosted backdrop blur", lang: lang),
+                    isOn: $model.config.glassBackdropBlur
+                )
+
+                glassDivider
+
                 settingRow(
                     title: L10n.t("右键菜单生效范围", "Disk Scope", lang: lang),
                     subtitle: L10n.t("仅在系统盘生效，或同时覆盖外接移动硬盘 / U 盘", "Limit context menu to system disk or include external drives", lang: lang)

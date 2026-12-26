@@ -7,20 +7,19 @@ import UniformTypeIdentifiers
 struct LiquidGlassCanvasBackground: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.glassFrostiness) private var glassFrostiness
+    @Environment(\.glassBackdropBlur) private var glassBackdropBlur
 
     var body: some View {
         let t = UI.clampedFrost(glassFrostiness)
         let glowPrimary = (colorScheme == .dark ? 0.16 : 0.10) * (1.0 - t * 0.45)
         let glowSecondary = (colorScheme == .dark ? 0.11 : 0.08) * (1.0 - t * 0.45)
         ZStack {
-            if WindowBackdropBlur.isAvailable {
-                WindowBackdropBlurSetter(radius: UI.blurRadius(for: t))
-            } else {
+            if glassBackdropBlur {
                 VisualEffectSurface(material: UI.canvasMaterial(for: t), blendingMode: .behindWindow)
             }
             // 静态渐变底图栅格化为单张纹理，避免列表滚动时逐帧重算两层大半径渐变
             ZStack {
-                UI.canvasFill(frost: t, colorScheme: colorScheme)
+                UI.canvasFill(frost: t, backdropBlur: glassBackdropBlur, colorScheme: colorScheme)
                 RadialGradient(
                     colors: [UI.accent.opacity(glowPrimary), Color.clear],
                     center: UnitPoint(x: 0.86, y: 0.08),

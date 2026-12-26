@@ -1,6 +1,5 @@
 import SwiftUI
 import AppKit
-import Darwin
 
 // 颜色、侧边栏定义与通用卡片样式
 
@@ -103,15 +102,9 @@ enum UI {
         RightyConfig.clampGlassOpacity(value)
     }
 
-    static func blurRadius(for frost: Double) -> Int32 {
-        Int32((16.0 + clampedFrost(frost) * 34.0).rounded())
-    }
-
     static func canvasMaterial(for frost: Double) -> NSVisualEffectView.Material {
         let t = clampedFrost(frost)
-        if t < 0.33 { return .hudWindow }
-        if t < 0.72 { return .underWindowBackground }
-        return .windowBackground
+        return t < 0.72 ? .underWindowBackground : .windowBackground
     }
 
     static func sidebarMaterial(for frost: Double) -> NSVisualEffectView.Material {
@@ -121,18 +114,18 @@ enum UI {
         return .windowBackground
     }
 
-    static func canvasFill(frost: Double, colorScheme: ColorScheme) -> Color {
+    static func canvasFill(frost: Double, backdropBlur: Bool, colorScheme: ColorScheme) -> Color {
         let t = clampedFrost(frost)
-        if WindowBackdropBlur.isAvailable {
+        if !backdropBlur {
             if colorScheme == .dark {
-                return Color(red: 0.075, green: 0.085, blue: 0.115, opacity: 0.34 + t * 0.60)
+                return Color(red: 0.075, green: 0.085, blue: 0.115, opacity: 0.36 + t * 0.58)
             }
-            return Color(red: 0.955, green: 0.968, blue: 0.992, opacity: 0.38 + t * 0.56)
+            return Color(red: 0.955, green: 0.968, blue: 0.992, opacity: 0.42 + t * 0.52)
         }
         if colorScheme == .dark {
-            return Color(red: 0.075, green: 0.085, blue: 0.110, opacity: 0.10 + t * 0.78)
+            return Color(red: 0.075, green: 0.085, blue: 0.110, opacity: 0.12 + t * 0.76)
         }
-        return Color(red: 0.95, green: 0.965, blue: 0.99, opacity: 0.12 + t * 0.78)
+        return Color(red: 0.95, green: 0.965, blue: 0.99, opacity: 0.14 + t * 0.76)
     }
 
     static func sidebarFill(frost: Double, colorScheme: ColorScheme) -> Color {
@@ -174,10 +167,19 @@ private struct GlassFrostinessKey: EnvironmentKey {
     static let defaultValue: Double = RightyConfig.defaultGlassOpacity
 }
 
+private struct GlassBackdropBlurKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
 extension EnvironmentValues {
     var glassFrostiness: Double {
         get { self[GlassFrostinessKey.self] }
         set { self[GlassFrostinessKey.self] = newValue }
+    }
+
+    var glassBackdropBlur: Bool {
+        get { self[GlassBackdropBlurKey.self] }
+        set { self[GlassBackdropBlurKey.self] = newValue }
     }
 }
 
@@ -243,79 +245,6 @@ func uiImage(_ name: String) -> Image {
 }
 
 // MARK: - 毛玻璃材质与卡片修饰符
-
-// 窗口级背景模糊，避免 Mission Control 时 NSVisualEffectView 退回不透明底色
-enum WindowBackdropBlur {
-    private typealias MainConnectionIDFn = @convention(c) () -> Int32
-    private typealias SetBlurRadiusFn = @convention(c) (Int32, Int32, Int32) -> Int32
-
-    private static let symbols: (mainConnection: MainConnectionIDFn, setBlurRadius: SetBlurRadiusFn)? = {
-        let candidates = [
-            "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
-            "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
-        ]
-        for path in candidates {
-            guard let handle = dlopen(path, RTLD_LAZY | RTLD_LOCAL) else { continue }
-            guard let connSym = dlsym(handle, "CGSMainConnectionID"),
-                  let blurSym = dlsym(handle, "CGSSetWindowBackgroundBlurRadius") else {
-                continue
-            }
-            let mainConnection = unsafeBitCast(connSym, to: MainConnectionIDFn.self)
-            let setBlurRadius = unsafeBitCast(blurSym, to: SetBlurRadiusFn.self)
-            return (mainConnection, setBlurRadius)
-        }
-        return nil
-    }()
-
-    static var isAvailable: Bool { symbols != nil }
-
-    static func apply(to window: NSWindow, radius: Int32) {
-        guard let symbols, window.windowNumber > 0 else { return }
-        _ = symbols.setBlurRadius(symbols.mainConnection(), Int32(window.windowNumber), max(0, radius))
-    }
-}
-
-struct WindowBackdropBlurSetter: NSViewRepresentable {
-    let radius: Int32
-
-    func makeNSView(context: Context) -> BlurHostNSView {
-        let view = BlurHostNSView()
-        view.radius = radius
-        return view
-    }
-
-    func updateNSView(_ nsView: BlurHostNSView, context: Context) {
-        nsView.applyIfNeeded(radius: radius)
-    }
-
-    final class BlurHostNSView: NSView {
-        var radius: Int32 = 24
-        private var lastWindowNumber: Int = 0
-        private var lastRadius: Int32 = -1
-
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            applyIfNeeded(radius: radius)
-        }
-
-        func applyIfNeeded(radius newRadius: Int32) {
-            radius = newRadius
-            guard let window, window.windowNumber > 0 else {
-                lastWindowNumber = 0
-                lastRadius = -1
-                return
-            }
-            let winNum = window.windowNumber
-            guard winNum != lastWindowNumber || newRadius != lastRadius else { return }
-            window.isOpaque = false
-            WindowBackdropBlur.apply(to: window, radius: newRadius)
-            lastWindowNumber = winNum
-            lastRadius = newRadius
-        }
-    }
-}
 
 struct VisualEffectSurface: NSViewRepresentable {
     let material: NSVisualEffectView.Material
