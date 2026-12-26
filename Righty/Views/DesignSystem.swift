@@ -104,13 +104,15 @@ enum UI {
 
     static func canvasMaterial(for frost: Double) -> NSVisualEffectView.Material {
         let t = clampedFrost(frost)
-        return t < 0.72 ? .underWindowBackground : .windowBackground
+        if t < 0.45 { return .hudWindow }
+        if t < 0.78 { return .underWindowBackground }
+        return .windowBackground
     }
 
     static func sidebarMaterial(for frost: Double) -> NSVisualEffectView.Material {
         let t = clampedFrost(frost)
-        if t < 0.33 { return .hudWindow }
-        if t < 0.72 { return .sidebar }
+        if t < 0.45 { return .hudWindow }
+        if t < 0.78 { return .sidebar }
         return .windowBackground
     }
 
@@ -118,22 +120,22 @@ enum UI {
         let t = clampedFrost(frost)
         if !backdropBlur {
             if colorScheme == .dark {
-                return Color(red: 0.075, green: 0.085, blue: 0.115, opacity: 0.36 + t * 0.58)
+                return Color(red: 0.075, green: 0.085, blue: 0.115, opacity: 0.62 + t * 0.34)
             }
-            return Color(red: 0.955, green: 0.968, blue: 0.992, opacity: 0.42 + t * 0.52)
+            return Color(red: 0.955, green: 0.968, blue: 0.992, opacity: 0.68 + t * 0.28)
         }
         if colorScheme == .dark {
-            return Color(red: 0.075, green: 0.085, blue: 0.110, opacity: 0.12 + t * 0.76)
+            return Color(red: 0.075, green: 0.085, blue: 0.110, opacity: 0.04 + t * 0.84)
         }
-        return Color(red: 0.95, green: 0.965, blue: 0.99, opacity: 0.14 + t * 0.76)
+        return Color(red: 0.95, green: 0.965, blue: 0.99, opacity: 0.05 + t * 0.83)
     }
 
     static func sidebarFill(frost: Double, colorScheme: ColorScheme) -> Color {
         let t = clampedFrost(frost)
         if colorScheme == .dark {
-            return Color(red: 0.06, green: 0.07, blue: 0.095, opacity: 0.08 + t * 0.74)
+            return Color(red: 0.06, green: 0.07, blue: 0.095, opacity: 0.04 + t * 0.78)
         }
-        return Color(red: 0.93, green: 0.95, blue: 0.985, opacity: 0.08 + t * 0.74)
+        return Color(red: 0.93, green: 0.95, blue: 0.985, opacity: 0.04 + t * 0.78)
     }
 
     static func sidebarOverlayFill(frost: Double, colorScheme: ColorScheme) -> Color {
@@ -144,14 +146,22 @@ enum UI {
         return Color(red: 0.86, green: 0.90, blue: 0.96, opacity: 0.16 + t * 0.14)
     }
 
-    static func cardFill(frost: Double, elevated: Bool, colorScheme: ColorScheme) -> Color {
+    static func cardFill(frost: Double, elevated: Bool, backdropBlur: Bool = false, colorScheme: ColorScheme) -> Color {
         let t = clampedFrost(frost)
-        if colorScheme == .dark {
-            let base = elevated ? 0.28 : 0.20
-            return Color(red: 0.15, green: 0.17, blue: 0.21, opacity: min(0.94, base + t * 0.62))
+        if !backdropBlur {
+            if colorScheme == .dark {
+                let base = elevated ? 0.56 : 0.48
+                return Color(red: 0.15, green: 0.17, blue: 0.21, opacity: min(0.96, base + t * 0.44))
+            }
+            let base = elevated ? 0.64 : 0.56
+            return Color(white: 1.0, opacity: min(0.96, base + t * 0.38))
         }
-        let base = elevated ? 0.36 : 0.26
-        return Color(white: 1.0, opacity: min(0.95, base + t * 0.64))
+        if colorScheme == .dark {
+            let base = elevated ? 0.22 : 0.15
+            return Color(red: 0.15, green: 0.17, blue: 0.21, opacity: min(0.94, base + t * 0.70))
+        }
+        let base = elevated ? 0.30 : 0.22
+        return Color(white: 1.0, opacity: min(0.95, base + t * 0.68))
     }
 
     static func specularOpacity(frost: Double, colorScheme: ColorScheme) -> Double {
@@ -270,6 +280,7 @@ struct VisualEffectSurface: NSViewRepresentable {
 struct LiquidGlassCardModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.glassFrostiness) private var glassFrostiness
+    @Environment(\.glassBackdropBlur) private var glassBackdropBlur
     var cornerRadius: CGFloat = 14
     var elevated: Bool = false
 
@@ -281,7 +292,7 @@ struct LiquidGlassCardModifier: ViewModifier {
             .background(
                 ZStack {
                     shape
-                        .fill(UI.cardFill(frost: glassFrostiness, elevated: elevated, colorScheme: colorScheme))
+                        .fill(UI.cardFill(frost: glassFrostiness, elevated: elevated, backdropBlur: glassBackdropBlur, colorScheme: colorScheme))
                         .shadow(color: UI.shadow, radius: elevated ? 10 : 6, x: 0, y: elevated ? 4 : 2)
                     shape.fill(
                         LinearGradient(
