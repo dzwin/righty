@@ -13,12 +13,34 @@ struct LiquidGlassCanvasBackground: View {
         let glowPrimary = (colorScheme == .dark ? 0.10 : 0.06) * (1.0 - t * 0.35)
         let glowSecondary = (colorScheme == .dark ? 0.07 : 0.05) * (1.0 - t * 0.35)
         ZStack {
+            #if compiler(>=6.2)
+            if #available(macOS 26.0, *) {
+                NativeLiquidGlassSurface(
+                    style: .regular,
+                    tintColor: UI.glassTintNSColor(frost: t, colorScheme: colorScheme),
+                    cornerRadius: 16
+                )
+                ambientTintLayer(
+                    fill: UI.nativeGlassOverlayFill(frost: t, colorScheme: colorScheme),
+                    glowPrimary: glowPrimary,
+                    glowSecondary: glowSecondary
+                )
+            } else {
+                VisualEffectSurface(material: UI.canvasMaterial(for: t), blendingMode: .behindWindow)
+                ambientTintLayer(
+                    fill: UI.canvasFill(frost: t, colorScheme: colorScheme),
+                    glowPrimary: glowPrimary,
+                    glowSecondary: glowSecondary
+                )
+            }
+            #else
             VisualEffectSurface(material: UI.canvasMaterial(for: t), blendingMode: .behindWindow)
             ambientTintLayer(
                 fill: UI.canvasFill(frost: t, colorScheme: colorScheme),
                 glowPrimary: glowPrimary,
                 glowSecondary: glowSecondary
             )
+            #endif
         }
         .ignoresSafeArea()
     }
