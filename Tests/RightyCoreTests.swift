@@ -44,6 +44,7 @@ struct RightyCoreTests {
         run("Legacy config ignores removed glass keys") { try testLegacyGlassKeysIgnored() }
         run("MenuModelBuilder prioritizeInstalledApps stable ordering") { try testPrioritizeInstalledAppsOrdering() }
         run("MenuModelBuilder context-aware menu filtering") { try testContextAwareMenuFiltering() }
+        run("Shell cancellation and progress percentage parsing") { try testShellCancellationAndProgressParsing() }
 
         print("\nSummary: \(passed) passed, \(failed) failed")
         if failed > 0 {
@@ -1349,5 +1350,65 @@ struct RightyCoreTests {
         let imgKeys = keys(of: plan(isItem: true, selected: [imageFile]))
         try expect(imgKeys.contains("setAsWallpaper") && imgKeys.contains("convertWebP"), "位图图片应显示壁纸与转格式")
         try expect(!imgKeys.contains("dissolveFolder") && !imgKeys.contains("terminal") && !imgKeys.contains("decompressHere"), "图片不应显示解散/终端/解压")
+    }
+
+    // MARK: - 34. Shell 任务取消与 7zz 进度百分比解析
+
+    private static func testShellCancellationAndProgressParsing() throws {
+        // 34a. 进度解析
+        try expectEqual(Shell.parseLastPercentage(in: Data("0%".utf8)), 0, "应解析 0%")
+        try expectEqual(Shell.parseLastPercentage(in: Data("14%".utf8)), 14, "应解析 14%")
+        try expectEqual(Shell.parseLastPercentage(in: Data("100%".utf8)), 100, "应解析 100%")
+        try expectEqual(Shell.parseLastPercentage(in: Data("  0%\u{08} 14% + foo\u{08} 87% ".utf8)), 87, "应解析退格分隔输出中的最后一个百分比")
+        try expectEqual(Shell.parseLastPercentage(in: Data("abc%".utf8)), nil, "非数字百分比应返回 nil")
+        try expectEqual(Shell.parseLastPercentage(in: Data("150%".utf8)), nil, "超过 100 的百分比应返回 nil")
+        try expectEqual(Shell.parseLastPercentage(in: Data("".utf8)), nil, "空数据应返回 nil")
+
+        // 34b. 取消运行中的命令
+        let taskID = UUID()
+        defer { Shell.clearCancellation(taskID: taskID) }
+        var runResult: ShellResult?
+        let done = DispatchSemaphore(value: 0)
+        let start = Date()
+        DispatchQueue.global(qos: .userInitiated).async {
+            runResult = Shell.run("/bin/sleep", ["10"], timeout: 20, taskID: taskID)
+            done.signal()
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.2) {
+            Shell.cancel(taskID: taskID)
+        }
+        try expectEqual(done.wait(timeout: .now() + 3.0), .success, "取消任务应在 3s 内返回")
+        let elapsed = Date().timeIntervalSince(start)
+        try expect(elapsed < 2.0, "取消任务耗时应 < 2.0s，实际 \(elapsed)s")
+        try expectEqual(runResult?.cancelled, true, "取消后 cancelled 应为 true")
+        try expectEqual(runResult?.timedOut, false, "取消后 timedOut 应为 false")
+        try expectEqual(runResult?.status, -3, "取消后退出码应为 -3")
+
+        // 34c. 预取消短路与 clearCancellation 重置
+        let shortRes = Shell.run("/bin/echo", ["ok"], timeout: 5, taskID: taskID)
+        try expectEqual(shortRes.cancelled, true, "已取消 taskID 应直接短路返回")
+        Shell.clearCancellation(taskID: taskID)
+        let resetRes = Shell.run("/bin/echo", ["ok"], timeout: 5, taskID: taskID)
+        try expectEqual(resetRes.status, 0, "清除取消标志后应正常执行")
+        try expectEqual(resetRes.cancelled, false, "清除取消标志后 cancelled 应为 false")
+
+        // 34d. runToFile 取消时自动清理半成品文件
+        let fm = FileManager.default
+        let outFile = fm.temporaryDirectory.appendingPathComponent("righty-cancel-out-\(UUID().uuidString).bin")
+        defer { try? fm.removeItem(at: outFile) }
+        let fileTaskID = UUID()
+        defer { Shell.clearCancellation(taskID: fileTaskID) }
+        var fileResult: ShellResult?
+        let fileDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            fileResult = Shell.runToFile("/bin/sleep", ["10"], outputFile: outFile, timeout: 20, taskID: fileTaskID)
+            fileDone.signal()
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.2) {
+            Shell.cancel(taskID: fileTaskID)
+        }
+        try expectEqual(fileDone.wait(timeout: .now() + 3.0), .success, "取消流式任务应在 3s 内返回")
+        try expectEqual(fileResult?.cancelled, true, "流式任务取消后 cancelled 应为 true")
+        try expect(!ConfigStore.entryExists(atPath: outFile.path), "流式任务取消后必须清理输出文件")
     }
 }

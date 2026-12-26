@@ -5,15 +5,17 @@ struct ShellResult: Equatable {
     let output: String
     let status: Int32
     let timedOut: Bool
+    let cancelled: Bool
 
-    init(output: String, status: Int32, timedOut: Bool = false) {
+    init(output: String, status: Int32, timedOut: Bool = false, cancelled: Bool = false) {
         self.output = output
         self.status = status
         self.timedOut = timedOut
+        self.cancelled = cancelled
     }
 }
 
-// 带超时和异步管道读取的外部命令封装
+// 带超时、任务取消和异步管道读取的外部命令封装
 enum Shell {
     private static let readQueue = DispatchQueue(
         label: "com.dzwin.righty.shell.reader",
@@ -22,14 +24,140 @@ enum Shell {
     )
 
     private static let maxCapturedBytes = 4 * 1024 * 1024
+    private static let registryLock = NSLock()
+    private static var activeProcesses: [UUID: [Process]] = [:]
+    private static var cancelledTaskIDs: Set<UUID> = []
+
+    static func isCancelled(taskID: UUID?) -> Bool {
+        guard let taskID else { return false }
+        registryLock.lock()
+        let cancelled = cancelledTaskIDs.contains(taskID)
+        registryLock.unlock()
+        return cancelled
+    }
+
+    static func cancel(taskID: UUID) {
+        registryLock.lock()
+        cancelledTaskIDs.insert(taskID)
+        let targets = activeProcesses[taskID] ?? []
+        registryLock.unlock()
+        terminateProcesses(targets)
+    }
+
+    static func clearCancellation(taskID: UUID) {
+        registryLock.lock()
+        cancelledTaskIDs.remove(taskID)
+        registryLock.unlock()
+    }
+
+    // 退出前清理全部仍在运行的子进程，避免留下孤儿 7zz / ditto / zip
+    static func terminateAllActiveProcesses() {
+        registryLock.lock()
+        let targets = activeProcesses.values.flatMap { $0 }
+        for key in activeProcesses.keys {
+            cancelledTaskIDs.insert(key)
+        }
+        registryLock.unlock()
+        guard !targets.isEmpty else { return }
+        for proc in targets where proc.isRunning {
+            proc.terminate()
+        }
+        let deadline = Date().addingTimeInterval(0.25)
+        while Date() < deadline {
+            if targets.allSatisfy({ !$0.isRunning }) {
+                return
+            }
+            usleep(20_000)
+        }
+        for proc in targets where proc.isRunning {
+            let pid = proc.processIdentifier
+            if pid > 0 {
+                kill(pid, SIGKILL)
+            }
+        }
+    }
+
+    private static func terminateProcesses(_ targets: [Process]) {
+        guard !targets.isEmpty else { return }
+        for proc in targets where proc.isRunning {
+            proc.terminate()
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.3) {
+            for proc in targets where proc.isRunning {
+                let pid = proc.processIdentifier
+                if pid > 0 {
+                    kill(pid, SIGKILL)
+                }
+            }
+        }
+    }
+
+    private static func registerProcess(_ process: Process, for key: UUID) {
+        registryLock.lock()
+        activeProcesses[key, default: []].append(process)
+        let alreadyCancelled = cancelledTaskIDs.contains(key)
+        registryLock.unlock()
+        if alreadyCancelled && process.isRunning {
+            terminateProcesses([process])
+        }
+    }
+
+    private static func unregisterProcess(_ process: Process, for key: UUID) {
+        registryLock.lock()
+        if var list = activeProcesses[key] {
+            list.removeAll { $0 === process }
+            if list.isEmpty {
+                activeProcesses.removeValue(forKey: key)
+            } else {
+                activeProcesses[key] = list
+            }
+        }
+        registryLock.unlock()
+    }
+
+    // 解析 7zz -bsp1 等命令输出块中的最后一个百分比（0...100）
+    static func parseLastPercentage(in data: Data) -> Int? {
+        let bytes = [UInt8](data)
+        var i = bytes.count - 1
+        while i >= 0 {
+            if bytes[i] == 0x25 { // '%'
+                var start = i
+                var digits = 0
+                while start > 0 && digits < 3 {
+                    let b = bytes[start - 1]
+                    if b >= 0x30 && b <= 0x39 {
+                        start -= 1
+                        digits += 1
+                    } else {
+                        break
+                    }
+                }
+                if digits > 0 {
+                    let precededByDigit = start > 0 && bytes[start - 1] >= 0x30 && bytes[start - 1] <= 0x39
+                    if !precededByDigit {
+                        var value = 0
+                        for idx in start..<i {
+                            value = value * 10 + Int(bytes[idx] - 0x30)
+                        }
+                        if value >= 0 && value <= 100 {
+                            return value
+                        }
+                    }
+                }
+            }
+            i -= 1
+        }
+        return nil
+    }
 
     // 分块读完管道至 EOF，超出上限后继续排空防止子进程写满缓冲区卡住，且不触发 ObjC NSException
-    static func drainPipe(_ handle: FileHandle, maxBytes: Int = maxCapturedBytes) -> Data {
+    static func drainPipe(_ handle: FileHandle, maxBytes: Int = maxCapturedBytes, onChunk: ((Data) -> Void)? = nil) -> Data {
         var collected = Data()
         while true {
             guard let chunk = try? handle.read(upToCount: 65536), !chunk.isEmpty else {
                 break
             }
+            onChunk?(chunk)
             if collected.count < maxBytes {
                 let remain = maxBytes - collected.count
                 if chunk.count <= remain {
@@ -48,8 +176,14 @@ enum Shell {
         workingDirectory: URL? = nil,
         timeout: TimeInterval = 30,
         stdinData: Data? = nil,
-        lang: AppLanguage = .system
+        lang: AppLanguage = .system,
+        taskID: UUID? = nil,
+        onOutputChunk: ((Data) -> Void)? = nil
     ) -> ShellResult {
+        if isCancelled(taskID: taskID) {
+            return ShellResult(output: "", status: -3, timedOut: false, cancelled: true)
+        }
+
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
@@ -88,6 +222,10 @@ enum Shell {
             return ShellResult(output: "SHELL_ERROR(\(executable)): \(error.localizedDescription)", status: -1)
         }
 
+        let registryKey = taskID ?? UUID()
+        registerProcess(process, for: registryKey)
+        defer { unregisterProcess(process, for: registryKey) }
+
         // 关闭父进程输出写端并先启动异步读取，避免大 stdin 或大输出互相卡住
         try? pipe.fileHandleForWriting.close()
         let readGroup = DispatchGroup()
@@ -95,7 +233,7 @@ enum Shell {
         var collectedData = Data()
         readGroup.enter()
         readQueue.async {
-            let chunk = Self.drainPipe(pipe.fileHandleForReading)
+            let chunk = Self.drainPipe(pipe.fileHandleForReading, onChunk: onOutputChunk)
             dataLock.lock()
             collectedData = chunk
             dataLock.unlock()
@@ -127,6 +265,20 @@ enum Shell {
             waitResult = .success
         }
 
+        if isCancelled(taskID: taskID) {
+            if process.isRunning {
+                let pid = process.processIdentifier
+                process.terminate()
+                if exitSemaphore.wait(timeout: .now() + 0.5) == .timedOut && pid > 0 {
+                    kill(pid, SIGKILL)
+                    _ = exitSemaphore.wait(timeout: .now() + 0.5)
+                }
+            }
+            _ = readGroup.wait(timeout: .now() + 1.0)
+            try? pipe.fileHandleForReading.close()
+            return ShellResult(output: snapshotOutput(), status: -3, timedOut: false, cancelled: true)
+        }
+
         if waitResult == .timedOut {
             let pid = process.processIdentifier
             process.terminate()
@@ -151,6 +303,9 @@ enum Shell {
 
         _ = readGroup.wait(timeout: .now() + 2.0)
         try? pipe.fileHandleForReading.close()
+        if isCancelled(taskID: taskID) {
+            return ShellResult(output: snapshotOutput(), status: -3, timedOut: false, cancelled: true)
+        }
         return ShellResult(
             output: snapshotOutput(),
             status: process.terminationStatus,
@@ -164,8 +319,13 @@ enum Shell {
         _ arguments: [String],
         outputFile: URL,
         timeout: TimeInterval = 300,
-        lang: AppLanguage = .system
+        lang: AppLanguage = .system,
+        taskID: UUID? = nil
     ) -> ShellResult {
+        if isCancelled(taskID: taskID) {
+            return ShellResult(output: "", status: -3, timedOut: false, cancelled: true)
+        }
+
         let fm = FileManager.default
         guard fm.createFile(atPath: outputFile.path, contents: nil) else {
             return ShellResult(
@@ -207,6 +367,10 @@ enum Shell {
             return ShellResult(output: "SHELL_ERROR(\(executable)): \(error.localizedDescription)", status: -1)
         }
 
+        let registryKey = taskID ?? UUID()
+        registerProcess(process, for: registryKey)
+        defer { unregisterProcess(process, for: registryKey) }
+
         // 子进程已继承 fd，立即关闭父进程侧写端
         try? outHandle.close()
         try? errPipe.fileHandleForWriting.close()
@@ -238,6 +402,21 @@ enum Shell {
             waitResult = .success
         }
 
+        if isCancelled(taskID: taskID) {
+            if process.isRunning {
+                let pid = process.processIdentifier
+                process.terminate()
+                if exitSemaphore.wait(timeout: .now() + 0.5) == .timedOut && pid > 0 {
+                    kill(pid, SIGKILL)
+                    _ = exitSemaphore.wait(timeout: .now() + 0.5)
+                }
+            }
+            _ = readGroup.wait(timeout: .now() + 1.0)
+            try? errPipe.fileHandleForReading.close()
+            try? fm.removeItem(at: outputFile)
+            return ShellResult(output: snapshotError(), status: -3, timedOut: false, cancelled: true)
+        }
+
         if waitResult == .timedOut {
             let pid = process.processIdentifier
             process.terminate()
@@ -260,6 +439,10 @@ enum Shell {
 
         _ = readGroup.wait(timeout: .now() + 2.0)
         try? errPipe.fileHandleForReading.close()
+        if isCancelled(taskID: taskID) {
+            try? fm.removeItem(at: outputFile)
+            return ShellResult(output: snapshotError(), status: -3, timedOut: false, cancelled: true)
+        }
         if process.terminationStatus != 0 {
             try? fm.removeItem(at: outputFile)
         }

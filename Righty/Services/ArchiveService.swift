@@ -30,7 +30,29 @@ extension AppModel {
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    private static let archiveCommandTimeout: TimeInterval = 300
+    private static let archiveCommandTimeout: TimeInterval = 3600
+
+    private static func makeTempArchiveURL(in parent: URL, ext: String) -> URL {
+        parent.appendingPathComponent(".righty-tmp-\(UUID().uuidString).\(ext)")
+    }
+
+    private static func cleanupTempArchive(_ url: URL) {
+        let fm = FileManager.default
+        try? fm.removeItem(at: url)
+        try? fm.removeItem(atPath: url.path + ".tmp")
+    }
+
+    private static func cancelledError(lang: AppLanguage) -> NSError {
+        NSError(domain: "Righty", code: 999, userInfo: [NSLocalizedDescriptionKey: L10n.t("已取消", "Cancelled", lang: lang)])
+    }
+
+    private func progressCallback(for taskID: UUID?) -> ((Data) -> Void)? {
+        guard let taskID else { return nil }
+        return { [weak self] data in
+            guard let pct = Shell.parseLastPercentage(in: data) else { return }
+            self?.updateBackgroundTaskProgress(taskID, percent: pct)
+        }
+    }
 
     /// 转义 Info-ZIP (`unzip` / `zipinfo`) 通配符 `[` `*` `?`，避免 `[2025] report.zip` 这类文件名匹配失败
     private static func escapeInfoZipWildcards(_ path: String) -> String {
@@ -59,16 +81,16 @@ extension AppModel {
     }
 
     // 单个项目打包为 zip：符号链接改用 zip -y 保留链接本身，避免 ditto 解引用或在悬空链接上失败
-    private static func compressSingleItemToZip(source: URL, dest: URL, parent: URL) -> ShellResult {
+    private static func compressSingleItemToZip(source: URL, dest: URL, parent: URL, taskID: UUID? = nil) -> ShellResult {
         if MenuModelBuilder.isSymbolicLinkEntry(atPath: source.path) {
-            return Shell.run("/usr/bin/zip", ["-r", "-y", "-q", dest.path, "--", source.lastPathComponent], workingDirectory: parent, timeout: archiveCommandTimeout)
+            return Shell.run("/usr/bin/zip", ["-r", "-y", "-q", dest.path, "--", source.lastPathComponent], workingDirectory: parent, timeout: archiveCommandTimeout, taskID: taskID)
         }
         var isDir: ObjCBool = false
         FileManager.default.fileExists(atPath: source.path, isDirectory: &isDir)
         var args = ["-c", "-k", "--sequesterRsrc"]
         if isDir.boolValue { args.append("--keepParent") }
         args += [source.path, dest.path]
-        return Shell.run("/usr/bin/ditto", args, timeout: archiveCommandTimeout)
+        return Shell.run("/usr/bin/ditto", args, timeout: archiveCommandTimeout, taskID: taskID)
     }
 
     private static func clearDirectoryContents(_ dir: URL) {
@@ -81,7 +103,7 @@ extension AppModel {
 
     // MARK: - 压缩入口
 
-    func compressToZip(_ command: PendingCommand, deleteOriginal: Bool, snapshot: RightyConfig) {
+    func compressToZip(_ command: PendingCommand, deleteOriginal: Bool, snapshot: RightyConfig, taskID: UUID? = nil) {
         let lang = snapshot.language
         let all = selectedURLs(command)
         guard !all.isEmpty else { return }
@@ -90,46 +112,62 @@ extension AppModel {
         var failures: [String] = []
 
         for (parent, urls) in groups {
-            let dest: URL
+            if Shell.isCancelled(taskID: taskID) { return }
+            let tempDest = Self.makeTempArchiveURL(in: parent, ext: "zip")
+            let desiredName: String
             let result: ShellResult
             if urls.count == 1 {
                 let source = urls[0]
-                dest = uniqueURL(in: parent, name: source.lastPathComponent + ".zip", isDirectory: false)
-                result = Self.compressSingleItemToZip(source: source, dest: dest, parent: parent)
+                desiredName = source.lastPathComponent + ".zip"
+                result = Self.compressSingleItemToZip(source: source, dest: tempDest, parent: parent, taskID: taskID)
             } else {
                 let baseName = L10n.t("归档", "Archive", lang: lang)
-                dest = uniqueURL(in: parent, name: "\(baseName).zip", isDirectory: false)
+                desiredName = "\(baseName).zip"
                 let names = urls.map(\.lastPathComponent)
                 // 始终传 -y 保留符号链接，避免解引用损坏 .app/.framework 或在环状链接处死循环
-                result = Shell.run("/usr/bin/zip", ["-r", "-y", "-q", dest.path, "--"] + names, workingDirectory: parent, timeout: Self.archiveCommandTimeout, lang: lang)
+                result = Shell.run("/usr/bin/zip", ["-r", "-y", "-q", tempDest.path, "--"] + names, workingDirectory: parent, timeout: Self.archiveCommandTimeout, lang: lang, taskID: taskID)
+            }
+            if result.cancelled || Shell.isCancelled(taskID: taskID) {
+                Self.cleanupTempArchive(tempDest)
+                AppLog.write("压缩为 zip 已取消: \(desiredName)")
+                return
             }
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            AppLog.write("压缩为 zip: \(dest.path) delete=\(deleteOriginal) status=\(result.status) out=\(output)")
             if result.status == 0 {
-                if deleteOriginal {
-                    for u in urls {
-                        if MenuModelBuilder.isProtectedCriticalPath(u) {
-                            failures.append(L10n.t(
-                                "已生成压缩包，但「\(u.lastPathComponent)」属于受保护目录，已保留原目录",
-                                "Archive created, but \"\(u.lastPathComponent)\" is a protected folder and was kept",
-                                lang: lang
-                            ))
-                            continue
-                        }
-                        do {
-                            try fm.removeItem(at: u)
-                        } catch {
-                            failures.append(L10n.t(
-                                "已生成压缩包，但删除原文件「\(u.lastPathComponent)」失败：\(error.localizedDescription)",
-                                "Archive created, but failed to delete \"\(u.lastPathComponent)\": \(error.localizedDescription)",
-                                lang: lang
-                            ))
+                let dest = uniqueURL(in: parent, name: desiredName, isDirectory: false)
+                do {
+                    try fm.moveItem(at: tempDest, to: dest)
+                    AppLog.write("压缩为 zip: \(dest.path) delete=\(deleteOriginal) status=0 out=\(output)")
+                    if deleteOriginal {
+                        for u in urls {
+                            if MenuModelBuilder.isProtectedCriticalPath(u) {
+                                failures.append(L10n.t(
+                                    "已生成压缩包，但「\(u.lastPathComponent)」属于受保护目录，已保留原目录",
+                                    "Archive created, but \"\(u.lastPathComponent)\" is a protected folder and was kept",
+                                    lang: lang
+                                ))
+                                continue
+                            }
+                            do {
+                                try fm.removeItem(at: u)
+                            } catch {
+                                failures.append(L10n.t(
+                                    "已生成压缩包，但删除原文件「\(u.lastPathComponent)」失败：\(error.localizedDescription)",
+                                    "Archive created, but failed to delete \"\(u.lastPathComponent)\": \(error.localizedDescription)",
+                                    lang: lang
+                                ))
+                            }
                         }
                     }
+                } catch {
+                    Self.cleanupTempArchive(tempDest)
+                    AppLog.write("压缩为 zip 落盘失败: \(dest.path) \(error.localizedDescription)")
+                    failures.append("\(desiredName)：\(error.localizedDescription)")
                 }
             } else {
-                try? fm.removeItem(at: dest)
-                failures.append("\(dest.lastPathComponent)：\(output.isEmpty ? L10n.t("压缩失败", "Compression failed", lang: lang) : output)")
+                Self.cleanupTempArchive(tempDest)
+                AppLog.write("压缩为 zip 失败: \(desiredName) status=\(result.status) out=\(output)")
+                failures.append("\(desiredName)：\(output.isEmpty ? L10n.t("压缩失败", "Compression failed", lang: lang) : output)")
             }
         }
         if !failures.isEmpty {
@@ -140,20 +178,36 @@ extension AppModel {
         }
     }
 
-    func compressToSeparateZips(_ command: PendingCommand, snapshot: RightyConfig) {
+    func compressToSeparateZips(_ command: PendingCommand, snapshot: RightyConfig, taskID: UUID? = nil) {
         let lang = snapshot.language
         let all = selectedURLs(command)
         guard !all.isEmpty else { return }
         let fm = FileManager.default
         var failures: [String] = []
         for source in all {
+            if Shell.isCancelled(taskID: taskID) { return }
             let parent = source.deletingLastPathComponent()
-            let dest = uniqueURL(in: parent, name: source.lastPathComponent + ".zip", isDirectory: false)
-            let result = Self.compressSingleItemToZip(source: source, dest: dest, parent: parent)
+            let tempDest = Self.makeTempArchiveURL(in: parent, ext: "zip")
+            let desiredName = source.lastPathComponent + ".zip"
+            let result = Self.compressSingleItemToZip(source: source, dest: tempDest, parent: parent, taskID: taskID)
+            if result.cancelled || Shell.isCancelled(taskID: taskID) {
+                Self.cleanupTempArchive(tempDest)
+                AppLog.write("压缩到单独 zip 已取消: \(source.lastPathComponent)")
+                return
+            }
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            AppLog.write("压缩到单独 zip: \(dest.path) status=\(result.status)")
-            if result.status != 0 {
-                try? fm.removeItem(at: dest)
+            if result.status == 0 {
+                let dest = uniqueURL(in: parent, name: desiredName, isDirectory: false)
+                do {
+                    try fm.moveItem(at: tempDest, to: dest)
+                    AppLog.write("压缩到单独 zip: \(dest.path) status=0")
+                } catch {
+                    Self.cleanupTempArchive(tempDest)
+                    failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
+                }
+            } else {
+                Self.cleanupTempArchive(tempDest)
+                AppLog.write("压缩到单独 zip 失败: \(desiredName) status=\(result.status)")
                 failures.append("\(source.lastPathComponent)：\(output.isEmpty ? L10n.t("压缩失败", "Compression failed", lang: lang) : output)")
             }
         }
@@ -165,7 +219,7 @@ extension AppModel {
         }
     }
 
-    func compressToSeparate7z(_ command: PendingCommand, snapshot: RightyConfig) {
+    func compressToSeparate7z(_ command: PendingCommand, snapshot: RightyConfig, taskID: UUID? = nil) {
         let lang = snapshot.language
         let all = selectedURLs(command)
         guard !all.isEmpty else { return }
@@ -183,15 +237,32 @@ extension AppModel {
         }
         let fm = FileManager.default
         var failures: [String] = []
+        let onChunk = progressCallback(for: taskID)
         for source in all {
+            if Shell.isCancelled(taskID: taskID) { return }
             let parent = source.deletingLastPathComponent()
-            let dest = uniqueURL(in: parent, name: source.lastPathComponent + ".7z", isDirectory: false)
-            let args = ["a", "-t7z", "-y", "-spd", "-snl", dest.path, "--", source.lastPathComponent]
-            let result = Shell.run(tool, args, workingDirectory: parent, timeout: Self.archiveCommandTimeout, lang: lang)
+            let tempDest = Self.makeTempArchiveURL(in: parent, ext: "7z")
+            let desiredName = source.lastPathComponent + ".7z"
+            let args = ["a", "-t7z", "-mx=3", "-mmt=on", "-bsp1", "-y", "-spd", "-snl", tempDest.path, "--", source.lastPathComponent]
+            let result = Shell.run(tool, args, workingDirectory: parent, timeout: Self.archiveCommandTimeout, lang: lang, taskID: taskID, onOutputChunk: onChunk)
+            if result.cancelled || Shell.isCancelled(taskID: taskID) {
+                Self.cleanupTempArchive(tempDest)
+                AppLog.write("压缩到单独 7z 已取消: \(source.lastPathComponent)")
+                return
+            }
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            AppLog.write("压缩到单独 7z: \(dest.path) status=\(result.status)")
-            if result.status != 0 {
-                try? fm.removeItem(at: dest)
+            if result.status == 0 {
+                let dest = uniqueURL(in: parent, name: desiredName, isDirectory: false)
+                do {
+                    try fm.moveItem(at: tempDest, to: dest)
+                    AppLog.write("压缩到单独 7z: \(dest.path) status=0")
+                } catch {
+                    Self.cleanupTempArchive(tempDest)
+                    failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
+                }
+            } else {
+                Self.cleanupTempArchive(tempDest)
+                AppLog.write("压缩到单独 7z 失败: \(desiredName) status=\(result.status)")
                 failures.append("\(source.lastPathComponent)：\(output.isEmpty ? L10n.t("压缩失败", "Compression failed", lang: lang) : output)")
             }
         }
@@ -203,7 +274,7 @@ extension AppModel {
         }
     }
 
-    func compressTo7z(_ command: PendingCommand, password: String? = nil, deleteOriginal: Bool = false, snapshot: RightyConfig) {
+    func compressTo7z(_ command: PendingCommand, password: String? = nil, deleteOriginal: Bool = false, snapshot: RightyConfig, taskID: UUID? = nil) {
         let lang = snapshot.language
         let all = selectedURLs(command)
         guard !all.isEmpty else { return }
@@ -223,47 +294,64 @@ extension AppModel {
         let fm = FileManager.default
         let groups = groupURLsByParent(all)
         var failures: [String] = []
+        let onChunk = progressCallback(for: taskID)
 
         for (parent, urls) in groups {
+            if Shell.isCancelled(taskID: taskID) { return }
             let baseName = urls.count == 1 ? urls[0].lastPathComponent : L10n.t("归档", "Archive", lang: lang)
-            let dest = uniqueURL(in: parent, name: baseName + ".7z", isDirectory: false)
-            var args = ["a", "-t7z", "-y", "-spd", "-snl"]
+            let desiredName = baseName + ".7z"
+            let tempDest = Self.makeTempArchiveURL(in: parent, ext: "7z")
+            var args = ["a", "-t7z", "-mx=3", "-mmt=on", "-bsp1", "-y", "-spd", "-snl"]
             if let password, !password.isEmpty {
                 args.append("-p\(password)")
                 args.append("-mhe=on")
             }
-            args.append(dest.path)
+            args.append(tempDest.path)
             args.append("--")
             args.append(contentsOf: urls.map(\.lastPathComponent))
 
-            let result = Shell.run(tool, args, workingDirectory: parent, timeout: Self.archiveCommandTimeout, lang: lang)
+            let result = Shell.run(tool, args, workingDirectory: parent, timeout: Self.archiveCommandTimeout, lang: lang, taskID: taskID, onOutputChunk: onChunk)
+            if result.cancelled || Shell.isCancelled(taskID: taskID) {
+                Self.cleanupTempArchive(tempDest)
+                AppLog.write("压缩为 7z 已取消: \(desiredName)")
+                return
+            }
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            AppLog.write("压缩为 7z: \(dest.path) encrypted=\(password != nil) delete=\(deleteOriginal) status=\(result.status)")
             if result.status == 0 {
-                if deleteOriginal {
-                    for u in urls {
-                        if MenuModelBuilder.isProtectedCriticalPath(u) {
-                            failures.append(L10n.t(
-                                "已生成 7z，但「\(u.lastPathComponent)」属于受保护目录，已保留原目录",
-                                "7z archive created, but \"\(u.lastPathComponent)\" is a protected folder and was kept",
-                                lang: lang
-                            ))
-                            continue
-                        }
-                        do {
-                            try fm.removeItem(at: u)
-                        } catch {
-                            failures.append(L10n.t(
-                                "已生成 7z，但删除原文件「\(u.lastPathComponent)」失败：\(error.localizedDescription)",
-                                "7z archive created, but failed to delete \"\(u.lastPathComponent)\": \(error.localizedDescription)",
-                                lang: lang
-                            ))
+                let dest = uniqueURL(in: parent, name: desiredName, isDirectory: false)
+                do {
+                    try fm.moveItem(at: tempDest, to: dest)
+                    AppLog.write("压缩为 7z: \(dest.path) encrypted=\(password != nil) delete=\(deleteOriginal) status=0")
+                    if deleteOriginal {
+                        for u in urls {
+                            if MenuModelBuilder.isProtectedCriticalPath(u) {
+                                failures.append(L10n.t(
+                                    "已生成 7z，但「\(u.lastPathComponent)」属于受保护目录，已保留原目录",
+                                    "7z archive created, but \"\(u.lastPathComponent)\" is a protected folder and was kept",
+                                    lang: lang
+                                ))
+                                continue
+                            }
+                            do {
+                                try fm.removeItem(at: u)
+                            } catch {
+                                failures.append(L10n.t(
+                                    "已生成 7z，但删除原文件「\(u.lastPathComponent)」失败：\(error.localizedDescription)",
+                                    "7z archive created, but failed to delete \"\(u.lastPathComponent)\": \(error.localizedDescription)",
+                                    lang: lang
+                                ))
+                            }
                         }
                     }
+                } catch {
+                    Self.cleanupTempArchive(tempDest)
+                    AppLog.write("压缩为 7z 落盘失败: \(dest.path) \(error.localizedDescription)")
+                    failures.append("\(desiredName)：\(error.localizedDescription)")
                 }
             } else {
-                try? fm.removeItem(at: dest)
-                failures.append("\(dest.lastPathComponent)：\(output.isEmpty ? L10n.t("7z 压缩失败", "7z compression failed", lang: lang) : output)")
+                Self.cleanupTempArchive(tempDest)
+                AppLog.write("压缩为 7z 失败: \(desiredName) status=\(result.status)")
+                failures.append("\(desiredName)：\(output.isEmpty ? L10n.t("7z 压缩失败", "7z compression failed", lang: lang) : output)")
             }
         }
         if !failures.isEmpty {
@@ -274,7 +362,7 @@ extension AppModel {
         }
     }
 
-    func compressToTarGz(_ command: PendingCommand, snapshot: RightyConfig) {
+    func compressToTarGz(_ command: PendingCommand, snapshot: RightyConfig, taskID: UUID? = nil) {
         let lang = snapshot.language
         let all = selectedURLs(command)
         guard !all.isEmpty else { return }
@@ -283,20 +371,36 @@ extension AppModel {
         var failures: [String] = []
 
         for (parent, urls) in groups {
+            if Shell.isCancelled(taskID: taskID) { return }
             let baseName = urls.count == 1 ? urls[0].lastPathComponent : L10n.t("归档", "Archive", lang: lang)
-            let dest = uniqueURL(in: parent, name: baseName + ".tar.gz", isDirectory: false)
+            let desiredName = baseName + ".tar.gz"
+            let tempDest = Self.makeTempArchiveURL(in: parent, ext: "tar.gz")
             // bsdtar 会把以 @ 开头的操作数当成归档合并指令（即使在 -- 之后），前缀 ./ 可安全按普通文件打包
             let names = urls.map { url -> String in
                 let name = url.lastPathComponent
                 return name.hasPrefix("@") ? "./\(name)" : name
             }
-            let args = ["-czf", dest.path, "-C", parent.path, "--"] + names
-            let result = Shell.run("/usr/bin/bsdtar", args, timeout: Self.archiveCommandTimeout, lang: lang)
+            let args = ["-czf", tempDest.path, "-C", parent.path, "--"] + names
+            let result = Shell.run("/usr/bin/bsdtar", args, timeout: Self.archiveCommandTimeout, lang: lang, taskID: taskID)
+            if result.cancelled || Shell.isCancelled(taskID: taskID) {
+                Self.cleanupTempArchive(tempDest)
+                AppLog.write("压缩为 tar.gz 已取消: \(desiredName)")
+                return
+            }
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            AppLog.write("压缩为 tar.gz: \(dest.path) status=\(result.status)")
-            if result.status != 0 {
-                try? fm.removeItem(at: dest)
-                failures.append("\(dest.lastPathComponent)：\(output.isEmpty ? L10n.t("tar.gz 压缩失败", "tar.gz compression failed", lang: lang) : output)")
+            if result.status == 0 {
+                let dest = uniqueURL(in: parent, name: desiredName, isDirectory: false)
+                do {
+                    try fm.moveItem(at: tempDest, to: dest)
+                    AppLog.write("压缩为 tar.gz: \(dest.path) status=0")
+                } catch {
+                    Self.cleanupTempArchive(tempDest)
+                    failures.append("\(desiredName)：\(error.localizedDescription)")
+                }
+            } else {
+                Self.cleanupTempArchive(tempDest)
+                AppLog.write("压缩为 tar.gz 失败: \(desiredName) status=\(result.status)")
+                failures.append("\(desiredName)：\(output.isEmpty ? L10n.t("tar.gz 压缩失败", "tar.gz compression failed", lang: lang) : output)")
             }
         }
         if !failures.isEmpty {
@@ -383,55 +487,71 @@ extension AppModel {
 
             self.heavyCommandQueue.addOperation {
                 let label = L10n.t("正在加密压缩…", "Creating encrypted archive…", lang: lang)
-                let token = self.beginBackgroundTask(label)
+                let detail = all.count == 1 ? all[0].lastPathComponent : L10n.t("\(all.count) 项", "\(all.count) items", lang: lang)
+                let token = self.beginBackgroundTask(label, detail: detail)
                 self.showHUD(label, systemImage: "lock.doc.fill", style: .progress, duration: 2.0, snapshot: snapshot)
                 defer { self.endBackgroundTask(token) }
                 if use7z {
-                    self.compressTo7z(command, password: password, deleteOriginal: deleteOriginal, snapshot: snapshot)
+                    self.compressTo7z(command, password: password, deleteOriginal: deleteOriginal, snapshot: snapshot, taskID: token)
                 } else {
-                    self.compressEncryptedZip(all: all, password: password, deleteOriginal: deleteOriginal, snapshot: snapshot)
+                    self.compressEncryptedZip(all: all, password: password, deleteOriginal: deleteOriginal, snapshot: snapshot, taskID: token)
                 }
             }
         }
     }
 
-    private func compressEncryptedZip(all: [URL], password: String, deleteOriginal: Bool, snapshot: RightyConfig) {
+    private func compressEncryptedZip(all: [URL], password: String, deleteOriginal: Bool, snapshot: RightyConfig, taskID: UUID? = nil) {
         let lang = snapshot.language
         let fm = FileManager.default
         let groups = groupURLsByParent(all)
         var failures: [String] = []
         for (parent, urls) in groups {
+            if Shell.isCancelled(taskID: taskID) { return }
             let baseName = urls.count == 1 ? urls[0].lastPathComponent : L10n.t("归档", "Archive", lang: lang)
-            let dest = uniqueURL(in: parent, name: baseName + ".zip", isDirectory: false)
+            let desiredName = baseName + ".zip"
+            let tempDest = Self.makeTempArchiveURL(in: parent, ext: "zip")
             let names = urls.map(\.lastPathComponent)
-            let result = Shell.run("/usr/bin/zip", ["-r", "-y", "-q", "-P", password, dest.path, "--"] + names, workingDirectory: parent, timeout: Self.archiveCommandTimeout, lang: lang)
+            let result = Shell.run("/usr/bin/zip", ["-r", "-y", "-q", "-P", password, tempDest.path, "--"] + names, workingDirectory: parent, timeout: Self.archiveCommandTimeout, lang: lang, taskID: taskID)
+            if result.cancelled || Shell.isCancelled(taskID: taskID) {
+                Self.cleanupTempArchive(tempDest)
+                AppLog.write("加密压缩 zip 已取消: \(desiredName)")
+                return
+            }
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            AppLog.write("加密压缩 zip: \(dest.path) delete=\(deleteOriginal) status=\(result.status)")
             if result.status == 0 {
-                if deleteOriginal {
-                    for u in urls {
-                        if MenuModelBuilder.isProtectedCriticalPath(u) {
-                            failures.append(L10n.t(
-                                "已生成加密 zip，但「\(u.lastPathComponent)」属于受保护目录，已保留原目录",
-                                "Encrypted ZIP created, but \"\(u.lastPathComponent)\" is a protected folder and was kept",
-                                lang: lang
-                            ))
-                            continue
-                        }
-                        do {
-                            try fm.removeItem(at: u)
-                        } catch {
-                            failures.append(L10n.t(
-                                "已生成加密 zip，但删除原文件「\(u.lastPathComponent)」失败：\(error.localizedDescription)",
-                                "Encrypted ZIP created, but failed to delete \"\(u.lastPathComponent)\": \(error.localizedDescription)",
-                                lang: lang
-                            ))
+                let dest = uniqueURL(in: parent, name: desiredName, isDirectory: false)
+                do {
+                    try fm.moveItem(at: tempDest, to: dest)
+                    AppLog.write("加密压缩 zip: \(dest.path) delete=\(deleteOriginal) status=0")
+                    if deleteOriginal {
+                        for u in urls {
+                            if MenuModelBuilder.isProtectedCriticalPath(u) {
+                                failures.append(L10n.t(
+                                    "已生成加密 zip，但「\(u.lastPathComponent)」属于受保护目录，已保留原目录",
+                                    "Encrypted ZIP created, but \"\(u.lastPathComponent)\" is a protected folder and was kept",
+                                    lang: lang
+                                ))
+                                continue
+                            }
+                            do {
+                                try fm.removeItem(at: u)
+                            } catch {
+                                failures.append(L10n.t(
+                                    "已生成加密 zip，但删除原文件「\(u.lastPathComponent)」失败：\(error.localizedDescription)",
+                                    "Encrypted ZIP created, but failed to delete \"\(u.lastPathComponent)\": \(error.localizedDescription)",
+                                    lang: lang
+                                ))
+                            }
                         }
                     }
+                } catch {
+                    Self.cleanupTempArchive(tempDest)
+                    failures.append("\(desiredName)：\(error.localizedDescription)")
                 }
             } else {
-                try? fm.removeItem(at: dest)
-                failures.append("\(dest.lastPathComponent)：\(output.isEmpty ? L10n.t("加密压缩失败", "Encrypted compression failed", lang: lang) : output)")
+                Self.cleanupTempArchive(tempDest)
+                AppLog.write("加密压缩 zip 失败: \(desiredName) status=\(result.status)")
+                failures.append("\(desiredName)：\(output.isEmpty ? L10n.t("加密压缩失败", "Encrypted compression failed", lang: lang) : output)")
             }
         }
         if !failures.isEmpty {
@@ -444,7 +564,7 @@ extension AppModel {
 
     // MARK: - 解压
 
-    func decompressArchives(_ command: PendingCommand, forceSubfolder: Bool, deleteOriginal: Bool, snapshot: RightyConfig) {
+    func decompressArchives(_ command: PendingCommand, forceSubfolder: Bool, deleteOriginal: Bool, snapshot: RightyConfig, taskID: UUID? = nil) {
         let lang = snapshot.language
         let archives = selectedURLs(command).filter { ToolboxCatalog.isArchiveURL($0) }
         guard !archives.isEmpty else {
@@ -456,10 +576,14 @@ extension AppModel {
         var extractedCount = 0
 
         for archive in archives {
+            if Shell.isCancelled(taskID: taskID) {
+                AppLog.write("解压已取消")
+                return
+            }
             // 始终解压到压缩包自身所在目录（避免访达列表展开子目录或搜索结果视图里解错目录）
             let destination = archive.deletingLastPathComponent()
             do {
-                let extracted = try extractAnyArchiveSafely(archive, into: destination, forceSubfolder: forceSubfolder, lang: lang)
+                let extracted = try extractAnyArchiveSafely(archive, into: destination, forceSubfolder: forceSubfolder, lang: lang, taskID: taskID)
                 extractedCount += 1
                 AppLog.write("解压: \(archive.path) -> \(extracted.path)")
                 if deleteOriginal {
@@ -474,8 +598,9 @@ extension AppModel {
                     }
                 }
             } catch {
-                if (error as NSError).code == 999 {
-                    AppLog.write("解压: 用户取消密码输入 \(archive.lastPathComponent)")
+                if (error as NSError).code == 999 || Shell.isCancelled(taskID: taskID) {
+                    AppLog.write("解压已取消: \(archive.lastPathComponent)")
+                    if Shell.isCancelled(taskID: taskID) { return }
                     continue
                 }
                 AppLog.write("解压失败: \(archive.path) \(error.localizedDescription)")
@@ -505,15 +630,18 @@ extension AppModel {
             || msg.contains("密码错误")
     }
 
-    private func extractAnyArchiveSafely(_ archive: URL, into destination: URL, forceSubfolder: Bool, lang: AppLanguage) throws -> URL {
+    private func extractAnyArchiveSafely(_ archive: URL, into destination: URL, forceSubfolder: Bool, lang: AppLanguage, taskID: UUID? = nil) throws -> URL {
         let fm = FileManager.default
         let stagingDir = destination.appendingPathComponent(".righty-extract-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: stagingDir, withIntermediateDirectories: false)
         defer { Self.removeDirectoryForcefully(stagingDir) }
 
         do {
-            try runExtractEngine(archive: archive, into: stagingDir, password: nil, lang: lang)
+            try runExtractEngine(archive: archive, into: stagingDir, password: nil, lang: lang, taskID: taskID)
         } catch {
+            if (error as NSError).code == 999 || Shell.isCancelled(taskID: taskID) {
+                throw Self.cancelledError(lang: lang)
+            }
             if isPasswordError(error) {
                 var lastError: Error = error
                 var succeeded = false
@@ -522,14 +650,17 @@ extension AppModel {
                         ? L10n.t("「\(archive.lastPathComponent)」已加密，请输入密码继续解压：", "\"\(archive.lastPathComponent)\" is encrypted. Enter password to extract:", lang: lang)
                         : L10n.t("密码错误，请重新输入「\(archive.lastPathComponent)」的解压密码（第 \(attempt)/3 次）：", "Wrong password. Re-enter password for \"\(archive.lastPathComponent)\" (attempt \(attempt)/3):", lang: lang)
                     guard let password = promptArchivePassword(message: promptHint, lang: lang) else {
-                        throw NSError(domain: "Righty", code: 999, userInfo: [NSLocalizedDescriptionKey: L10n.t("已取消", "Cancelled", lang: lang)])
+                        throw Self.cancelledError(lang: lang)
                     }
                     Self.clearDirectoryContents(stagingDir)
                     do {
-                        try runExtractEngine(archive: archive, into: stagingDir, password: password, lang: lang)
+                        try runExtractEngine(archive: archive, into: stagingDir, password: password, lang: lang, taskID: taskID)
                         succeeded = true
                         break
                     } catch {
+                        if (error as NSError).code == 999 || Shell.isCancelled(taskID: taskID) {
+                            throw Self.cancelledError(lang: lang)
+                        }
                         lastError = error
                         if !isPasswordError(error) {
                             throw error
@@ -592,13 +723,17 @@ extension AppModel {
         }
     }
 
-    private func runExtractEngine(archive: URL, into stagingDir: URL, password: String?, lang: AppLanguage) throws {
+    private func runExtractEngine(archive: URL, into stagingDir: URL, password: String?, lang: AppLanguage, taskID: UUID? = nil) throws {
         let lowerName = archive.lastPathComponent.lowercased()
         let ext = archive.pathExtension.lowercased()
         let sevenZip = Self.find7zTool()
         let timeout = Self.archiveCommandTimeout
+        let onChunk = progressCallback(for: taskID)
 
         func fail(_ fallback: String, _ result: ShellResult) throws {
+            if result.cancelled || Shell.isCancelled(taskID: taskID) {
+                throw Self.cancelledError(lang: lang)
+            }
             let out = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             throw NSError(domain: "Righty", code: 1, userInfo: [NSLocalizedDescriptionKey: out.isEmpty ? fallback : out])
         }
@@ -606,13 +741,15 @@ extension AppModel {
         // 1. 明确有密码时：优先 7zz，其次 unzip（zip）
         if let password {
             if let sevenZip {
-                let res = Shell.run(sevenZip, ["x", "-y", "-spd", "-p\(password)", "-o\(stagingDir.path)", archive.path], timeout: timeout, lang: lang)
+                let res = Shell.run(sevenZip, ["x", "-bsp1", "-y", "-spd", "-p\(password)", "-o\(stagingDir.path)", archive.path], timeout: timeout, lang: lang, taskID: taskID, onOutputChunk: onChunk)
+                if res.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
                 if res.status == 0 { return }
                 try fail(L10n.t("密码错误或解压失败", "Wrong password or extraction failed", lang: lang), res)
             }
             if ext == "zip" {
                 let safePath = Self.escapeInfoZipWildcards(archive.path)
-                let res = Shell.run("/usr/bin/unzip", ["-P", password, "-o", "-q", safePath, "-d", stagingDir.path], timeout: timeout, lang: lang)
+                let res = Shell.run("/usr/bin/unzip", ["-P", password, "-o", "-q", safePath, "-d", stagingDir.path], timeout: timeout, lang: lang, taskID: taskID)
+                if res.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
                 if res.status == 0 { return }
                 // Info-ZIP 静默模式（-q）下密码错误返回退出码 82 且无文本输出
                 if res.status == 82 {
@@ -627,11 +764,13 @@ extension AppModel {
         let isTarLike = ToolboxCatalog.compoundArchiveSuffixes.contains(where: { lowerName.hasSuffix($0) })
             || ["tar", "tgz", "tbz", "tbz2", "txz", "cpio", "xar", "iso"].contains(ext)
         if isTarLike {
-            let res = Shell.run("/usr/bin/bsdtar", ["--no-same-owner", "-xf", archive.path, "-C", stagingDir.path], timeout: timeout, lang: lang)
+            let res = Shell.run("/usr/bin/bsdtar", ["--no-same-owner", "-xf", archive.path, "-C", stagingDir.path], timeout: timeout, lang: lang, taskID: taskID)
+            if res.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
             if res.status == 0 { return }
             if let sevenZip {
                 Self.clearDirectoryContents(stagingDir)
-                let res7 = Shell.run(sevenZip, ["x", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout, lang: lang)
+                let res7 = Shell.run(sevenZip, ["x", "-bsp1", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout, lang: lang, taskID: taskID, onOutputChunk: onChunk)
+                if res7.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
                 if res7.status == 0 { return }
             }
             try fail(L10n.t("bsdtar 解压失败", "bsdtar extraction failed", lang: lang), res)
@@ -640,12 +779,14 @@ extension AppModel {
         // 3. 7z / rar：优先 7zz（传入 -p 避免加密包挂起等待终端输入），无 7zz 时 7z 可回退 bsdtar
         if ext == "7z" || ext == "rar" {
             if let sevenZip {
-                let res = Shell.run(sevenZip, ["x", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout, lang: lang)
+                let res = Shell.run(sevenZip, ["x", "-bsp1", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout, lang: lang, taskID: taskID, onOutputChunk: onChunk)
+                if res.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
                 if res.status == 0 { return }
                 try fail(L10n.t("\(ext) 解压失败", "\(ext) extraction failed", lang: lang), res)
             }
             if ext == "7z" {
-                let res = Shell.run("/usr/bin/bsdtar", ["--no-same-owner", "-xf", archive.path, "-C", stagingDir.path], timeout: timeout, lang: lang)
+                let res = Shell.run("/usr/bin/bsdtar", ["--no-same-owner", "-xf", archive.path, "-C", stagingDir.path], timeout: timeout, lang: lang, taskID: taskID)
+                if res.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
                 if res.status == 0 { return }
                 try fail(L10n.t("7z 解压失败（如需加密/高级 7z 支持请执行 brew install sevenzip）", "7z extraction failed (for encrypted/advanced 7z support, run: brew install sevenzip)", lang: lang), res)
             }
@@ -655,31 +796,36 @@ extension AppModel {
         // 4. 单文件流压缩 (.gz / .bz2 / .xz)：直接写目标 FileHandle，避免整文件读入内存
         if ext == "gz" || ext == "bz2" || ext == "xz" {
             if let sevenZip {
-                let res = Shell.run(sevenZip, ["x", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout, lang: lang)
+                let res = Shell.run(sevenZip, ["x", "-bsp1", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout, lang: lang, taskID: taskID, onOutputChunk: onChunk)
+                if res.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
                 if res.status == 0 { return }
                 Self.clearDirectoryContents(stagingDir)
                 if ext == "xz" && Self.findXZTool() == nil {
                     try fail(L10n.t("xz 解压失败", "xz extraction failed", lang: lang), res)
                 }
             }
-            try streamDecompressSingleFile(archive: archive, ext: ext, into: stagingDir, timeout: timeout, lang: lang)
+            try streamDecompressSingleFile(archive: archive, ext: ext, into: stagingDir, timeout: timeout, lang: lang, taskID: taskID)
             return
         }
 
         // 5. ZIP：先用 ditto（保留 macOS 中文文件名与资源叉）；失败时用 7zz / zipinfo 精确探测是否加密
         if ext == "zip" {
             if let sevenZip {
-                let dittoRes = Shell.run("/usr/bin/ditto", ["-x", "-k", archive.path, stagingDir.path], timeout: timeout, lang: lang)
+                let dittoRes = Shell.run("/usr/bin/ditto", ["-x", "-k", archive.path, stagingDir.path], timeout: timeout, lang: lang, taskID: taskID)
+                if dittoRes.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
                 if dittoRes.status == 0 { return }
                 Self.clearDirectoryContents(stagingDir)
-                let res7 = Shell.run(sevenZip, ["x", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout, lang: lang)
+                let res7 = Shell.run(sevenZip, ["x", "-bsp1", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout, lang: lang, taskID: taskID, onOutputChunk: onChunk)
+                if res7.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
                 if res7.status == 0 { return }
                 try fail(L10n.t("zip 解压失败", "ZIP extraction failed", lang: lang), res7)
             } else {
-                let dittoRes = Shell.run("/usr/bin/ditto", ["-x", "-k", archive.path, stagingDir.path], timeout: timeout, lang: lang)
+                let dittoRes = Shell.run("/usr/bin/ditto", ["-x", "-k", archive.path, stagingDir.path], timeout: timeout, lang: lang, taskID: taskID)
+                if dittoRes.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
                 if dittoRes.status == 0 { return }
                 let safePath = Self.escapeInfoZipWildcards(archive.path)
-                let info = Shell.run("/usr/bin/zipinfo", ["-v", safePath], timeout: 30, lang: lang).output.lowercased()
+                let info = Shell.run("/usr/bin/zipinfo", ["-v", safePath], timeout: 30, lang: lang, taskID: taskID).output.lowercased()
+                if Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
                 let isEncrypted = info.split(separator: "\n").contains { line in
                     line.contains("file security status:") && line.contains("encrypted") && !line.contains("not encrypted")
                 }
@@ -691,14 +837,15 @@ extension AppModel {
         }
 
         // 兜底 bsdtar
-        let fallback = Shell.run("/usr/bin/bsdtar", ["--no-same-owner", "-xf", archive.path, "-C", stagingDir.path], timeout: timeout, lang: lang)
+        let fallback = Shell.run("/usr/bin/bsdtar", ["--no-same-owner", "-xf", archive.path, "-C", stagingDir.path], timeout: timeout, lang: lang, taskID: taskID)
+        if fallback.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
         if fallback.status != 0 {
             try fail(L10n.t("不支持的压缩格式或文件已损坏", "Unsupported archive format or corrupted file", lang: lang), fallback)
         }
     }
 
     // 流式解压 .gz / .bz2 / .xz，stdout 直接落盘
-    private func streamDecompressSingleFile(archive: URL, ext: String, into stagingDir: URL, timeout: TimeInterval, lang: AppLanguage) throws {
+    private func streamDecompressSingleFile(archive: URL, ext: String, into stagingDir: URL, timeout: TimeInterval, lang: AppLanguage, taskID: UUID? = nil) throws {
         let outName = archive.deletingPathExtension().lastPathComponent
         let safeOutName = (outName.isEmpty || outName == "." || outName == "..") ? "extracted" : outName
         let outFile = stagingDir.appendingPathComponent(safeOutName)
@@ -725,7 +872,10 @@ extension AppModel {
             throw NSError(domain: "Righty", code: 1, userInfo: [NSLocalizedDescriptionKey: L10n.t("不支持的流压缩格式：\(ext)", "Unsupported stream format: \(ext)", lang: lang)])
         }
 
-        let res = Shell.runToFile(tool, args, outputFile: outFile, timeout: timeout, lang: lang)
+        let res = Shell.runToFile(tool, args, outputFile: outFile, timeout: timeout, lang: lang, taskID: taskID)
+        if res.cancelled || Shell.isCancelled(taskID: taskID) {
+            throw Self.cancelledError(lang: lang)
+        }
         if res.timedOut {
             throw NSError(domain: "Righty", code: 124, userInfo: [NSLocalizedDescriptionKey: L10n.t("\(ext) 解压超时（超过 \(Int(timeout)) 秒）", "\(ext) extraction timed out (>\(Int(timeout))s)", lang: lang)])
         }

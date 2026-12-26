@@ -6,6 +6,14 @@ import UniformTypeIdentifiers
 
 // 主程序状态和命令调度，具体功能实现在 Righty/Services/ 下
 
+struct BackgroundTaskItem: Identifiable, Equatable {
+    let id: UUID
+    let label: String
+    let detail: String
+    let startedAt: Date
+    var progressPercent: Int?
+}
+
 final class AppModel: ObservableObject {
     @Published var config: RightyConfig {
         didSet {
@@ -28,7 +36,7 @@ final class AppModel: ObservableObject {
     @Published var launchAtLogin: Bool = false
     @Published var accessibilityGranted: Bool = CloudMenuMonitor.isAccessibilityGranted
     @Published var fullDiskAccessGranted: Bool = false
-    @Published var activeBackgroundTasks: [(id: UUID, label: String)] = []
+    @Published var activeBackgroundTasks: [BackgroundTaskItem] = []
     @Published var updateStatus: UpdateCheckResult?
     @Published var isCheckingUpdate: Bool = false
     // 刷新外部工具、已装 App 和文件夹缓存的触发计数
@@ -162,18 +170,62 @@ final class AppModel: ObservableObject {
         postConfigChangedNotification()
     }
 
-    func beginBackgroundTask(_ label: String) -> UUID {
+    func beginBackgroundTask(_ label: String, detail: String = "") -> UUID {
         let id = UUID()
+        let item = BackgroundTaskItem(id: id, label: label, detail: detail, startedAt: Date(), progressPercent: nil)
         DispatchQueue.main.async {
-            self.activeBackgroundTasks.append((id: id, label: label))
+            self.activeBackgroundTasks.append(item)
         }
         return id
     }
 
+    func updateBackgroundTaskProgress(_ id: UUID, percent: Int) {
+        let clamped = max(0, min(100, percent))
+        DispatchQueue.main.async {
+            guard let idx = self.activeBackgroundTasks.firstIndex(where: { $0.id == id }),
+                  self.activeBackgroundTasks[idx].progressPercent != clamped else { return }
+            self.activeBackgroundTasks[idx].progressPercent = clamped
+        }
+    }
+
     func endBackgroundTask(_ id: UUID) {
+        Shell.clearCancellation(taskID: id)
         DispatchQueue.main.async {
             self.activeBackgroundTasks.removeAll { $0.id == id }
         }
+    }
+
+    func cancelBackgroundTask(_ id: UUID) {
+        Shell.cancel(taskID: id)
+        let lang = config.language
+        let snapshot = config
+        let name = activeBackgroundTasks.first(where: { $0.id == id }).map { task in
+            task.detail.isEmpty ? task.label : "\(task.label) \(task.detail)"
+        } ?? ""
+        AppLog.writeAsync("取消后台任务: id=\(id.uuidString) name=\(name)")
+        showHUD(
+            L10n.t("已取消后台任务", "Task Cancelled", lang: lang),
+            systemImage: "xmark.circle.fill",
+            style: .warning,
+            snapshot: snapshot
+        )
+    }
+
+    func cancelAllBackgroundTasks() {
+        let ids = activeBackgroundTasks.map(\.id)
+        guard !ids.isEmpty else { return }
+        for id in ids {
+            Shell.cancel(taskID: id)
+        }
+        let lang = config.language
+        let snapshot = config
+        AppLog.writeAsync("取消全部后台任务: count=\(ids.count)")
+        showHUD(
+            L10n.t("已取消 \(ids.count) 项后台任务", "Cancelled \(ids.count) Task(s)", lang: lang),
+            systemImage: "xmark.circle.fill",
+            style: .warning,
+            snapshot: snapshot
+        )
     }
 
     func showHUD(
@@ -618,12 +670,22 @@ final class AppModel: ObservableObject {
             return
         }
         let lang = snapshot.language
-        func runTracked(_ zh: String, _ en: String, hudIcon: String, _ work: () -> Void) {
+        let selectedPaths = command.selectedPaths ?? []
+        let detailSummary: String = {
+            if selectedPaths.count == 1 {
+                return URL(fileURLWithPath: selectedPaths[0]).lastPathComponent
+            }
+            if selectedPaths.count > 1 {
+                return L10n.t("\(selectedPaths.count) 项", "\(selectedPaths.count) items", lang: lang)
+            }
+            return ""
+        }()
+        func runTracked(_ zh: String, _ en: String, hudIcon: String, _ work: (UUID) -> Void) {
             let label = L10n.t(zh, en, lang: lang)
-            let token = beginBackgroundTask(label)
+            let token = beginBackgroundTask(label, detail: detailSummary)
             showHUD(label, systemImage: hudIcon, style: .progress, duration: 2.0, snapshot: snapshot)
             defer { endBackgroundTask(token) }
-            work()
+            work(token)
         }
         switch key {
         case "fileInfo": showFileInfo(command, snapshot: snapshot)
@@ -637,7 +699,7 @@ final class AppModel: ObservableObject {
         case "addCommonDir": addCommonDirectory(command, snapshot: snapshot)
         case "permanentDelete": confirmAndDelete(command, snapshot: snapshot)
         case "grantWrite":
-            runTracked("正在授予写入权限…", "Granting write permission…", hudIcon: "lock.open.fill") {
+            runTracked("正在授予写入权限…", "Granting write permission…", hudIcon: "lock.open.fill") { _ in
                 grantWritePermission(command, snapshot: snapshot)
             }
         case "toggleLock": toggleLock(command, snapshot: snapshot)
@@ -651,78 +713,78 @@ final class AppModel: ObservableObject {
         case "fixGarbledFilename": fixGarbledFilenames(command, snapshot: snapshot)
         case "generateQRCode": showQRCode(command, snapshot: snapshot)
         case "convertWebP":
-            runTracked("正在转为 WebP…", "Converting to WebP…", hudIcon: "photo.on.rectangle.angled") {
+            runTracked("正在转为 WebP…", "Converting to WebP…", hudIcon: "photo.on.rectangle.angled") { _ in
                 convertImages(to: "webp", command: command, snapshot: snapshot)
             }
         case "convertHEIC":
-            runTracked("正在转为 HEIC…", "Converting to HEIC…", hudIcon: "photo.on.rectangle.angled") {
+            runTracked("正在转为 HEIC…", "Converting to HEIC…", hudIcon: "photo.on.rectangle.angled") { _ in
                 convertImages(to: "heic", command: command, snapshot: snapshot)
             }
         case "convertJPG":
-            runTracked("正在转为 JPG…", "Converting to JPG…", hudIcon: "photo.on.rectangle.angled") {
+            runTracked("正在转为 JPG…", "Converting to JPG…", hudIcon: "photo.on.rectangle.angled") { _ in
                 convertImages(to: "jpg", command: command, snapshot: snapshot)
             }
         case "convertPNG":
-            runTracked("正在转为 PNG…", "Converting to PNG…", hudIcon: "photo.on.rectangle.angled") {
+            runTracked("正在转为 PNG…", "Converting to PNG…", hudIcon: "photo.on.rectangle.angled") { _ in
                 convertImages(to: "png", command: command, snapshot: snapshot)
             }
         case "convertICNS":
-            runTracked("正在生成 ICNS…", "Generating ICNS…", hudIcon: "app.badge") {
+            runTracked("正在生成 ICNS…", "Generating ICNS…", hudIcon: "app.badge") { _ in
                 convertImages(to: "icns", command: command, snapshot: snapshot)
             }
         case "convertMacIconset":
-            runTracked("正在生成 Mac 图标集…", "Generating Mac iconset…", hudIcon: "square.grid.2x2") {
+            runTracked("正在生成 Mac 图标集…", "Generating Mac iconset…", hudIcon: "square.grid.2x2") { _ in
                 convertImages(to: "iconset", command: command, snapshot: snapshot)
             }
         case "convertIOSIconset":
-            runTracked("正在生成 iOS 图标集…", "Generating iOS iconset…", hudIcon: "square.grid.3x3") {
+            runTracked("正在生成 iOS 图标集…", "Generating iOS iconset…", hudIcon: "square.grid.3x3") { _ in
                 convertImages(to: "appiconset", command: command, snapshot: snapshot)
             }
         case "terminal": openTerminal(command, snapshot: snapshot)
         case "compressZip":
-            runTracked("正在压缩为 ZIP…", "Compressing to ZIP…", hudIcon: "archivebox.fill") {
-                compressToZip(command, deleteOriginal: false, snapshot: snapshot)
+            runTracked("正在压缩为 ZIP…", "Compressing to ZIP…", hudIcon: "archivebox.fill") { taskID in
+                compressToZip(command, deleteOriginal: false, snapshot: snapshot, taskID: taskID)
             }
         case "compressZipDelete":
-            runTracked("正在压缩为 ZIP…", "Compressing to ZIP…", hudIcon: "archivebox.fill") {
-                compressToZip(command, deleteOriginal: true, snapshot: snapshot)
+            runTracked("正在压缩为 ZIP…", "Compressing to ZIP…", hudIcon: "archivebox.fill") { taskID in
+                compressToZip(command, deleteOriginal: true, snapshot: snapshot, taskID: taskID)
             }
         case "compress7z":
-            runTracked("正在压缩为 7z…", "Compressing to 7z…", hudIcon: "archivebox.fill") {
-                compressTo7z(command, deleteOriginal: false, snapshot: snapshot)
+            runTracked("正在压缩为 7z…", "Compressing to 7z…", hudIcon: "archivebox.fill") { taskID in
+                compressTo7z(command, deleteOriginal: false, snapshot: snapshot, taskID: taskID)
             }
         case "compress7zDelete":
-            runTracked("正在压缩为 7z…", "Compressing to 7z…", hudIcon: "archivebox.fill") {
-                compressTo7z(command, deleteOriginal: true, snapshot: snapshot)
+            runTracked("正在压缩为 7z…", "Compressing to 7z…", hudIcon: "archivebox.fill") { taskID in
+                compressTo7z(command, deleteOriginal: true, snapshot: snapshot, taskID: taskID)
             }
         case "compressTarGz":
-            runTracked("正在压缩为 tar.gz…", "Compressing to tar.gz…", hudIcon: "archivebox.fill") {
-                compressToTarGz(command, snapshot: snapshot)
+            runTracked("正在压缩为 tar.gz…", "Compressing to tar.gz…", hudIcon: "archivebox.fill") { taskID in
+                compressToTarGz(command, snapshot: snapshot, taskID: taskID)
             }
         case "compressEncrypted": compressEncrypted(command, snapshot: snapshot)
         case "compressSeparateZip":
-            runTracked("正在批量压缩为 ZIP…", "Compressing each to ZIP…", hudIcon: "archivebox.fill") {
-                compressToSeparateZips(command, snapshot: snapshot)
+            runTracked("正在批量压缩为 ZIP…", "Compressing each to ZIP…", hudIcon: "archivebox.fill") { taskID in
+                compressToSeparateZips(command, snapshot: snapshot, taskID: taskID)
             }
         case "compressSeparate7z":
-            runTracked("正在批量压缩为 7z…", "Compressing each to 7z…", hudIcon: "archivebox.fill") {
-                compressToSeparate7z(command, snapshot: snapshot)
+            runTracked("正在批量压缩为 7z…", "Compressing each to 7z…", hudIcon: "archivebox.fill") { taskID in
+                compressToSeparate7z(command, snapshot: snapshot, taskID: taskID)
             }
         case "decompressHere":
-            runTracked("正在解压…", "Extracting…", hudIcon: "archivebox") {
-                decompressArchives(command, forceSubfolder: false, deleteOriginal: false, snapshot: snapshot)
+            runTracked("正在解压…", "Extracting…", hudIcon: "archivebox") { taskID in
+                decompressArchives(command, forceSubfolder: false, deleteOriginal: false, snapshot: snapshot, taskID: taskID)
             }
         case "decompressToFolder":
-            runTracked("正在解压…", "Extracting…", hudIcon: "archivebox") {
-                decompressArchives(command, forceSubfolder: true, deleteOriginal: false, snapshot: snapshot)
+            runTracked("正在解压…", "Extracting…", hudIcon: "archivebox") { taskID in
+                decompressArchives(command, forceSubfolder: true, deleteOriginal: false, snapshot: snapshot, taskID: taskID)
             }
         case "decompressHereDelete":
-            runTracked("正在解压…", "Extracting…", hudIcon: "archivebox") {
-                decompressArchives(command, forceSubfolder: false, deleteOriginal: true, snapshot: snapshot)
+            runTracked("正在解压…", "Extracting…", hudIcon: "archivebox") { taskID in
+                decompressArchives(command, forceSubfolder: false, deleteOriginal: true, snapshot: snapshot, taskID: taskID)
             }
         case "decompressToFolderDelete":
-            runTracked("正在解压…", "Extracting…", hudIcon: "archivebox") {
-                decompressArchives(command, forceSubfolder: true, deleteOriginal: true, snapshot: snapshot)
+            runTracked("正在解压…", "Extracting…", hudIcon: "archivebox") { taskID in
+                decompressArchives(command, forceSubfolder: true, deleteOriginal: true, snapshot: snapshot, taskID: taskID)
             }
         default:
             AppLog.write("工具箱: 未实现的动作 \(key)")
