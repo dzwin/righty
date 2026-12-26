@@ -393,41 +393,51 @@ final class FinderSync: FIFinderSync {
         ]
         logAsync("右键菜单: container=\(menuKind == .contextualMenuForContainer) selected=\(AppLog.summarize(paths: selectedPaths)) targeted=\(targeted?.path ?? "nil")")
 
-        // 新建文件
-        let newFileTitle = L10n.t("新建文件", "New File", lang: lang)
-        let newFileItem = NSMenuItem(title: newFileTitle, action: nil, keyEquivalent: "")
-        newFileItem.image = icon("new_file")
-        let newFileMenu = NSMenu(title: newFileTitle)
-        newFileMenu.autoenablesItems = false
-        let viaPanelItem = NSMenuItem(title: L10n.t("通过窗口创建新文件", "New File via Save Panel…", lang: lang), action: #selector(createNewFileViaPanel(_:)), keyEquivalent: "")
-        viaPanelItem.target = self
-        viaPanelItem.image = showIcons ? genericDocumentIcon() : nil
-        viaPanelItem.tag = register(context: context)
-        newFileMenu.addItem(viaPanelItem)
-
-        let enabledTypes = config.newFileTypes.filter {
-            $0.enabled && !$0.normalizedExt.isEmpty
-        }
-        for type in enabledTypes {
-            let ext = type.normalizedExt
-            let item = NSMenuItem(title: L10n.newFileName(for: type, lang: lang), action: #selector(createNewFile(_:)), keyEquivalent: "")
-            item.target = self
-            item.image = showIcons ? systemFileIcon(forExtension: ext) : nil
-            item.tag = register(context: context, ext: ext, templatePath: type.templatePath)
-            newFileMenu.addItem(item)
-        }
-        if enabledTypes.isEmpty {
-            let empty = NSMenuItem(title: L10n.t("（没有可用的文件类型）", "(No file types enabled)", lang: lang), action: nil, keyEquivalent: "")
-            empty.isEnabled = false
-            newFileMenu.addItem(empty)
-        }
-        newFileItem.submenu = newFileMenu
-        menu.addItem(newFileItem)
-
         let isItemContext = menuKind == .contextualMenuForItems && !selected.isEmpty
+        let plan = MenuModelBuilder.buildPlan(
+            config: config,
+            isItemContext: isItemContext,
+            selected: selected,
+            targeted: targeted,
+            appURLResolver: { self.cachedAppURL(for: $0) },
+            customAppExists: { self.cachedCustomAppExists(atPath: $0) }
+        )
+
+        // 新建文件（仅空白处）
+        if plan.showNewFileMenu {
+            let newFileTitle = L10n.t("新建文件", "New File", lang: lang)
+            let newFileItem = NSMenuItem(title: newFileTitle, action: nil, keyEquivalent: "")
+            newFileItem.image = icon("new_file")
+            let newFileMenu = NSMenu(title: newFileTitle)
+            newFileMenu.autoenablesItems = false
+            let viaPanelItem = NSMenuItem(title: L10n.t("通过窗口创建新文件", "New File via Save Panel…", lang: lang), action: #selector(createNewFileViaPanel(_:)), keyEquivalent: "")
+            viaPanelItem.target = self
+            viaPanelItem.image = showIcons ? genericDocumentIcon() : nil
+            viaPanelItem.tag = register(context: context)
+            newFileMenu.addItem(viaPanelItem)
+
+            let enabledTypes = config.newFileTypes.filter {
+                $0.enabled && !$0.normalizedExt.isEmpty
+            }
+            for type in enabledTypes {
+                let ext = type.normalizedExt
+                let item = NSMenuItem(title: L10n.newFileName(for: type, lang: lang), action: #selector(createNewFile(_:)), keyEquivalent: "")
+                item.target = self
+                item.image = showIcons ? systemFileIcon(forExtension: ext) : nil
+                item.tag = register(context: context, ext: ext, templatePath: type.templatePath)
+                newFileMenu.addItem(item)
+            }
+            if enabledTypes.isEmpty {
+                let empty = NSMenuItem(title: L10n.t("（没有可用的文件类型）", "(No file types enabled)", lang: lang), action: nil, keyEquivalent: "")
+                empty.isEnabled = false
+                newFileMenu.addItem(empty)
+            }
+            newFileItem.submenu = newFileMenu
+            menu.addItem(newFileItem)
+        }
 
         // 复制文件到… / 移动文件到…
-        if isItemContext && config.enableCopyToMenu {
+        if plan.showCopyToMenu {
             let copyTitle = L10n.t("复制文件到…", "Copy to…", lang: lang)
             let copyToItem = NSMenuItem(title: copyTitle, action: nil, keyEquivalent: "")
             copyToItem.image = icon("send_to_copy")
@@ -452,7 +462,7 @@ final class FinderSync: FIFinderSync {
             menu.addItem(copyToItem)
         }
 
-        if isItemContext && config.enableMoveToMenu {
+        if plan.showMoveToMenu {
             let moveTitle = L10n.t("移动文件到…", "Move to…", lang: lang)
             let moveToItem = NSMenuItem(title: moveTitle, action: nil, keyEquivalent: "")
             moveToItem.image = icon("send_to_move")
@@ -477,8 +487,8 @@ final class FinderSync: FIFinderSync {
             menu.addItem(moveToItem)
         }
 
-        // 常用目录
-        if config.showCommonDirectoryMenu {
+        // 常用目录（仅空白处）
+        if plan.showCommonDirectoryMenu {
             let commonTitle = L10n.t("常用目录", "Favorite Folders", lang: lang)
             let commonItem = NSMenuItem(title: commonTitle, action: nil, keyEquivalent: "")
             commonItem.image = icon("common_dir")
@@ -501,7 +511,7 @@ final class FinderSync: FIFinderSync {
         }
 
         // 文件（夹）图标
-        if isItemContext && config.enableFileIconMenu {
+        if plan.showFileIconMenu {
             let iconTitle = L10n.t("文件（夹）图标", "Folder Icon", lang: lang)
             let iconRoot = NSMenuItem(title: iconTitle, action: nil, keyEquivalent: "")
             iconRoot.image = icon("file_icon")
@@ -527,8 +537,8 @@ final class FinderSync: FIFinderSync {
             menu.addItem(iconRoot)
         }
 
-        // 剪切后的动态「粘贴（移动 N 项）」入口
-        if let cutState = CutClipboardStore.activeState() {
+        // 剪切后的动态「粘贴（移动 N 项）」入口（空白处或单选文件夹）
+        if plan.showPasteCutMenu, let cutState = CutClipboardStore.activeState() {
             let pasteTitle = L10n.t("粘贴（移动 \(cutState.paths.count) 项）", "Paste (Move \(cutState.paths.count) item(s))", lang: lang)
             let pasteItem = NSMenuItem(title: pasteTitle, action: #selector(pasteCutFiles(_:)), keyEquivalent: "")
             pasteItem.target = self
@@ -536,16 +546,6 @@ final class FinderSync: FIFinderSync {
             pasteItem.tag = register(context: context)
             menu.addItem(pasteItem)
         }
-
-        // 工具箱与自定义 App
-        let plan = MenuModelBuilder.buildPlan(
-            config: config,
-            isItemContext: isItemContext,
-            selected: selected,
-            targeted: targeted,
-            appURLResolver: { self.cachedAppURL(for: $0) },
-            customAppExists: { self.cachedCustomAppExists(atPath: $0) }
-        )
 
         var groupSubmenus: [ToolboxGroup: NSMenu] = [:]
         for entry in plan.entries {
@@ -557,7 +557,8 @@ final class FinderSync: FIFinderSync {
                     descriptor: descriptor,
                     allTargetsLocked: plan.allTargetsLocked,
                     singleSelectedName: plan.singleSelectedName,
-                    lang: lang
+                    lang: lang,
+                    allFileExtensionsHidden: plan.allFileExtensionsHidden
                 )
                 let mi = NSMenuItem(title: displayTitle, action: #selector(runToolboxAction(_:)), keyEquivalent: "")
                 mi.target = self

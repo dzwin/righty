@@ -43,6 +43,7 @@ struct RightyCoreTests {
         run("ToolboxCatalog completeness for English names and icon assets") { try testToolboxDescriptorCompleteness() }
         run("Legacy config ignores removed glass keys") { try testLegacyGlassKeysIgnored() }
         run("MenuModelBuilder prioritizeInstalledApps stable ordering") { try testPrioritizeInstalledAppsOrdering() }
+        run("MenuModelBuilder context-aware menu filtering") { try testContextAwareMenuFiltering() }
 
         print("\nSummary: \(passed) passed, \(failed) failed")
         if failed > 0 {
@@ -1167,5 +1168,186 @@ struct RightyCoreTests {
             ["fileInfo", "openXcode", "openAntigravity", "openVSCode", "openCursor", "compressZip"],
             "进入 App 组内应稳定将已安装应用排在未安装应用之前，其余项位置不变"
         )
+    }
+
+    // MARK: - 33. 右键菜单按选中对象精准过滤
+
+    private static func testContextAwareMenuFiltering() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-ctx-menu-\(UUID().uuidString)", isDirectory: true)
+        let plainFolder = base.appendingPathComponent("MyFolder", isDirectory: true)
+        let appPkg = base.appendingPathComponent("Demo.app", isDirectory: true)
+        let regularFile = base.appendingPathComponent("notes.txt")
+        let normalCJKFile = base.appendingPathComponent("项目.txt")
+        let extensionlessFile = base.appendingPathComponent("Makefile")
+        let hiddenFile = base.appendingPathComponent("secret.txt")
+        let extHiddenFile = base.appendingPathComponent("report.pdf")
+        let archiveFile = base.appendingPathComponent("demo.zip")
+        let imageFile = base.appendingPathComponent("photo.png")
+
+        try fm.createDirectory(at: plainFolder, withIntermediateDirectories: true)
+        try fm.createDirectory(at: appPkg.appendingPathComponent("Contents", isDirectory: true), withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: regularFile)
+        try Data("cjk".utf8).write(to: normalCJKFile)
+        try Data("all:".utf8).write(to: extensionlessFile)
+        try Data("hidden".utf8).write(to: hiddenFile)
+        try Data("%PDF".utf8).write(to: extHiddenFile)
+        try Data("PK".utf8).write(to: archiveFile)
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: imageFile)
+
+        // 构造 Windows GBK->Latin-1 乱码文件名
+        let gbkEnc = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+        ))
+        guard let gbkData = "乱码测试.txt".data(using: gbkEnc),
+              let garbledName = String(data: gbkData, encoding: .isoLatin1) else {
+            throw AssertionFailure(message: "无法构造 GBK->Latin-1 乱码测试文件名")
+        }
+        let garbledFile = base.appendingPathComponent(garbledName)
+        try Data("g".utf8).write(to: garbledFile)
+
+        defer {
+            _ = Shell.run("/usr/bin/chflags", ["-h", "--", "nouchg", "nohidden", hiddenFile.path], timeout: 10)
+            try? fm.removeItem(at: base)
+        }
+
+        // 设置隐藏标记与隐藏扩展名属性
+        try expectEqual(Shell.run("/usr/bin/chflags", ["-h", "--", "hidden", hiddenFile.path], timeout: 10).status, 0, "设置 hidden 标记应成功")
+        var extHiddenURL = extHiddenFile
+        var extVals = URLResourceValues()
+        extVals.hasHiddenExtension = true
+        try extHiddenURL.setResourceValues(extVals)
+
+        var cfg = RightyConfig.default
+        let extraEnable: Set<String> = ["compressTarGz", "compressZipDelete", "compress7zDelete", "openVSCode"]
+        for i in cfg.toolboxItems.indices where extraEnable.contains(cfg.toolboxItems[i].key) {
+            cfg.toolboxItems[i].enabled = true
+        }
+        let customTerm = CustomOpenApp(name: "MyTerm", appPath: "/Applications/MyTerm.app", isTerminal: true, enabled: true)
+        let customEditor = CustomOpenApp(name: "MyEditor", appPath: "/Applications/MyEditor.app", isTerminal: false, enabled: true)
+        cfg.customOpenApps = [customTerm, customEditor]
+
+        func plan(isItem: Bool, selected: [URL]) -> BuiltMenuPlan {
+            MenuModelBuilder.buildPlan(
+                config: cfg,
+                isItemContext: isItem,
+                selected: selected,
+                targeted: base,
+                appURLResolver: { desc in URL(fileURLWithPath: "/Applications/\(desc.appName ?? desc.key).app") },
+                customAppExists: { _ in true }
+            )
+        }
+
+        func keys(of p: BuiltMenuPlan) -> Set<String> {
+            var set = Set<String>()
+            for e in p.entries {
+                switch e {
+                case .builtin(let item, _): set.insert(item.key)
+                case .customApp(let app): set.insert("custom:\(app.name)")
+                }
+            }
+            return set
+        }
+
+        // 1. 空白处
+        let blankPlan = plan(isItem: false, selected: [])
+        let blankKeys = keys(of: blankPlan)
+        try expect(blankPlan.showNewFileMenu, "空白处应显示新建文件")
+        try expect(blankPlan.showCommonDirectoryMenu, "空白处应显示常用目录")
+        try expect(blankPlan.showPasteCutMenu, "空白处应显示粘贴剪切项")
+        try expect(!blankPlan.showCopyToMenu && !blankPlan.showMoveToMenu && !blankPlan.showFileIconMenu, "空白处不应显示发送/图标菜单")
+        for k in ["hideAll", "unhideAll", "addCommonDir", "copyPath", "generateQRCode", "terminal", "openVSCode", "custom:MyTerm", "custom:MyEditor"] {
+            try expect(blankKeys.contains(k), "空白处应包含 \(k)")
+        }
+        for k in ["hideSelected", "unhideSelected", "toggleLock", "fileInfo", "printFiles", "toggleFileExtension", "newFolderByName", "dissolveFolder", "fixGarbledFilename", "compressZip", "decompressHere"] {
+            try expect(!blankKeys.contains(k), "空白处不应包含 \(k)")
+        }
+
+        // 2. 普通文件夹
+        let folderPlan = plan(isItem: true, selected: [plainFolder])
+        let folderKeys = keys(of: folderPlan)
+        try expect(!folderPlan.showNewFileMenu && !folderPlan.showCommonDirectoryMenu, "文件夹不应显示新建文件/常用目录")
+        try expect(folderPlan.showPasteCutMenu && folderPlan.showCopyToMenu && folderPlan.showMoveToMenu && folderPlan.showFileIconMenu, "单选文件夹应显示粘贴/发送/图标菜单")
+        for k in ["dissolveFolder", "addCommonDir", "terminal", "openVSCode", "hideSelected", "toggleLock", "compressZip", "custom:MyTerm"] {
+            try expect(folderKeys.contains(k), "文件夹应包含 \(k)")
+        }
+        for k in ["hideAll", "unhideAll", "unhideSelected", "newFolderByName", "toggleFileExtension", "printFiles", "fixGarbledFilename", "setAsWallpaper", "convertWebP", "decompressHere"] {
+            try expect(!folderKeys.contains(k), "文件夹不应包含 \(k)")
+        }
+
+        // 3. 普通可见文件（notes.txt）
+        let filePlan = plan(isItem: true, selected: [regularFile])
+        let fileKeys = keys(of: filePlan)
+        try expect(!filePlan.showNewFileMenu && !filePlan.showCommonDirectoryMenu && !filePlan.showPasteCutMenu, "普通文件不应显示新建/常用目录/粘贴")
+        for k in ["newFolderByName", "toggleFileExtension", "printFiles", "hideSelected", "openVSCode", "custom:MyEditor", "compressZip"] {
+            try expect(fileKeys.contains(k), "普通文件应包含 \(k)")
+        }
+        for k in ["hideAll", "unhideAll", "unhideSelected", "dissolveFolder", "addCommonDir", "terminal", "custom:MyTerm", "fixGarbledFilename", "setAsWallpaper", "decompressHere"] {
+            try expect(!fileKeys.contains(k), "普通文件不应包含 \(k)")
+        }
+        let extDesc = ToolboxCatalog.descriptor(for: "toggleFileExtension")!
+        let extItem = ToolboxItem(key: "toggleFileExtension", name: extDesc.name, enabled: true)
+        try expectEqual(
+            MenuModelBuilder.dynamicTitle(for: extItem, descriptor: extDesc, allTargetsLocked: false, singleSelectedName: "notes.txt", lang: .zhHans, allFileExtensionsHidden: filePlan.allFileExtensionsHidden),
+            "隐藏文件扩展名",
+            "扩展名可见时应显示「隐藏文件扩展名」"
+        )
+        try expectEqual(
+            MenuModelBuilder.dynamicTitle(for: extItem, descriptor: extDesc, allTargetsLocked: false, singleSelectedName: "notes.txt", lang: .en, allFileExtensionsHidden: filePlan.allFileExtensionsHidden),
+            "Hide Extension",
+            "英文扩展名可见时应显示 Hide Extension"
+        )
+
+        // 4. 无扩展名文件（Makefile）与 .app 包（Demo.app）
+        let makeKeys = keys(of: plan(isItem: true, selected: [extensionlessFile]))
+        try expect(!makeKeys.contains("toggleFileExtension"), "无扩展名文件不应显示扩展名开关")
+        try expect(makeKeys.contains("printFiles") && makeKeys.contains("newFolderByName"), "无扩展名文件应保留打印与按名建文件夹")
+
+        let appKeys = keys(of: plan(isItem: true, selected: [appPkg]))
+        try expect(!appKeys.contains("dissolveFolder") && !appKeys.contains("printFiles"), ".app 包不应显示解散文件夹或打印")
+        try expect(appKeys.contains("toggleFileExtension") && appKeys.contains("newFolderByName"), ".app 包应保留扩展名与按名建文件夹")
+
+        // 5. 隐藏文件 & 隐藏+可见混选
+        let hiddenOnlyKeys = keys(of: plan(isItem: true, selected: [hiddenFile]))
+        try expect(hiddenOnlyKeys.contains("unhideSelected") && !hiddenOnlyKeys.contains("hideSelected"), "仅选隐藏项应只显示取消隐藏")
+        let mixedKeys = keys(of: plan(isItem: true, selected: [hiddenFile, regularFile]))
+        try expect(mixedKeys.contains("unhideSelected") && mixedKeys.contains("hideSelected"), "混选隐藏与可见项时应同时显示两者")
+
+        // 6. 已隐藏扩展名文件
+        let extHiddenPlan = plan(isItem: true, selected: [extHiddenFile])
+        try expect(extHiddenPlan.allFileExtensionsHidden, "已隐藏扩展名文件应标记 allFileExtensionsHidden == true")
+        try expectEqual(
+            MenuModelBuilder.dynamicTitle(for: extItem, descriptor: extDesc, allTargetsLocked: false, singleSelectedName: "report.pdf", lang: .zhHans, allFileExtensionsHidden: extHiddenPlan.allFileExtensionsHidden),
+            "显示文件扩展名",
+            "扩展名已隐藏时应显示「显示文件扩展名」"
+        )
+        try expectEqual(
+            MenuModelBuilder.dynamicTitle(for: extItem, descriptor: extDesc, allTargetsLocked: false, singleSelectedName: "report.pdf", lang: .en, allFileExtensionsHidden: extHiddenPlan.allFileExtensionsHidden),
+            "Show Extension",
+            "英文扩展名已隐藏时应显示 Show Extension"
+        )
+
+        // 7. 乱码文件名 vs 正常中英文文件名
+        try expect(keys(of: plan(isItem: true, selected: [garbledFile])).contains("fixGarbledFilename"), "乱码文件名应显示修复乱码菜单")
+        try expect(!keys(of: plan(isItem: true, selected: [normalCJKFile])).contains("fixGarbledFilename"), "正常中文文件名不应显示修复乱码菜单")
+        try expect(!keys(of: plan(isItem: true, selected: [regularFile])).contains("fixGarbledFilename"), "正常英文文件名不应显示修复乱码菜单")
+
+        // 8. 单选压缩包 vs 混选压缩包
+        let singleZipKeys = keys(of: plan(isItem: true, selected: [archiveFile]))
+        for k in ["decompressHere", "decompressToFolder", "compressEncrypted"] {
+            try expect(singleZipKeys.contains(k), "单选压缩包应保留 \(k)")
+        }
+        for k in ["compressZip", "compress7z", "compressTarGz", "compressZipDelete", "compress7zDelete"] {
+            try expect(!singleZipKeys.contains(k), "单选压缩包不应重复显示 \(k)")
+        }
+        let multiZipKeys = keys(of: plan(isItem: true, selected: [archiveFile, regularFile]))
+        for k in ["compressZip", "compress7z", "decompressHere", "decompressToFolder"] {
+            try expect(multiZipKeys.contains(k), "多选含压缩包时应同时显示压缩与解压项 \(k)")
+        }
+
+        // 9. 位图图片（photo.png）
+        let imgKeys = keys(of: plan(isItem: true, selected: [imageFile]))
+        try expect(imgKeys.contains("setAsWallpaper") && imgKeys.contains("convertWebP"), "位图图片应显示壁纸与转格式")
+        try expect(!imgKeys.contains("dissolveFolder") && !imgKeys.contains("terminal") && !imgKeys.contains("decompressHere"), "图片不应显示解散/终端/解压")
     }
 }

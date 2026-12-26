@@ -11,10 +11,18 @@ struct ToolboxItem: Codable, Identifiable, Hashable {
 
 enum ToolboxContext {
     case any
+    case container
+    case containerOrFolders
     case items
+    case files
+    case printableFiles
+    case filesWithExtension
     case folders
     case images
     case archives
+    case hiddenItems
+    case visibleItems
+    case garbledItems
 }
 
 enum ToolboxGroup: String {
@@ -85,22 +93,22 @@ enum ToolboxCatalog {
             ToolboxDescriptor(key: "shortcutDesktop", name: "发送快捷方式到桌面", symbol: "arrow.up.forward.app", context: .items, group: .fileOps, hint: "在桌面创建符号链接"),
             ToolboxDescriptor(key: "airDrop", name: "隔空投送", symbol: "dot.radiowaves.left.and.right", context: .items, group: .fileOps, hint: "通过隔空投送发送"),
             ToolboxDescriptor(key: "copyName", name: "拷贝文件(夹)名称", symbol: "doc.on.doc", context: .items, group: .fileOps, hint: "只复制名称，不带路径"),
-            ToolboxDescriptor(key: "newFolderByName", name: "根据文件名新建文件夹", symbol: "folder.badge.plus", context: .items, group: .fileOps, hint: "新建同名文件夹并移入文件"),
+            ToolboxDescriptor(key: "newFolderByName", name: "根据文件名新建文件夹", symbol: "folder.badge.plus", context: .files, group: .fileOps, hint: "新建同名文件夹并移入文件"),
             ToolboxDescriptor(key: "dissolveFolder", name: "解散文件夹", symbol: "folder.badge.minus", context: .folders, group: .fileOps, hint: "将文件夹内容提到上级并移除空文件夹"),
             ToolboxDescriptor(key: "cut", name: "剪切", symbol: "scissors", context: .items, group: .fileOps, hint: "剪切并在目标处右键「粘贴」或按 ⌥⌘V 移动"),
             ToolboxDescriptor(key: "copyPath", name: "拷贝路径", symbol: "link", context: .any, group: .fileOps, hint: "选中项或当前目录的完整路径", customMenuIcon: "copy_path"),
-            ToolboxDescriptor(key: "addCommonDir", name: "添加到常用目录", symbol: "star", context: .any, group: .standalone, hint: "把当前目录加入常用目录", customMenuIcon: "add_common"),
+            ToolboxDescriptor(key: "addCommonDir", name: "添加到常用目录", symbol: "star", context: .containerOrFolders, group: .standalone, hint: "把当前目录加入常用目录", customMenuIcon: "add_common"),
             ToolboxDescriptor(key: "permanentDelete", name: "彻底删除", symbol: "trash", context: .items, group: .fileOps, hint: "删除后不进废纸篓"),
             ToolboxDescriptor(key: "grantWrite", name: "授予选择的文件写入权限", symbol: "lock.open", context: .items, group: .fileOps, hint: "给选中项加上拥有者写权限"),
-            ToolboxDescriptor(key: "toggleLock", name: "锁定 / 取消锁定", symbol: "lock.fill", context: .any, group: .fileOps, hint: "自动识别状态，未锁显示「锁定」、已锁显示「取消锁定」", customMenuIcon: "tool_lockFile"),
-            ToolboxDescriptor(key: "toggleFileExtension", name: "隐藏/显示文件扩展名", symbol: "doc.badge.ellipsis", context: .items, group: .fileOps, hint: "切换选中文件扩展名的显示状态"),
-            ToolboxDescriptor(key: "unhideAll", name: "取消隐藏所有文件", symbol: "eye", context: .any, group: .fileOps, hint: "取消当前目录下所有隐藏标记", customMenuIcon: "show_hidden"),
-            ToolboxDescriptor(key: "hideAll", name: "隐藏所有文件", symbol: "eye.slash", context: .any, group: .fileOps, hint: "隐藏当前目录下所有目录和文件", customMenuIcon: "hide_hidden"),
-            ToolboxDescriptor(key: "unhideSelected", name: "取消隐藏已选文件", symbol: "eye", context: .items, group: .fileOps, hint: "只取消选中项的隐藏", customMenuIcon: "show_hidden"),
-            ToolboxDescriptor(key: "hideSelected", name: "隐藏已选文件", symbol: "eye.slash", context: .items, group: .fileOps, hint: "只隐藏选中的项目", customMenuIcon: "hide_hidden"),
+            ToolboxDescriptor(key: "toggleLock", name: "锁定 / 取消锁定", symbol: "lock.fill", context: .items, group: .fileOps, hint: "仅在选中文件/文件夹时显示，自动切换锁定或取消锁定", customMenuIcon: "tool_lockFile"),
+            ToolboxDescriptor(key: "toggleFileExtension", name: "隐藏/显示文件扩展名", symbol: "doc.badge.ellipsis", context: .filesWithExtension, group: .fileOps, hint: "仅对带扩展名的文件显示，自动切换显示或隐藏", customMenuIcon: nil),
+            ToolboxDescriptor(key: "unhideAll", name: "取消隐藏所有文件", symbol: "eye", context: .container, group: .fileOps, hint: "仅在空白处右键显示，取消当前目录下所有隐藏标记", customMenuIcon: "show_hidden"),
+            ToolboxDescriptor(key: "hideAll", name: "隐藏所有文件", symbol: "eye.slash", context: .container, group: .fileOps, hint: "仅在空白处右键显示，隐藏当前目录下所有目录和文件", customMenuIcon: "hide_hidden"),
+            ToolboxDescriptor(key: "unhideSelected", name: "取消隐藏已选文件", symbol: "eye", context: .hiddenItems, group: .fileOps, hint: "仅在选中隐藏项时显示，取消所选项的隐藏标记", customMenuIcon: "show_hidden"),
+            ToolboxDescriptor(key: "hideSelected", name: "隐藏已选文件", symbol: "eye.slash", context: .visibleItems, group: .fileOps, hint: "仅在选中可见项时显示，隐藏所选项目", customMenuIcon: "hide_hidden"),
             ToolboxDescriptor(key: "setAsWallpaper", name: "设置为墙纸", symbol: "photo.tv", context: .images, group: .fileOps, hint: "仅对图片生效，设为桌面壁纸"),
-            ToolboxDescriptor(key: "printFiles", name: "打印选择的文件", symbol: "printer", context: .items, group: .fileOps, hint: "发送到系统默认打印机"),
-            ToolboxDescriptor(key: "fixGarbledFilename", name: "修复乱码文件名", symbol: "character.book.closed", context: .items, group: .fileOps, hint: "检测 Windows 压缩包乱码并预览修复"),
+            ToolboxDescriptor(key: "printFiles", name: "打印选择的文件", symbol: "printer", context: .printableFiles, group: .fileOps, hint: "仅对普通文件显示，发送到系统默认打印机"),
+            ToolboxDescriptor(key: "fixGarbledFilename", name: "修复乱码文件名", symbol: "character.book.closed", context: .garbledItems, group: .fileOps, hint: "仅在检测到可修复乱码文件名时显示并预览修复"),
             ToolboxDescriptor(key: "generateQRCode", name: "转换成二维码", symbol: "qrcode", context: .any, group: .fileOps, hint: "将路径或文本内容生成二维码弹窗"),
             ToolboxDescriptor(key: "convertWebP", name: "转为 webp 格式图片", symbol: "photo.on.rectangle.angled", context: .images, group: .imageConvert, hint: "仅对图片生效，输出到原目录"),
             ToolboxDescriptor(key: "convertHEIC", name: "转为 heic 格式图片", symbol: "photo.on.rectangle.angled", context: .images, group: .imageConvert, hint: "仅对图片生效，输出到原目录"),
@@ -109,7 +117,7 @@ enum ToolboxCatalog {
             ToolboxDescriptor(key: "convertICNS", name: "转为 ICNS 格式", symbol: "app.badge", context: .images, group: .imageConvert, hint: "仅对图片生效，生成 .icns"),
             ToolboxDescriptor(key: "convertMacIconset", name: "转为 Mac 的图标集", symbol: "square.grid.2x2", context: .images, group: .imageConvert, hint: "仅对图片生效，生成 .iconset 文件夹"),
             ToolboxDescriptor(key: "convertIOSIconset", name: "转为 iOS 的图标集", symbol: "square.grid.3x3", context: .images, group: .imageConvert, hint: "仅对图片生效，生成 .appiconset 文件夹"),
-            ToolboxDescriptor(key: "terminal", name: "进入终端", symbol: "terminal", context: .any, group: .openInApp, hint: "在访达目录打开系统终端", isTerminalApp: true, customMenuIcon: "terminal"),
+            ToolboxDescriptor(key: "terminal", name: "进入终端", symbol: "terminal", context: .containerOrFolders, group: .openInApp, hint: "在访达目录打开系统终端", isTerminalApp: true, customMenuIcon: "terminal"),
         ]
 
         let editors: [(key: String, name: String, bundleID: String, altBundleIDs: [String], appName: String, isTerminal: Bool)] = [
@@ -155,7 +163,7 @@ enum ToolboxCatalog {
                 name: editor.name,
                 symbol: editor.isTerminal ? "terminal" : "chevron.left.forwardslash.chevron.right",
                 enabledByDefault: false,
-                context: .any,
+                context: (editor.isTerminal || editor.key == "openSublimeMerge") ? .containerOrFolders : .any,
                 group: .openInApp,
                 hint: editor.isTerminal ? "在选中目录或当前目录打开" : "用指定 App 打开选中项或当前目录",
                 appBundleID: editor.bundleID,

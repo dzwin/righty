@@ -110,25 +110,40 @@ extension AppModel {
     }
 
     func addCommonDirectory(_ command: PendingCommand, snapshot: RightyConfig) {
-        guard let directory = resolveWorkDirectory(command) else {
+        let selectedFolders = selectedURLs(command).filter { MenuModelBuilder.isPlainFolderEntry($0) }
+        let targets: [URL]
+        if !selectedFolders.isEmpty {
+            targets = selectedFolders
+        } else if let directory = resolveWorkDirectory(command) {
+            targets = [directory]
+        } else {
             AppLog.write("添加到常用目录失败: 无法确定目录")
             showErrorAlert(title: L10n.t("添加到常用目录失败", "Failed to Add Favorite", lang: snapshot.language), message: L10n.t("无法确定当前访达目录，请确认已允许小右键控制访达。", "Unable to determine active Finder folder. Allow Automation access to Finder.", lang: snapshot.language))
             return
         }
-        let path = directory.path
-        let normalizedKey = MenuModelBuilder.normalizedPath(path).lowercased()
-        let name = directory.lastPathComponent
         DispatchQueue.main.async {
-            if self.config.commonDirs.contains(where: { MenuModelBuilder.normalizedPath($0.path).lowercased() == normalizedKey }) {
-                AppLog.writeAsync("添加到常用目录: 已存在 \(path)")
+            var existingKeys = Set(self.config.commonDirs.map { MenuModelBuilder.normalizedPath($0.path).lowercased() })
+            var added: [CommonDir] = []
+            for directory in targets {
+                let path = directory.path
+                let key = MenuModelBuilder.normalizedPath(path).lowercased()
+                guard !key.isEmpty, existingKeys.insert(key).inserted else { continue }
+                let name = directory.lastPathComponent
+                added.append(CommonDir(name: name.isEmpty ? path : name, path: path))
+            }
+            guard !added.isEmpty else {
+                AppLog.writeAsync("添加到常用目录: 已存在 \(AppLog.summarize(paths: targets.map(\.path)))")
                 self.beep()
                 self.showHUD(L10n.t("已在常用目录中", "Already in Favorites", lang: snapshot.language), systemImage: "star.fill", style: .warning, snapshot: snapshot)
                 return
             }
-            self.config.commonDirs.append(CommonDir(name: name.isEmpty ? path : name, path: path))
+            self.config.commonDirs.append(contentsOf: added)
             self.playCompletionSoundIfEnabled(snapshot: snapshot)
-            self.showHUD(L10n.t("已添加到常用目录", "Added to Favorites", lang: snapshot.language), systemImage: "star.fill", snapshot: snapshot)
-            AppLog.writeAsync("添加到常用目录: \(path)")
+            let msg = added.count == 1
+                ? L10n.t("已添加到常用目录", "Added to Favorites", lang: snapshot.language)
+                : L10n.t("已添加 \(added.count) 个常用目录", "Added \(added.count) Favorites", lang: snapshot.language)
+            self.showHUD(msg, systemImage: "star.fill", snapshot: snapshot)
+            AppLog.writeAsync("添加到常用目录: \(AppLog.summarize(paths: added.map(\.path)))")
         }
     }
 

@@ -324,45 +324,55 @@ final class CloudMenuMonitor: NSObject {
         menu.autoenablesItems = false
 
         let isItemContext = !selected.isEmpty
+        let plan = MenuModelBuilder.buildPlan(
+            config: config,
+            isItemContext: isItemContext,
+            selected: selected,
+            targeted: targeted,
+            appURLResolver: { UIAssetCache.shared.appURL(for: $0) },
+            customAppExists: { UIAssetCache.shared.fileExists(atPath: $0) }
+        )
 
-        // 1. 新建文件
-        let newFileTitle = L10n.t("新建文件", "New File", lang: lang)
-        let newFileItem = NSMenuItem(title: newFileTitle, action: nil, keyEquivalent: "")
-        newFileItem.image = showIcons ? menuIcon("new_file") : nil
-        let newFileMenu = NSMenu(title: newFileTitle)
-        newFileMenu.autoenablesItems = false
+        // 1. 新建文件（仅空白处）
+        if plan.showNewFileMenu {
+            let newFileTitle = L10n.t("新建文件", "New File", lang: lang)
+            let newFileItem = NSMenuItem(title: newFileTitle, action: nil, keyEquivalent: "")
+            newFileItem.image = showIcons ? menuIcon("new_file") : nil
+            let newFileMenu = NSMenu(title: newFileTitle)
+            newFileMenu.autoenablesItems = false
 
-        let viaPanel = NSMenuItem(title: L10n.t("通过窗口创建新文件", "New File via Save Panel…", lang: lang), action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
-        viaPanel.target = self
-        viaPanel.tag = register(baseCommand(action: .createFileViaPanel, selected: selected, targeted: targeted))
-        if showIcons {
-            viaPanel.image = sized16(NSWorkspace.shared.icon(for: .data))
-        }
-        newFileMenu.addItem(viaPanel)
-
-        let enabledTypes = config.newFileTypes.filter { $0.enabled && !$0.normalizedExt.isEmpty }
-        for type in enabledTypes {
-            let item = NSMenuItem(title: L10n.newFileName(for: type, lang: lang), action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
-            item.target = self
+            let viaPanel = NSMenuItem(title: L10n.t("通过窗口创建新文件", "New File via Save Panel…", lang: lang), action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
+            viaPanel.target = self
+            viaPanel.tag = register(baseCommand(action: .createFileViaPanel, selected: selected, targeted: targeted))
             if showIcons {
-                item.image = sized16(UIAssetCache.shared.icon(forExtension: type.normalizedExt))
+                viaPanel.image = sized16(NSWorkspace.shared.icon(for: .data))
             }
-            var cmd = baseCommand(action: .createFile, selected: selected, targeted: targeted)
-            cmd.ext = type.normalizedExt
-            cmd.templatePath = type.templatePath
-            item.tag = register(cmd)
-            newFileMenu.addItem(item)
+            newFileMenu.addItem(viaPanel)
+
+            let enabledTypes = config.newFileTypes.filter { $0.enabled && !$0.normalizedExt.isEmpty }
+            for type in enabledTypes {
+                let item = NSMenuItem(title: L10n.newFileName(for: type, lang: lang), action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
+                item.target = self
+                if showIcons {
+                    item.image = sized16(UIAssetCache.shared.icon(forExtension: type.normalizedExt))
+                }
+                var cmd = baseCommand(action: .createFile, selected: selected, targeted: targeted)
+                cmd.ext = type.normalizedExt
+                cmd.templatePath = type.templatePath
+                item.tag = register(cmd)
+                newFileMenu.addItem(item)
+            }
+            if enabledTypes.isEmpty {
+                let empty = NSMenuItem(title: L10n.t("（没有可用的文件类型）", "(No file types enabled)", lang: lang), action: nil, keyEquivalent: "")
+                empty.isEnabled = false
+                newFileMenu.addItem(empty)
+            }
+            newFileItem.submenu = newFileMenu
+            menu.addItem(newFileItem)
         }
-        if enabledTypes.isEmpty {
-            let empty = NSMenuItem(title: L10n.t("（没有可用的文件类型）", "(No file types enabled)", lang: lang), action: nil, keyEquivalent: "")
-            empty.isEnabled = false
-            newFileMenu.addItem(empty)
-        }
-        newFileItem.submenu = newFileMenu
-        menu.addItem(newFileItem)
 
         // 2. 复制/移动文件到…
-        if isItemContext && config.enableCopyToMenu {
+        if plan.showCopyToMenu {
             menu.addItem(buildSendToSubmenu(
                 title: L10n.t("复制文件到…", "Copy to…", lang: lang),
                 iconName: "send_to_copy",
@@ -374,7 +384,7 @@ final class CloudMenuMonitor: NSObject {
                 lang: lang
             ))
         }
-        if isItemContext && config.enableMoveToMenu {
+        if plan.showMoveToMenu {
             menu.addItem(buildSendToSubmenu(
                 title: L10n.t("移动文件到…", "Move to…", lang: lang),
                 iconName: "send_to_move",
@@ -387,8 +397,8 @@ final class CloudMenuMonitor: NSObject {
             ))
         }
 
-        // 3. 常用目录
-        if config.showCommonDirectoryMenu {
+        // 3. 常用目录（仅空白处）
+        if plan.showCommonDirectoryMenu {
             let commonTitle = L10n.t("常用目录", "Favorite Folders", lang: lang)
             let commonItem = NSMenuItem(title: commonTitle, action: nil, keyEquivalent: "")
             commonItem.image = showIcons ? menuIcon("common_dir") : nil
@@ -415,7 +425,7 @@ final class CloudMenuMonitor: NSObject {
         }
 
         // 4. 文件（夹）图标
-        if isItemContext && config.enableFileIconMenu {
+        if plan.showFileIconMenu {
             let enabledIcons = config.folderIcons.filter(\.enabled)
             let iconTitle = L10n.t("文件（夹）图标", "Folder Icon", lang: lang)
             let iconItem = NSMenuItem(title: iconTitle, action: nil, keyEquivalent: "")
@@ -443,8 +453,8 @@ final class CloudMenuMonitor: NSObject {
             menu.addItem(iconItem)
         }
 
-        // 5. 剪切粘贴
-        if let cutState = CutClipboardStore.activeState() {
+        // 5. 剪切粘贴（空白处或单选文件夹）
+        if plan.showPasteCutMenu, let cutState = CutClipboardStore.activeState() {
             let pasteTitle = L10n.t("粘贴（移动 \(cutState.paths.count) 项）", "Paste (Move \(cutState.paths.count) item(s))", lang: lang)
             let pasteItem = NSMenuItem(title: pasteTitle, action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
             pasteItem.target = self
@@ -454,15 +464,6 @@ final class CloudMenuMonitor: NSObject {
         }
 
         // 6. 工具箱与自定义 App
-        let plan = MenuModelBuilder.buildPlan(
-            config: config,
-            isItemContext: isItemContext,
-            selected: selected,
-            targeted: targeted,
-            appURLResolver: { UIAssetCache.shared.appURL(for: $0) },
-            customAppExists: { UIAssetCache.shared.fileExists(atPath: $0) }
-        )
-
         var submenus: [ToolboxGroup: NSMenu] = [:]
         for entry in plan.entries {
             let item: NSMenuItem
@@ -473,7 +474,8 @@ final class CloudMenuMonitor: NSObject {
                     descriptor: desc,
                     allTargetsLocked: plan.allTargetsLocked,
                     singleSelectedName: plan.singleSelectedName,
-                    lang: lang
+                    lang: lang,
+                    allFileExtensionsHidden: plan.allFileExtensionsHidden
                 )
                 let mi = NSMenuItem(title: title, action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
                 mi.target = self

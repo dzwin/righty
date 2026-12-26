@@ -13,7 +13,6 @@ swiftc -parse-as-library \
   -framework ImageIO \
   -framework UniformTypeIdentifiers \
   "$ROOT_DIR"/Shared/*.swift \
-  "$ROOT_DIR/Righty/Services/GarbledNameFixer.swift" \
   "$ROOT_DIR/Tests/RightyCoreTests.swift" \
   -o "$TMP_BIN"
 

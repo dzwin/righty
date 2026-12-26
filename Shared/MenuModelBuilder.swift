@@ -18,7 +18,14 @@ enum RightyMenuEntry {
 struct BuiltMenuPlan {
     let entries: [RightyMenuEntry]
     let groupCounts: [ToolboxGroup: Int]
+    let showNewFileMenu: Bool
+    let showCopyToMenu: Bool
+    let showMoveToMenu: Bool
+    let showCommonDirectoryMenu: Bool
+    let showFileIconMenu: Bool
+    let showPasteCutMenu: Bool
     let allTargetsLocked: Bool
+    let allFileExtensionsHidden: Bool
     let singleSelectedName: String?
 
     func shouldFold(_ group: ToolboxGroup, grouping: MenuGroupingConfig) -> Bool {
@@ -163,6 +170,34 @@ enum MenuModelBuilder {
         return (st.st_flags & UInt32(UF_IMMUTABLE)) != 0
     }
 
+    // 用 lstat 读取 UF_HIDDEN 标记，不跟随符号链接，与 chflags -h hidden / nohidden 一致
+    static func isHiddenEntry(atPath path: String) -> Bool {
+        guard !path.isEmpty else { return false }
+        var normalized = path
+        while normalized.count > 1 && normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
+        var st = stat()
+        guard lstat(normalized, &st) == 0 else { return false }
+        return (st.st_flags & UInt32(UF_HIDDEN)) != 0
+    }
+
+    // 可打印的普通文件（排除普通文件夹和 .app/.pages 等包目录）
+    static func isPrintableFileEntry(_ url: URL) -> Bool {
+        if let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]) {
+            return values.isDirectory != true && values.isPackage != true
+        }
+        return !url.hasDirectoryPath && !packageDirectoryExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    // 带实际扩展名的非目录文件（排除纯点文件如 .env）
+    static func isFileWithExtensionEntry(_ url: URL) -> Bool {
+        guard !ToolboxCatalog.isDirectoryURL(url) else { return false }
+        let name = url.lastPathComponent
+        guard !url.pathExtension.isEmpty else { return false }
+        return !name.hasPrefix(".") || name.dropFirst().contains(".")
+    }
+
     // 用 lstat 判断路径项本身是否为符号链接（去除尾部斜杠避免 POSIX 跟随链接）
     static func isSymbolicLinkEntry(atPath path: String) -> Bool {
         guard !path.isEmpty else { return false }
@@ -294,7 +329,8 @@ enum MenuModelBuilder {
         descriptor: ToolboxDescriptor,
         allTargetsLocked: Bool,
         singleSelectedName: String?,
-        lang: AppLanguage = .zhHans
+        lang: AppLanguage = .zhHans,
+        allFileExtensionsHidden: Bool = false
     ) -> String {
         let english = L10n.isEnglish(lang)
         if item.key == "toggleLock" && item.name == descriptor.name {
@@ -302,6 +338,12 @@ enum MenuModelBuilder {
                 return allTargetsLocked ? "Unlock" : "Lock"
             }
             return allTargetsLocked ? "取消锁定" : "锁定"
+        }
+        if item.key == "toggleFileExtension" && item.name == descriptor.name {
+            if english {
+                return allFileExtensionsHidden ? "Show Extension" : "Hide Extension"
+            }
+            return allFileExtensionsHidden ? "显示文件扩展名" : "隐藏文件扩展名"
         }
         if let singleName = singleSelectedName, item.name == descriptor.name {
             if english {
@@ -367,9 +409,51 @@ enum MenuModelBuilder {
     ) -> BuiltMenuPlan {
         // 选中很多文件时只抽检前 200 项，防止主线程 stat 拖慢右键菜单弹出
         let sample = selected.prefix(200)
-        let hasFolder = sample.contains { isPlainFolderEntry($0) }
-        let hasImage = sample.contains { ToolboxCatalog.isImageURL($0) }
-        let hasArchive = sample.contains { ToolboxCatalog.isArchiveURL($0) }
+        var hasFolder = false
+        var hasNonFolder = false
+        var hasPrintableFile = false
+        var filesWithExtension: [URL] = []
+        var hasImage = false
+        var hasArchive = false
+        var hasHiddenSelected = false
+        var hasVisibleSelected = false
+        var hasGarbledName = false
+
+        for url in sample {
+            if !hasFolder && isPlainFolderEntry(url) {
+                hasFolder = true
+            }
+            if !hasNonFolder && !ToolboxCatalog.isDirectoryURL(url) {
+                hasNonFolder = true
+            }
+            if !hasPrintableFile && isPrintableFileEntry(url) {
+                hasPrintableFile = true
+            }
+            if isFileWithExtensionEntry(url) {
+                filesWithExtension.append(url)
+            }
+            if !hasImage && ToolboxCatalog.isImageURL(url) {
+                hasImage = true
+            }
+            if !hasArchive && ToolboxCatalog.isArchiveURL(url) {
+                hasArchive = true
+            }
+            if !(hasHiddenSelected && hasVisibleSelected) {
+                if isHiddenEntry(atPath: url.path) {
+                    hasHiddenSelected = true
+                } else {
+                    hasVisibleSelected = true
+                }
+            }
+            if !hasGarbledName && GarbledNameFixer.repairFilename(url.lastPathComponent) != nil {
+                hasGarbledName = true
+            }
+        }
+        let hasFileWithExtension = !filesWithExtension.isEmpty
+        let isSingleArchive = isItemContext && selected.count == 1 && hasArchive
+        let redundantSingleArchiveKeys: Set<String> = [
+            "compressZip", "compressZipDelete", "compress7z", "compress7zDelete", "compressTarGz",
+        ]
 
         var entries: [RightyMenuEntry] = []
         for entry in config.toolboxItems where entry.enabled {
@@ -378,16 +462,27 @@ enum MenuModelBuilder {
             if (entry.key == "compressSeparateZip" || entry.key == "compressSeparate7z") && selected.count < 2 {
                 continue
             }
+            if isSingleArchive && redundantSingleArchiveKeys.contains(entry.key) {
+                continue
+            }
             if descriptor.appBundleID != nil || descriptor.appName != nil {
                 if appURLResolver(descriptor) == nil { continue }
             }
             let matches: Bool
             switch descriptor.context {
             case .any: matches = true
+            case .container: matches = !isItemContext
+            case .containerOrFolders: matches = !isItemContext || hasFolder
             case .items: matches = isItemContext
+            case .files: matches = isItemContext && hasNonFolder
+            case .printableFiles: matches = isItemContext && hasPrintableFile
+            case .filesWithExtension: matches = isItemContext && hasFileWithExtension
             case .folders: matches = isItemContext && hasFolder
             case .images: matches = isItemContext && hasImage
             case .archives: matches = isItemContext && hasArchive
+            case .hiddenItems: matches = isItemContext && hasHiddenSelected
+            case .visibleItems: matches = isItemContext && hasVisibleSelected
+            case .garbledItems: matches = isItemContext && hasGarbledName
             }
             if matches {
                 entries.append(.builtin(entry, descriptor))
@@ -396,15 +491,18 @@ enum MenuModelBuilder {
 
         for customApp in config.customOpenApps where customApp.enabled {
             guard !customApp.appPath.isEmpty, customAppExists(customApp.appPath) else { continue }
+            if customApp.isTerminal && isItemContext && !hasFolder { continue }
             entries.append(.customApp(customApp))
         }
 
         var groupCounts: [ToolboxGroup: Int] = [:]
         var hasToggleLock = false
+        var hasToggleExt = false
         for entry in entries {
             groupCounts[entry.group, default: 0] += 1
-            if case .builtin(let item, _) = entry, item.key == "toggleLock" {
-                hasToggleLock = true
+            if case .builtin(let item, _) = entry {
+                if item.key == "toggleLock" { hasToggleLock = true }
+                if item.key == "toggleFileExtension" { hasToggleExt = true }
             }
         }
 
@@ -412,12 +510,22 @@ enum MenuModelBuilder {
         let allTargetsLocked = !lockTargets.isEmpty && lockTargets.allSatisfy {
             isLockedEntry(atPath: $0.path)
         }
+        let allFileExtensionsHidden = hasToggleExt && !filesWithExtension.isEmpty && filesWithExtension.allSatisfy {
+            (try? $0.resourceValues(forKeys: [.hasHiddenExtensionKey]).hasHiddenExtension) == true
+        }
         let singleSelectedName = (isItemContext && selected.count == 1) ? selected[0].lastPathComponent : nil
 
         return BuiltMenuPlan(
             entries: entries,
             groupCounts: groupCounts,
+            showNewFileMenu: !isItemContext,
+            showCopyToMenu: isItemContext && config.enableCopyToMenu,
+            showMoveToMenu: isItemContext && config.enableMoveToMenu,
+            showCommonDirectoryMenu: !isItemContext && config.showCommonDirectoryMenu,
+            showFileIconMenu: isItemContext && config.enableFileIconMenu,
+            showPasteCutMenu: !isItemContext || (selected.count == 1 && hasFolder),
             allTargetsLocked: allTargetsLocked,
+            allFileExtensionsHidden: allFileExtensionsHidden,
             singleSelectedName: singleSelectedName
         )
     }
