@@ -327,6 +327,36 @@ enum MenuModelBuilder {
         return L10n.toolboxName(for: item, descriptor: descriptor, lang: lang)
     }
 
+    static func prioritizeInstalledApps(
+        _ items: [ToolboxItem],
+        isOpenInApp: (ToolboxItem) -> Bool,
+        isInstalled: (ToolboxItem) -> Bool
+    ) -> [ToolboxItem] {
+        var result: [ToolboxItem] = []
+        result.reserveCapacity(items.count)
+        var idx = 0
+        while idx < items.count {
+            if isOpenInApp(items[idx]) {
+                var installed: [ToolboxItem] = []
+                var missing: [ToolboxItem] = []
+                while idx < items.count && isOpenInApp(items[idx]) {
+                    if isInstalled(items[idx]) {
+                        installed.append(items[idx])
+                    } else {
+                        missing.append(items[idx])
+                    }
+                    idx += 1
+                }
+                result.append(contentsOf: installed)
+                result.append(contentsOf: missing)
+            } else {
+                result.append(items[idx])
+                idx += 1
+            }
+        }
+        return result
+    }
+
     static func buildPlan(
         config: RightyConfig,
         isItemContext: Bool,

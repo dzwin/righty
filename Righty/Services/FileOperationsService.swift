@@ -20,7 +20,8 @@ extension AppModel {
         FileInfoWindowPresenter.shared.show(
             urls: urls,
             appearance: snapshot.appearance,
-            language: snapshot.language
+            language: snapshot.language,
+            glassOpacity: snapshot.glassOpacity
         ) { [weak self] toast in
             self?.showHUD(toast, snapshot: snapshot)
         }
@@ -930,7 +931,8 @@ extension AppModel {
             alternateContent: alternateContent,
             title: subtitle,
             appearance: snapshot.appearance,
-            language: lang
+            language: lang,
+            glassOpacity: snapshot.glassOpacity
         )
     }
 

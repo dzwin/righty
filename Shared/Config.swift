@@ -273,6 +273,14 @@ struct RightyConfig: Codable, Equatable {
     var cloudMenu: CloudMenuConfig
     var appearance: AppAppearance
     var language: AppLanguage
+    var glassOpacity: Double
+
+    static let defaultGlassOpacity: Double = 0.55
+
+    static func clampGlassOpacity(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultGlassOpacity }
+        return min(max(value, 0.0), 1.0)
+    }
 
     static let defaultTerminalOpenModes: [String: TerminalOpenMode] = [
         "terminal": .newWindow,
@@ -318,7 +326,8 @@ struct RightyConfig: Codable, Equatable {
         showActionHUD: Bool = true,
         cloudMenu: CloudMenuConfig = CloudMenuConfig(),
         appearance: AppAppearance = .system,
-        language: AppLanguage = .system
+        language: AppLanguage = .system,
+        glassOpacity: Double = RightyConfig.defaultGlassOpacity
     ) {
         self.commonDirs = commonDirs
         self.newFileTypes = newFileTypes
@@ -348,6 +357,7 @@ struct RightyConfig: Codable, Equatable {
         self.cloudMenu = cloudMenu
         self.appearance = appearance
         self.language = language
+        self.glassOpacity = Self.clampGlassOpacity(glassOpacity)
     }
 
     static func defaultSendToDirs() -> [CommonDir] {
@@ -366,7 +376,7 @@ struct RightyConfig: Codable, Equatable {
         case enableCopyToMenu, enableMoveToMenu, copyToDirs, moveToDirs
         case enableFileIconMenu, folderIcons, customOpenApps, menuGrouping, hideFilesWhenCutting
         case autoRenameCreatedFile, showMenuBarIcon, diskScope, blacklistedDirs
-        case terminalOpenModes, copyRealPath, enableSoundFeedback, showActionHUD, cloudMenu, appearance, language
+        case terminalOpenModes, copyRealPath, enableSoundFeedback, showActionHUD, cloudMenu, appearance, language, glassOpacity
     }
 
     init(from decoder: Decoder) throws {
@@ -399,6 +409,7 @@ struct RightyConfig: Codable, Equatable {
         cloudMenu = (try? container.decodeIfPresent(CloudMenuConfig.self, forKey: .cloudMenu)) ?? CloudMenuConfig()
         appearance = (try? container.decodeIfPresent(AppAppearance.self, forKey: .appearance)) ?? .system
         language = (try? container.decodeIfPresent(AppLanguage.self, forKey: .language)) ?? .system
+        glassOpacity = Self.clampGlassOpacity((try? container.decodeIfPresent(Double.self, forKey: .glassOpacity)) ?? Self.defaultGlassOpacity)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -431,6 +442,7 @@ struct RightyConfig: Codable, Equatable {
         try container.encode(cloudMenu, forKey: .cloudMenu)
         try container.encode(appearance, forKey: .appearance)
         try container.encode(language, forKey: .language)
+        try container.encode(Self.clampGlassOpacity(glassOpacity), forKey: .glassOpacity)
     }
 
     // 版本升级时补齐新增的内置项，保留用户原来的开关和排序
@@ -672,7 +684,7 @@ enum ConfigStore {
             "enableFileIconMenu", "folderIcons", "customOpenApps", "menuGrouping", "hideFilesWhenCutting",
             "autoRenameCreatedFile", "showMenuBarIcon", "diskScope", "blacklistedDirs",
             "terminalOpenModes", "copyRealPath", "enableSoundFeedback", "showActionHUD",
-            "cloudMenu", "appearance", "language",
+            "cloudMenu", "appearance", "language", "glassOpacity",
         ]
         guard !knownKeys.intersection(dict.keys).isEmpty else {
             throw NSError(domain: "Righty", code: 2, userInfo: [NSLocalizedDescriptionKey: L10n.t("未识别到 Righty 配置字段", "No recognized Righty configuration fields found", lang: lang)])

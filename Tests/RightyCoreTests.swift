@@ -41,6 +41,8 @@ struct RightyCoreTests {
         run("ToolboxCatalog.isImageURL rejects SVG and accepts raster formats") { try testImageURLFiltering() }
         run("English localization for errors, security and helpers") { try testEnglishErrorAndHelperLocalization() }
         run("ToolboxCatalog completeness for English names and icon assets") { try testToolboxDescriptorCompleteness() }
+        run("RightyConfig glassOpacity defaults and clamping") { try testGlassOpacityConfigDefaultsAndClamping() }
+        run("MenuModelBuilder prioritizeInstalledApps stable ordering") { try testPrioritizeInstalledAppsOrdering() }
 
         print("\nSummary: \(passed) passed, \(failed) failed")
         if failed > 0 {
@@ -1130,5 +1132,50 @@ struct RightyCoreTests {
                 try expect(fm.fileExists(atPath: menuDir.appendingPathComponent("\(menuBase)@2x.png").path), "缺少 MenuIcon @2x: \(menuBase)@2x.png")
             }
         }
+    }
+
+    // MARK: - 31. glassOpacity 默认值、旧配置兼容与边界钳制
+
+    private static func testGlassOpacityConfigDefaultsAndClamping() throws {
+        try expectEqual(RightyConfig.default.glassOpacity, 0.55, "默认 glassOpacity 应为 0.55")
+
+        let legacy = try JSONDecoder().decode(RightyConfig.self, from: Data(#"{"showMenuIcons": true}"#.utf8))
+        try expectEqual(legacy.glassOpacity, 0.55, "旧配置缺失 glassOpacity 时应回退 0.55")
+
+        let low = try JSONDecoder().decode(RightyConfig.self, from: Data(#"{"glassOpacity": -0.4}"#.utf8))
+        try expectEqual(low.glassOpacity, 0.0, "负数 glassOpacity 应钳制到 0.0")
+
+        let high = try JSONDecoder().decode(RightyConfig.self, from: Data(#"{"glassOpacity": 1.8}"#.utf8))
+        try expectEqual(high.glassOpacity, 1.0, "大于 1 的 glassOpacity 应钳制到 1.0")
+
+        var custom = RightyConfig.default
+        custom.glassOpacity = 0.25
+        let encoded = try JSONEncoder().encode(custom)
+        let roundTripped = try ConfigStore.validateAndDecode(encoded)
+        try expectEqual(roundTripped.glassOpacity, 0.25, "导出再导入应保留 glassOpacity")
+    }
+
+    // MARK: - 32. 工具箱已安装应用稳定置顶
+
+    private static func testPrioritizeInstalledAppsOrdering() throws {
+        let items = [
+            ToolboxItem(key: "fileInfo", name: "File Info"),
+            ToolboxItem(key: "openVSCode", name: "VS Code"),
+            ToolboxItem(key: "openXcode", name: "Xcode"),
+            ToolboxItem(key: "openCursor", name: "Cursor"),
+            ToolboxItem(key: "openAntigravity", name: "Antigravity"),
+            ToolboxItem(key: "compressZip", name: "ZIP"),
+        ]
+        let installedKeys: Set<String> = ["openXcode", "openAntigravity"]
+        let sorted = MenuModelBuilder.prioritizeInstalledApps(
+            items,
+            isOpenInApp: { $0.key.hasPrefix("open") },
+            isInstalled: { installedKeys.contains($0.key) }
+        )
+        try expectEqual(
+            sorted.map(\.key),
+            ["fileInfo", "openXcode", "openAntigravity", "openVSCode", "openCursor", "compressZip"],
+            "进入 App 组内应稳定将已安装应用排在未安装应用之前，其余项位置不变"
+        )
     }
 }

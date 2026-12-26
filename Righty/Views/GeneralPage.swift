@@ -49,13 +49,11 @@ struct GeneralPage: View {
                     title: L10n.t("界面与菜单语言", "Language", lang: lang),
                     subtitle: L10n.t("主窗口与访达右键菜单同步切换，自定义改名项保留原样", "Applies to both settings window and Finder context menu", lang: lang)
                 ) {
-                    Picker("", selection: $model.config.language) {
-                        ForEach(AppLanguage.allCases) { mode in
-                            Text(L10n.languageTitle(mode, lang: lang)).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                    LiquidGlassSegmentedControl(
+                        options: AppLanguage.allCases,
+                        selection: $model.config.language,
+                        title: { L10n.languageTitle($0, lang: lang) }
+                    )
                     .frame(width: 268)
                 }
 
@@ -65,14 +63,22 @@ struct GeneralPage: View {
                     title: L10n.t("外观模式", "Appearance", lang: lang),
                     subtitle: L10n.t("实时切换液态玻璃浅色、深色或自动跟随系统", "Switch between light, dark, or system glass theme", lang: lang)
                 ) {
-                    Picker("", selection: $model.config.appearance) {
-                        ForEach(AppAppearance.allCases) { mode in
-                            Text(L10n.appearanceTitle(mode, lang: lang)).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                    LiquidGlassSegmentedControl(
+                        options: AppAppearance.allCases,
+                        selection: $model.config.appearance,
+                        title: { L10n.appearanceTitle($0, lang: lang) }
+                    )
                     .frame(width: 268)
+                }
+
+                glassDivider
+
+                settingRow(
+                    title: L10n.t("液态玻璃通透度", "Liquid Glass Frost", lang: lang),
+                    subtitle: L10n.t("最左最通透、最右最磨砂，实时调节窗口与卡片质感", "Slide left for clearer glass or right for stronger frost", lang: lang)
+                ) {
+                    LiquidGlassFrostSlider(value: $model.config.glassOpacity, lang: lang)
+                        .frame(width: 268)
                 }
 
                 glassDivider
@@ -81,13 +87,11 @@ struct GeneralPage: View {
                     title: L10n.t("右键菜单生效范围", "Disk Scope", lang: lang),
                     subtitle: L10n.t("仅在系统盘生效，或同时覆盖外接移动硬盘 / U 盘", "Limit context menu to system disk or include external drives", lang: lang)
                 ) {
-                    Picker("", selection: $model.config.diskScope) {
-                        ForEach(DiskScope.allCases) { scope in
-                            Text(L10n.diskScopeTitle(scope, lang: lang)).tag(scope)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                    LiquidGlassSegmentedControl(
+                        options: DiskScope.allCases,
+                        selection: $model.config.diskScope,
+                        title: { L10n.diskScopeTitle($0, lang: lang) }
+                    )
                     .frame(width: 328)
                 }
 

@@ -5,6 +5,8 @@ import AppKit
 
 struct SidebarView: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.glassFrostiness) private var glassFrostiness
     @Binding var section: SidebarSection
 
     var body: some View {
@@ -78,8 +80,8 @@ struct SidebarView: View {
         .frame(maxHeight: .infinity)
         .background(
             ZStack {
-                VisualEffectSurface(material: .sidebar, blendingMode: .behindWindow)
-                UI.sidebarTint
+                VisualEffectSurface(material: UI.sidebarMaterial(for: glassFrostiness), blendingMode: .behindWindow)
+                UI.sidebarFill(frost: glassFrostiness, colorScheme: colorScheme)
             }
             .ignoresSafeArea()
         )

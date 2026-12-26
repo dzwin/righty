@@ -63,9 +63,11 @@ enum QRCodeGenerator {
 
 final class QRCodeState: ObservableObject {
     @Published var language: AppLanguage
+    @Published var glassOpacity: Double
 
-    init(language: AppLanguage) {
+    init(language: AppLanguage, glassOpacity: Double = RightyConfig.defaultGlassOpacity) {
         self.language = language
+        self.glassOpacity = RightyConfig.clampGlassOpacity(glassOpacity)
     }
 }
 
@@ -74,6 +76,7 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
     private var windowController: NSWindowController?
     private var currentAppearance: AppAppearance = .system
     private var currentLanguage: AppLanguage = .system
+    private var currentGlassOpacity: Double = RightyConfig.defaultGlassOpacity
     private var activeState: QRCodeState?
 
     func applyAppearance(_ mode: AppAppearance) {
@@ -87,10 +90,19 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
         windowController?.window?.title = L10n.t("转换成二维码", "Generate QR Code", lang: lang)
     }
 
-    func show(initialText: String, alternateContent: String?, title: String, appearance: AppAppearance? = nil, language: AppLanguage = .system) {
+    func applyGlassOpacity(_ value: Double) {
+        let clamped = RightyConfig.clampGlassOpacity(value)
+        currentGlassOpacity = clamped
+        activeState?.glassOpacity = clamped
+    }
+
+    func show(initialText: String, alternateContent: String?, title: String, appearance: AppAppearance? = nil, language: AppLanguage = .system, glassOpacity: Double? = nil) {
         DispatchQueue.main.async {
             if let appearance {
                 self.currentAppearance = appearance
+            }
+            if let glassOpacity {
+                self.currentGlassOpacity = RightyConfig.clampGlassOpacity(glassOpacity)
             }
             self.currentLanguage = language
             // 关闭并释放上一次打开的二维码窗口，避免窗口堆叠与长期内存残留
@@ -100,7 +112,7 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
                 self.windowController = nil
             }
 
-            let state = QRCodeState(language: language)
+            let state = QRCodeState(language: language, glassOpacity: self.currentGlassOpacity)
             self.activeState = state
             let rootView = QRCodeSheetView(
                 state: state,
@@ -169,18 +181,34 @@ private struct QRCodeSheetView: View {
         utf8ByteCount > QRCodeGenerator.maxRecommendedBytes
     }
 
+    private enum QRSourceMode: String, CaseIterable, Identifiable {
+        case path
+        case content
+        var id: String { rawValue }
+    }
+
+    private var sourceModeBinding: Binding<QRSourceMode> {
+        Binding(
+            get: { useFileContent ? .content : .path },
+            set: { useFileContent = ($0 == .content) }
+        )
+    }
+
     var body: some View {
         ZStack {
             LiquidGlassCanvasBackground()
 
             VStack(spacing: 14) {
                 if let alternateContent, !alternateContent.isEmpty {
-                    Picker(L10n.t("内容来源", "Source", lang: lang), selection: $useFileContent) {
-                        Text(L10n.t("文件路径", "File Path", lang: lang)).tag(false)
-                        Text(L10n.t("文件文本内容", "File Content", lang: lang)).tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                    LiquidGlassSegmentedControl(
+                        options: QRSourceMode.allCases,
+                        selection: sourceModeBinding,
+                        title: { mode in
+                            mode == .content
+                                ? L10n.t("文件文本内容", "File Content", lang: lang)
+                                : L10n.t("文件路径", "File Path", lang: lang)
+                        }
+                    )
                     .onChange(of: useFileContent) { _, useContent in
                         text = useContent ? alternateContent : pathText
                     }
@@ -284,6 +312,7 @@ private struct QRCodeSheetView: View {
             .padding(.bottom, 20)
         }
         .frame(width: 420, height: 536)
+        .environment(\.glassFrostiness, state.glassOpacity)
         .background(OverlayScrollbarsConfigurator(trigger: 0))
         .onChange(of: text) { _, newValue in
             qrImage = QRCodeGenerator.makeImage(from: newValue, dimension: 512)

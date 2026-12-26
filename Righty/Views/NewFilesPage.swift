@@ -90,14 +90,12 @@ struct NewFilesPage: View {
                         .foregroundStyle(UI.secondary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                    Picker("", selection: postCreateBinding) {
-                        ForEach(PostCreateAction.allCases) { mode in
-                            Text(mode.title(lang: lang)).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 416)
+                    LiquidGlassSegmentedControl(
+                        options: PostCreateAction.allCases,
+                        selection: postCreateBinding,
+                        title: { $0.title(lang: lang) }
+                    )
+                    .frame(width: 380)
 
                     Spacer(minLength: 8)
 

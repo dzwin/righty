@@ -96,6 +96,70 @@ enum UI {
         light: NSColor(srgbRed: 0.08, green: 0.14, blue: 0.26, alpha: 0.08),
         dark: NSColor(white: 0.0, alpha: 0.36)
     )
+
+    // 根据通透度（0 = 最通透，1 = 最磨砂）连续插值背景与卡片质感
+    static func clampedFrost(_ value: Double) -> Double {
+        RightyConfig.clampGlassOpacity(value)
+    }
+
+    static func canvasMaterial(for frost: Double) -> NSVisualEffectView.Material {
+        let t = clampedFrost(frost)
+        if t < 0.33 { return .hudWindow }
+        if t < 0.72 { return .underWindowBackground }
+        return .windowBackground
+    }
+
+    static func sidebarMaterial(for frost: Double) -> NSVisualEffectView.Material {
+        let t = clampedFrost(frost)
+        if t < 0.33 { return .hudWindow }
+        if t < 0.72 { return .sidebar }
+        return .windowBackground
+    }
+
+    static func canvasFill(frost: Double, colorScheme: ColorScheme) -> Color {
+        let t = clampedFrost(frost)
+        if colorScheme == .dark {
+            return Color(red: 0.075, green: 0.085, blue: 0.110, opacity: 0.10 + t * 0.78)
+        }
+        return Color(red: 0.95, green: 0.965, blue: 0.99, opacity: 0.12 + t * 0.78)
+    }
+
+    static func sidebarFill(frost: Double, colorScheme: ColorScheme) -> Color {
+        let t = clampedFrost(frost)
+        if colorScheme == .dark {
+            return Color(red: 0.06, green: 0.07, blue: 0.095, opacity: 0.08 + t * 0.74)
+        }
+        return Color(red: 0.93, green: 0.95, blue: 0.985, opacity: 0.08 + t * 0.74)
+    }
+
+    static func cardFill(frost: Double, elevated: Bool, colorScheme: ColorScheme) -> Color {
+        let t = clampedFrost(frost)
+        if colorScheme == .dark {
+            let base = elevated ? 0.30 : 0.22
+            return Color(red: 0.15, green: 0.17, blue: 0.21, opacity: min(0.95, base + t * 0.60))
+        }
+        let base = elevated ? 0.38 : 0.30
+        return Color(white: 1.0, opacity: min(0.96, base + t * 0.60))
+    }
+
+    static func specularOpacity(frost: Double, colorScheme: ColorScheme) -> Double {
+        let t = clampedFrost(frost)
+        if colorScheme == .dark {
+            return 0.045 + (1.0 - t) * 0.055
+        }
+        return 0.12 + (1.0 - t) * 0.12
+    }
+}
+
+private struct GlassFrostinessKey: EnvironmentKey {
+    static let defaultValue: Double = RightyConfig.defaultGlassOpacity
+}
+
+extension EnvironmentValues {
+    var glassFrostiness: Double {
+        get { self[GlassFrostinessKey.self] }
+        set { self[GlassFrostinessKey.self] = newValue }
+    }
 }
 
 // MARK: - 侧边栏导航定义
@@ -180,21 +244,22 @@ struct VisualEffectSurface: NSViewRepresentable {
     }
 }
 
-// 卡片容器修饰符，跟随当前 colorScheme 调整高光透明度
+// 卡片容器修饰符，跟随当前 colorScheme 与液态玻璃通透度调整填充与高光
 struct LiquidGlassCardModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.glassFrostiness) private var glassFrostiness
     var cornerRadius: CGFloat = 14
     var elevated: Bool = false
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let specularOpacity = colorScheme == .dark ? 0.055 : 0.14
+        let specularOpacity = UI.specularOpacity(frost: glassFrostiness, colorScheme: colorScheme)
         content
             .clipShape(shape)
             .background(
                 ZStack {
                     shape
-                        .fill(elevated ? UI.glassCardElevated : UI.glassCardFill)
+                        .fill(UI.cardFill(frost: glassFrostiness, elevated: elevated, colorScheme: colorScheme))
                         .shadow(color: UI.shadow, radius: elevated ? 10 : 6, x: 0, y: elevated ? 4 : 2)
                     shape.fill(
                         LinearGradient(

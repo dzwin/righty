@@ -62,13 +62,11 @@ struct SendToPage: View {
 
             // 模式切换与启用开关控制条
             HStack(spacing: 14) {
-                Picker("", selection: $mode) {
-                    ForEach(SendToMode.allCases) { item in
-                        Text(item.title(lang: lang)).tag(item)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                LiquidGlassSegmentedControl(
+                    options: SendToMode.allCases,
+                    selection: $mode,
+                    title: { $0.title(lang: lang) }
+                )
                 .frame(width: 250)
 
                 Spacer()

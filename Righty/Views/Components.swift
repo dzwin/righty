@@ -6,15 +6,17 @@ import UniformTypeIdentifiers
 
 struct LiquidGlassCanvasBackground: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.glassFrostiness) private var glassFrostiness
 
     var body: some View {
-        let glowPrimary = colorScheme == .dark ? 0.12 : 0.08
-        let glowSecondary = colorScheme == .dark ? 0.08 : 0.06
+        let t = UI.clampedFrost(glassFrostiness)
+        let glowPrimary = (colorScheme == .dark ? 0.16 : 0.10) * (1.0 - t * 0.45)
+        let glowSecondary = (colorScheme == .dark ? 0.11 : 0.08) * (1.0 - t * 0.45)
         ZStack {
-            VisualEffectSurface(material: .underWindowBackground, blendingMode: .behindWindow)
+            VisualEffectSurface(material: UI.canvasMaterial(for: t), blendingMode: .behindWindow)
             // 静态渐变底图栅格化为单张纹理，避免列表滚动时逐帧重算两层大半径渐变
             ZStack {
-                UI.canvasTint
+                UI.canvasFill(frost: t, colorScheme: colorScheme)
                 RadialGradient(
                     colors: [UI.accent.opacity(glowPrimary), Color.clear],
                     center: UnitPoint(x: 0.86, y: 0.08),
@@ -426,6 +428,451 @@ struct GlassSearchField: View {
     }
 }
 
+// MARK: - 液态玻璃可拖动分段标签 & 通透度滑块
+
+private struct LiquidGlassThumbSurface: View {
+    @Environment(\.colorScheme) private var colorScheme
+    var isDragging: Bool
+
+    var body: some View {
+        let shape = Capsule(style: .continuous)
+        ZStack {
+            shape.fill(
+                LinearGradient(
+                    colors: [
+                        UI.accent.opacity(isDragging ? 0.94 : 0.98),
+                        UI.accentCyan.opacity(isDragging ? 0.86 : 0.92),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            shape.fill(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(colorScheme == .dark ? (isDragging ? 0.30 : 0.22) : (isDragging ? 0.42 : 0.34)),
+                        Color.white.opacity(0.02),
+                    ],
+                    startPoint: .top,
+                    endPoint: .center
+                )
+            )
+            shape.strokeBorder(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(isDragging ? 0.72 : 0.46),
+                        Color.white.opacity(0.14),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: isDragging ? 1.1 : 0.85
+            )
+        }
+        .shadow(
+            color: UI.accent.opacity(isDragging ? 0.42 : 0.26),
+            radius: isDragging ? 9 : 4,
+            x: 0,
+            y: isDragging ? 3 : 1.5
+        )
+    }
+}
+
+struct LiquidGlassSegmentedControl<Option: Identifiable & Hashable>: View {
+    let options: [Option]
+    @Binding var selection: Option
+    let title: (Option) -> String
+    var height: CGFloat = 32
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isDragging = false
+    @State private var dragThumbX: CGFloat?
+    @State private var previewIndex: Int?
+
+    private var selectedIndex: Int {
+        options.firstIndex(of: selection) ?? 0
+    }
+
+    private var activeIndex: Int {
+        previewIndex ?? selectedIndex
+    }
+
+    var body: some View {
+        let trackShape = Capsule(style: .continuous)
+        GeometryReader { geo in
+            let inset: CGFloat = 3
+            let count = max(options.count, 1)
+            let innerWidth = max(1, geo.size.width - inset * 2)
+            let segmentWidth = innerWidth / CGFloat(count)
+            let maxOffset = max(0, innerWidth - segmentWidth)
+            let restX = CGFloat(selectedIndex) * segmentWidth
+            let currentX = isDragging ? (dragThumbX ?? restX) : restX
+
+            ZStack(alignment: .leading) {
+                // 凹槽玻璃底轨
+                trackShape
+                    .fill(UI.glassInputFill)
+                    .overlay(
+                        trackShape.strokeBorder(
+                            LinearGradient(
+                                colors: [UI.glassStrokeBottom, UI.glassStrokeTop.opacity(colorScheme == .dark ? 0.25 : 0.8)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.85
+                        )
+                    )
+
+                // 浮动液态玻璃滑块
+                LiquidGlassThumbSurface(isDragging: isDragging)
+                    .frame(width: segmentWidth, height: max(1, geo.size.height - inset * 2))
+                    .scaleEffect(x: isDragging ? 1.03 : 1.0, y: isDragging ? 1.08 : 1.0)
+                    .offset(x: inset + min(max(currentX, 0), maxOffset))
+                    .animation(
+                        isDragging
+                            ? .interactiveSpring(response: 0.18, dampingFraction: 0.84)
+                            : .spring(response: 0.32, dampingFraction: 0.78),
+                        value: currentX
+                    )
+                    .animation(.spring(response: 0.24, dampingFraction: 0.76), value: isDragging)
+
+                // 文案标签层
+                HStack(spacing: 0) {
+                    ForEach(Array(options.enumerated()), id: \.element.id) { idx, option in
+                        let isActive = idx == activeIndex
+                        Text(title(option))
+                            .font(.system(size: 12, weight: isActive ? .semibold : .medium))
+                            .foregroundStyle(isActive ? Color.white : UI.text.opacity(0.84))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .padding(.horizontal, 6)
+                            .frame(width: segmentWidth, height: geo.size.height)
+                            .contentShape(Rectangle())
+                            .animation(.easeOut(duration: 0.15), value: isActive)
+                    }
+                }
+                .padding(.horizontal, inset)
+                .allowsHitTesting(false)
+            }
+            .contentShape(Capsule(style: .continuous))
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged { value in
+                        let localX = value.location.x - inset
+                        let clampedIndex = min(max(Int(floor(localX / segmentWidth)), 0), count - 1)
+                        if abs(value.translation.width) > 4 || isDragging {
+                            isDragging = true
+                            let rawX = localX - segmentWidth / 2
+                            dragThumbX = min(max(rawX, 0), maxOffset)
+                            previewIndex = clampedIndex
+                        } else {
+                            previewIndex = clampedIndex
+                        }
+                    }
+                    .onEnded { value in
+                        let localX = value.location.x - inset
+                        let targetIdx: Int
+                        if isDragging, let previewIndex {
+                            targetIdx = previewIndex
+                        } else {
+                            targetIdx = min(max(Int(floor(localX / segmentWidth)), 0), count - 1)
+                        }
+                        let nextOption = options[targetIdx]
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+                            isDragging = false
+                            dragThumbX = nil
+                            previewIndex = nil
+                        }
+                        if nextOption != selection {
+                            withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+                                selection = nextOption
+                            }
+                        }
+                    }
+            )
+        }
+        .frame(height: height)
+    }
+}
+
+private struct FilterTabFrameKey<Option: Hashable>: PreferenceKey {
+    static var defaultValue: [Option: CGRect] { [:] }
+    static func reduce(value: inout [Option: CGRect], nextValue: () -> [Option: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}
+
+struct LiquidGlassFilterTabBar<Option: Identifiable & Hashable>: View {
+    let options: [Option]
+    @Binding var selection: Option
+    let title: (Option) -> String
+    let symbol: (Option) -> String
+    let count: (Option) -> Int
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var itemFrames: [Option: CGRect] = [:]
+    @State private var isDragging = false
+    @State private var dragCenterX: CGFloat?
+    @State private var previewOption: Option?
+
+    private let spaceName = "RightyFilterTabBarSpace"
+
+    private var activeOption: Option {
+        previewOption ?? selection
+    }
+
+    private func nearestOption(at x: CGFloat) -> Option {
+        let measured = options.compactMap { opt in itemFrames[opt].map { (opt, $0) } }
+        guard let first = measured.first else { return selection }
+        return measured.min(by: { abs($0.1.midX - x) < abs($1.1.midX - x) })?.0 ?? first.0
+    }
+
+    private func interpolatedFrame(for centerX: CGFloat) -> CGRect? {
+        let ordered = options.compactMap { opt in itemFrames[opt].map { ($0.midX, $0) } }.sorted { $0.0 < $1.0 }
+        guard let first = ordered.first, let last = ordered.last else { return nil }
+        if centerX <= first.0 { return first.1 }
+        if centerX >= last.0 { return last.1 }
+        for i in 0..<(ordered.count - 1) {
+            let (x0, r0) = ordered[i]
+            let (x1, r1) = ordered[i + 1]
+            if centerX >= x0 && centerX <= x1 {
+                let ratio = (x1 - x0) > 0.01 ? (centerX - x0) / (x1 - x0) : 0
+                let w = r0.width + (r1.width - r0.width) * ratio
+                let h = r0.height + (r1.height - r0.height) * ratio
+                let midY = r0.midY + (r1.midY - r0.midY) * ratio
+                return CGRect(x: centerX - w / 2, y: midY - h / 2, width: w, height: h)
+            }
+        }
+        return itemFrames[selection]
+    }
+
+    var body: some View {
+        let trackShape = Capsule(style: .continuous)
+        let activeFrame: CGRect? = {
+            if isDragging, let cx = dragCenterX {
+                return interpolatedFrame(for: cx)
+            }
+            return itemFrames[activeOption]
+        }()
+
+        ZStack(alignment: .leading) {
+            if let frame = activeFrame, frame.width > 1 {
+                LiquidGlassThumbSurface(isDragging: isDragging)
+                    .frame(width: frame.width, height: frame.height)
+                    .scaleEffect(x: isDragging ? 1.04 : 1.0, y: isDragging ? 1.08 : 1.0)
+                    .position(x: frame.midX, y: frame.midY)
+                    .animation(
+                        isDragging
+                            ? .interactiveSpring(response: 0.16, dampingFraction: 0.84)
+                            : .spring(response: 0.34, dampingFraction: 0.78),
+                        value: frame
+                    )
+                    .animation(.spring(response: 0.24, dampingFraction: 0.76), value: isDragging)
+            }
+
+            HStack(spacing: 2) {
+                ForEach(options) { option in
+                    let isSelected = option == activeOption
+                    HStack(spacing: 4) {
+                        Image(systemName: symbol(option))
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(title(option))
+                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                        Text("\(count(option))")
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundStyle(isSelected ? Color.white.opacity(0.92) : UI.tertiary)
+                            .lineLimit(1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(isSelected ? Color.white : UI.text.opacity(0.86))
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(
+                        GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: FilterTabFrameKey<Option>.self,
+                                value: [option: proxy.frame(in: .named(spaceName))]
+                            )
+                        }
+                    )
+                    .animation(.easeOut(duration: 0.15), value: isSelected)
+                }
+            }
+            .padding(3)
+            .allowsHitTesting(false)
+        }
+        .fixedSize(horizontal: true, vertical: true)
+        .coordinateSpace(name: spaceName)
+        .background(
+            trackShape
+                .fill(UI.glassInputFill)
+                .overlay(
+                    trackShape.strokeBorder(
+                        LinearGradient(
+                            colors: [UI.glassStrokeBottom, UI.glassStrokeTop.opacity(colorScheme == .dark ? 0.25 : 0.8)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.85
+                    )
+                )
+        )
+        .contentShape(Capsule(style: .continuous))
+        .onPreferenceChange(FilterTabFrameKey<Option>.self) { frames in
+            itemFrames = frames
+        }
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .named(spaceName))
+                .onChanged { value in
+                    let nearest = nearestOption(at: value.location.x)
+                    if abs(value.translation.width) > 4 || isDragging {
+                        isDragging = true
+                        let ordered = itemFrames.values.sorted { $0.midX < $1.midX }
+                        if let first = ordered.first, let last = ordered.last {
+                            dragCenterX = min(max(value.location.x, first.midX), last.midX)
+                        } else {
+                            dragCenterX = value.location.x
+                        }
+                        previewOption = nearest
+                    } else {
+                        previewOption = nearest
+                    }
+                }
+                .onEnded { value in
+                    let target = previewOption ?? nearestOption(at: value.location.x)
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                        isDragging = false
+                        dragCenterX = nil
+                        previewOption = nil
+                        if target != selection {
+                            selection = target
+                        }
+                    }
+                }
+        )
+    }
+}
+
+struct LiquidGlassFrostSlider: View {
+    @Binding var value: Double
+    let lang: AppLanguage
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isDragging = false
+
+    var body: some View {
+        let clamped = RightyConfig.clampGlassOpacity(value)
+        HStack(spacing: 8) {
+            HStack(spacing: 3) {
+                Image(systemName: "drop")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(L10n.t("通透", "Clear", lang: lang))
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .foregroundStyle(UI.secondary)
+            .fixedSize(horizontal: true, vertical: false)
+
+            GeometryReader { geo in
+                let knobW: CGFloat = isDragging ? 28 : 24
+                let knobH: CGFloat = isDragging ? 19 : 16
+                let travel = max(1, geo.size.width - knobW)
+                let knobX = CGFloat(clamped) * travel
+                let fillWidth = max(10, knobX + knobW * 0.5)
+
+                ZStack(alignment: .leading) {
+                    // 玻璃凹槽底轨
+                    Capsule(style: .continuous)
+                        .fill(UI.glassInputFill)
+                        .frame(height: 10)
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [UI.glassStrokeBottom, UI.glassStrokeTop.opacity(colorScheme == .dark ? 0.3 : 0.9)],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    ),
+                                    lineWidth: 0.8
+                                )
+                        )
+
+                    // 磨砂进度填充
+                    Capsule(style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [UI.accent.opacity(0.45), UI.accentCyan.opacity(0.88)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: min(geo.size.width, fillWidth), height: 10)
+
+                    // 液态玻璃胶囊滑钮
+                    Capsule(style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(colorScheme == .dark ? 0.95 : 1.0),
+                                    Color(red: 0.92, green: 0.95, blue: 1.0).opacity(colorScheme == .dark ? 0.80 : 0.94),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [Color.white, UI.accent.opacity(isDragging ? 0.55 : 0.25)],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    ),
+                                    lineWidth: isDragging ? 1.2 : 0.9
+                                )
+                        )
+                        .frame(width: knobW, height: knobH)
+                        .shadow(color: Color.black.opacity(isDragging ? 0.28 : 0.18), radius: isDragging ? 7 : 3.5, x: 0, y: 2)
+                        .shadow(color: UI.accent.opacity(isDragging ? 0.35 : 0.12), radius: isDragging ? 8 : 3, x: 0, y: 1)
+                        .offset(x: knobX)
+                        .animation(.spring(response: 0.22, dampingFraction: 0.76), value: isDragging)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .onChanged { gesture in
+                            isDragging = true
+                            let ratio = Double((gesture.location.x - knobW * 0.5) / travel)
+                            let next = RightyConfig.clampGlassOpacity(ratio)
+                            if abs(next - value) > 0.002 {
+                                value = next
+                            }
+                        }
+                        .onEnded { gesture in
+                            let ratio = Double((gesture.location.x - knobW * 0.5) / travel)
+                            value = RightyConfig.clampGlassOpacity(ratio)
+                            withAnimation(.spring(response: 0.22, dampingFraction: 0.76)) {
+                                isDragging = false
+                            }
+                        }
+                )
+            }
+            .frame(height: 24)
+
+            Text(L10n.t("磨砂", "Frosted", lang: lang))
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(UI.secondary)
+                .fixedSize(horizontal: true, vertical: false)
+
+            Text("\(Int(round(clamped * 100)))%")
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(UI.tertiary)
+                .frame(width: 34, alignment: .trailing)
+        }
+    }
+}
+
 // MARK: - 通用交互小组件
 
 enum MasterCheckState {
@@ -506,9 +953,15 @@ struct ReorderDropDelegate<Item: Identifiable>: DropDelegate where Item.ID: Equa
     @Binding var items: [Item]
     @Binding var draggedID: Item.ID?
     var isEnabled: Bool = true
+    var canReorderPair: ((Item, Item) -> Bool)? = nil
 
     func validateDrop(info: DropInfo) -> Bool {
-        isEnabled && draggedID != nil
+        guard isEnabled, let draggedID else { return false }
+        guard let canReorderPair,
+              let sourceItem = items.first(where: { $0.id == draggedID }) else {
+            return true
+        }
+        return canReorderPair(sourceItem, targetItem)
     }
 
     func dropEntered(info: DropInfo) {
@@ -517,6 +970,9 @@ struct ReorderDropDelegate<Item: Identifiable>: DropDelegate where Item.ID: Equa
               draggedID != targetItem.id,
               let from = items.firstIndex(where: { $0.id == draggedID }),
               let to = items.firstIndex(where: { $0.id == targetItem.id }) else {
+            return
+        }
+        if let canReorderPair, !canReorderPair(items[from], items[to]) {
             return
         }
         withAnimation(.easeInOut(duration: 0.16)) {
@@ -542,7 +998,8 @@ extension View {
         enabled: Bool,
         item: Item,
         items: Binding<[Item]>,
-        draggedID: Binding<Item.ID?>
+        draggedID: Binding<Item.ID?>,
+        canReorderPair: ((Item, Item) -> Bool)? = nil
     ) -> some View where Item.ID == UUID {
         if enabled {
             self
@@ -556,7 +1013,8 @@ extension View {
                         targetItem: item,
                         items: items,
                         draggedID: draggedID,
-                        isEnabled: true
+                        isEnabled: true,
+                        canReorderPair: canReorderPair
                     )
                 )
         } else {

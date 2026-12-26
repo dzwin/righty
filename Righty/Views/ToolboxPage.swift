@@ -124,14 +124,35 @@ struct ToolboxPage: View {
         model.config = next
     }
 
+    private var orderedVisibleToolboxItems: [ToolboxItem] {
+        let filtered = model.config.toolboxItems.filter { matchesToolbox($0) }
+        return MenuModelBuilder.prioritizeInstalledApps(
+            filtered,
+            isOpenInApp: { ToolboxCatalog.descriptor(for: $0.key)?.group == .openInApp },
+            isInstalled: { item in
+                guard let desc = ToolboxCatalog.descriptor(for: item.key) else { return false }
+                return isInstalledApp(desc)
+            }
+        )
+    }
+
+    private var orderedVisibleCustomApps: [CustomOpenApp] {
+        let filtered = model.config.customOpenApps.filter { matchesCustomApp($0) }
+        let installed = filtered.filter { UIAssetCache.shared.fileExists(atPath: $0.appPath) }
+        let missing = filtered.filter { !UIAssetCache.shared.fileExists(atPath: $0.appPath) }
+        return installed + missing
+    }
+
     var body: some View {
         let _ = model.assetRefreshToken
         let lang = model.config.language
         let visibleTools = visibleToolboxIndices
         let visibleApps = visibleCustomAppIndices
-        let visibleToolIDSet = Set(visibleTools.map { model.config.toolboxItems[$0].id })
-        let visibleAppIDSet = Set(visibleApps.map { model.config.customOpenApps[$0].id })
-        let totalVisible = visibleTools.count + visibleApps.count
+        let orderedTools = orderedVisibleToolboxItems
+        let orderedApps = orderedVisibleCustomApps
+        let toolboxIndexByID = Dictionary(uniqueKeysWithValues: model.config.toolboxItems.enumerated().map { ($1.id, $0) })
+        let customAppIndexByID = Dictionary(uniqueKeysWithValues: model.config.customOpenApps.enumerated().map { ($1.id, $0) })
+        let totalVisible = orderedTools.count + orderedApps.count
         let checkState = computeMasterCheckState(toolboxIndices: visibleTools, customAppIndices: visibleApps)
 
         VStack(spacing: 0) {
@@ -189,7 +210,7 @@ struct ToolboxPage: View {
 
             // 工具列表（卡片外框固定在 ScrollView 外，滚动时不需要重绘整块背景阴影）
             Group {
-                if visibleApps.isEmpty && visibleTools.isEmpty {
+                if orderedApps.isEmpty && orderedTools.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 28, weight: .light))
@@ -205,55 +226,90 @@ struct ToolboxPage: View {
                 } else {
                     ScrollView(.vertical) {
                         LazyVStack(spacing: 0) {
-                            // 自定义进入 App 列表
-                            let lastCustomID = visibleApps.last.map { model.config.customOpenApps[$0].id }
-                            let hasVisibleBuiltins = !visibleTools.isEmpty
-                            ForEach($model.config.customOpenApps) { $app in
-                                if visibleAppIDSet.contains(app.id) {
-                                    let snapshot = app
-                                    CustomAppGlassRow(
-                                        app: $app,
-                                        canDrag: canReorder,
-                                        onDelete: { model.removeCustomOpenApp(id: snapshot.id) }
-                                    )
-                                    .conditionalReorderDrag(
-                                        enabled: canReorder,
-                                        item: snapshot,
-                                        items: $model.config.customOpenApps,
-                                        draggedID: $draggedAppID
-                                    )
-
-                                    if snapshot.id != lastCustomID || hasVisibleBuiltins {
-                                        Rectangle()
-                                            .fill(UI.hairline)
-                                            .frame(height: 0.7)
-                                            .padding(.leading, 56)
+                            // 自定义进入 App 列表（已安装优先置顶）
+                            let lastCustomID = orderedApps.last?.id
+                            let hasVisibleBuiltins = !orderedTools.isEmpty
+                            ForEach(orderedApps) { snapshot in
+                                let appBinding = Binding<CustomOpenApp>(
+                                    get: {
+                                        guard let idx = customAppIndexByID[snapshot.id],
+                                              idx < model.config.customOpenApps.count,
+                                              model.config.customOpenApps[idx].id == snapshot.id else {
+                                            return snapshot
+                                        }
+                                        return model.config.customOpenApps[idx]
+                                    },
+                                    set: { updated in
+                                        if let idx = model.config.customOpenApps.firstIndex(where: { $0.id == snapshot.id }) {
+                                            model.config.customOpenApps[idx] = updated
+                                        }
                                     }
+                                )
+                                CustomAppGlassRow(
+                                    app: appBinding,
+                                    canDrag: canReorder,
+                                    onDelete: { model.removeCustomOpenApp(id: snapshot.id) }
+                                )
+                                .conditionalReorderDrag(
+                                    enabled: canReorder,
+                                    item: snapshot,
+                                    items: $model.config.customOpenApps,
+                                    draggedID: $draggedAppID,
+                                    canReorderPair: { source, target in
+                                        UIAssetCache.shared.fileExists(atPath: source.appPath) == UIAssetCache.shared.fileExists(atPath: target.appPath)
+                                    }
+                                )
+
+                                if snapshot.id != lastCustomID || hasVisibleBuiltins {
+                                    Rectangle()
+                                        .fill(UI.hairline)
+                                        .frame(height: 0.7)
+                                        .padding(.leading, 56)
                                 }
                             }
 
-                            // 内置工具箱列表
-                            let lastVisibleID = visibleTools.last.map { model.config.toolboxItems[$0].id }
-                            ForEach($model.config.toolboxItems) { $item in
-                                if visibleToolIDSet.contains(item.id) {
-                                    let snapshot = item
-                                    ToolboxGlassRow(
-                                        item: $item,
-                                        canDrag: canReorder
-                                    )
-                                    .conditionalReorderDrag(
-                                        enabled: canReorder,
-                                        item: snapshot,
-                                        items: $model.config.toolboxItems,
-                                        draggedID: $draggedToolboxID
-                                    )
-
-                                    if snapshot.id != lastVisibleID {
-                                        Rectangle()
-                                            .fill(UI.hairline)
-                                            .frame(height: 0.7)
-                                            .padding(.leading, 56)
+                            // 内置工具箱列表（进入 App 分组内已安装应用优先排在前面）
+                            let lastVisibleID = orderedTools.last?.id
+                            ForEach(orderedTools) { snapshot in
+                                let itemBinding = Binding<ToolboxItem>(
+                                    get: {
+                                        guard let idx = toolboxIndexByID[snapshot.id],
+                                              idx < model.config.toolboxItems.count,
+                                              model.config.toolboxItems[idx].id == snapshot.id else {
+                                            return snapshot
+                                        }
+                                        return model.config.toolboxItems[idx]
+                                    },
+                                    set: { updated in
+                                        if let idx = model.config.toolboxItems.firstIndex(where: { $0.id == snapshot.id }) {
+                                            model.config.toolboxItems[idx] = updated
+                                        }
                                     }
+                                )
+                                ToolboxGlassRow(
+                                    item: itemBinding,
+                                    canDrag: canReorder
+                                )
+                                .conditionalReorderDrag(
+                                    enabled: canReorder,
+                                    item: snapshot,
+                                    items: $model.config.toolboxItems,
+                                    draggedID: $draggedToolboxID,
+                                    canReorderPair: { source, target in
+                                        let sDesc = ToolboxCatalog.descriptor(for: source.key)
+                                        let tDesc = ToolboxCatalog.descriptor(for: target.key)
+                                        if sDesc?.group == .openInApp && tDesc?.group == .openInApp {
+                                            return (sDesc.map { isInstalledApp($0) } ?? false) == (tDesc.map { isInstalledApp($0) } ?? false)
+                                        }
+                                        return true
+                                    }
+                                )
+
+                                if snapshot.id != lastVisibleID {
+                                    Rectangle()
+                                        .fill(UI.hairline)
+                                        .frame(height: 0.7)
+                                        .padding(.leading, 56)
                                 }
                             }
                         }
@@ -290,49 +346,14 @@ struct ToolboxPage: View {
 
     private var filterBar: some View {
         let lang = model.config.language
-        return HStack(spacing: 5) {
-            ForEach(ToolboxFilter.allCases) { filter in
-                let isSelected = selectedFilter == filter
-                Button {
-                    withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
-                        selectedFilter = filter
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: filter.symbol)
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text(filter.title(lang: lang))
-                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                            .lineLimit(1)
-                        Text("\(countForFilter(filter))")
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .foregroundStyle(isSelected ? Color.white.opacity(0.92) : UI.tertiary)
-                            .lineLimit(1)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(isSelected ? .white : UI.text.opacity(0.88))
-                    .padding(.horizontal, 9)
-                    .frame(height: 30)
-                    .background(
-                        Group {
-                            if isSelected {
-                                Capsule().fill(
-                                    LinearGradient(colors: [UI.accent, UI.accentCyan], startPoint: .topLeading, endPoint: .bottomTrailing)
-                                )
-                            } else {
-                                Capsule().fill(UI.glassCardFill)
-                            }
-                        }
-                    )
-                    .overlay(
-                        Capsule().strokeBorder(
-                            isSelected ? Color.white.opacity(0.28) : UI.glassStrokeBottom,
-                            lineWidth: 0.8
-                        )
-                    )
-                }
-                .buttonStyle(.plain)
-            }
+        return HStack(spacing: 8) {
+            LiquidGlassFilterTabBar(
+                options: ToolboxFilter.allCases,
+                selection: $selectedFilter,
+                title: { $0.title(lang: lang) },
+                symbol: { $0.symbol },
+                count: { countForFilter($0) }
+            )
 
             Spacer(minLength: 6)
 
