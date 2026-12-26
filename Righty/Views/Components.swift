@@ -18,7 +18,7 @@ struct LiquidGlassCanvasBackground: View {
                 #if compiler(>=6.2)
                 if #available(macOS 26.0, *) {
                     NativeLiquidGlassSurface(
-                        style: t < 0.55 ? .clear : .regular,
+                        style: .regular,
                         tintColor: UI.glassTintNSColor(frost: t, colorScheme: colorScheme),
                         cornerRadius: 16
                     )

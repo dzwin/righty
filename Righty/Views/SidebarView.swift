@@ -87,7 +87,7 @@ struct SidebarView: View {
                 }
                 .ignoresSafeArea()
             } else {
-                UI.sidebarOverlayFill(frost: glassFrostiness, colorScheme: colorScheme)
+                UI.sidebarOverlayFill(frost: glassFrostiness, backdropBlur: glassBackdropBlur, colorScheme: colorScheme)
                     .ignoresSafeArea()
             }
         }

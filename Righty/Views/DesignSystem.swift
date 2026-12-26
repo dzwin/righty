@@ -138,8 +138,14 @@ enum UI {
         return Color(red: 0.93, green: 0.95, blue: 0.985, opacity: 0.04 + t * 0.78)
     }
 
-    static func sidebarOverlayFill(frost: Double, colorScheme: ColorScheme) -> Color {
+    static func sidebarOverlayFill(frost: Double, backdropBlur: Bool = true, colorScheme: ColorScheme) -> Color {
         let t = clampedFrost(frost)
+        if backdropBlur {
+            if colorScheme == .dark {
+                return Color(red: 0.02, green: 0.03, blue: 0.05, opacity: 0.14 + t * 0.12)
+            }
+            return Color(red: 0.86, green: 0.90, blue: 0.96, opacity: 0.14 + t * 0.14)
+        }
         if colorScheme == .dark {
             return Color(red: 0.02, green: 0.03, blue: 0.05, opacity: 0.24 + t * 0.12)
         }
@@ -156,17 +162,17 @@ enum UI {
     static func glassTintNSColor(frost: Double, colorScheme: ColorScheme) -> NSColor {
         let t = clampedFrost(frost)
         if colorScheme == .dark {
-            return NSColor(srgbRed: 0.06, green: 0.075, blue: 0.105, alpha: 0.14 + t * 0.68)
+            return NSColor(srgbRed: 0.06, green: 0.075, blue: 0.11, alpha: 0.04 + t * 0.72)
         }
-        return NSColor(srgbRed: 0.96, green: 0.97, blue: 0.995, alpha: 0.24 + t * 0.66)
+        return NSColor(srgbRed: 0.96, green: 0.97, blue: 0.995, alpha: 0.08 + t * 0.72)
     }
 
     static func nativeGlassOverlayFill(frost: Double, colorScheme: ColorScheme) -> Color {
         let t = clampedFrost(frost)
         if colorScheme == .dark {
-            return Color(red: 0.075, green: 0.085, blue: 0.115, opacity: t * 0.36)
+            return Color(red: 0.075, green: 0.085, blue: 0.115, opacity: t * 0.44)
         }
-        return Color(red: 0.955, green: 0.968, blue: 0.992, opacity: 0.06 + t * 0.38)
+        return Color(red: 0.955, green: 0.968, blue: 0.992, opacity: t * 0.48)
     }
 
     static func cardFill(frost: Double, elevated: Bool, backdropBlur: Bool = false, colorScheme: ColorScheme) -> Color {
@@ -180,11 +186,11 @@ enum UI {
             return Color(white: 1.0, opacity: min(0.98, base + t * 0.24))
         }
         if colorScheme == .dark {
-            let base = elevated ? 0.24 : 0.18
-            return Color(red: 0.15, green: 0.17, blue: 0.21, opacity: min(0.94, base + t * 0.68))
+            let base = elevated ? 0.22 : 0.16
+            return Color(red: 0.15, green: 0.17, blue: 0.21, opacity: min(0.94, base + t * 0.70))
         }
-        let base = elevated ? 0.32 : 0.24
-        return Color(white: 1.0, opacity: min(0.95, base + t * 0.66))
+        let base = elevated ? 0.28 : 0.22
+        return Color(white: 1.0, opacity: min(0.95, base + t * 0.68))
     }
 
     static func specularOpacity(frost: Double, colorScheme: ColorScheme) -> Double {
