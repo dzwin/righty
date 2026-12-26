@@ -45,6 +45,7 @@ struct RightyCoreTests {
         run("MenuModelBuilder prioritizeInstalledApps stable ordering") { try testPrioritizeInstalledAppsOrdering() }
         run("MenuModelBuilder context-aware menu filtering") { try testContextAwareMenuFiltering() }
         run("Shell cancellation and progress percentage parsing") { try testShellCancellationAndProgressParsing() }
+        run("Shell staging registry and quit cleanup") { try testStagingRegistryAndQuitCleanup() }
 
         print("\nSummary: \(passed) passed, \(failed) failed")
         if failed > 0 {
@@ -1410,5 +1411,48 @@ struct RightyCoreTests {
         try expectEqual(fileDone.wait(timeout: .now() + 3.0), .success, "取消流式任务应在 3s 内返回")
         try expectEqual(fileResult?.cancelled, true, "流式任务取消后 cancelled 应为 true")
         try expect(!ConfigStore.entryExists(atPath: outFile.path), "流式任务取消后必须清理输出文件")
+    }
+
+    // MARK: - 35. 临时目录登记、只读嵌套强制清理与退出回收
+
+    private static func testStagingRegistryAndQuitCleanup() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-staging-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { Shell.removePathForcefully(base) }
+
+        // 35a. 含 0555 只读子目录和 .tmp 文件的暂存目录必须被 cleanupStagingURLs 彻底清空
+        let staging1 = base.appendingPathComponent(".righty-archive-1", isDirectory: true)
+        let readOnlySub = staging1.appendingPathComponent("ro", isDirectory: true)
+        try fm.createDirectory(at: readOnlySub, withIntermediateDirectories: true)
+        try Data("partial".utf8).write(to: readOnlySub.appendingPathComponent("chunk.tmp"))
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readOnlySub.path)
+
+        let task1 = UUID()
+        defer { Shell.clearCancellation(taskID: task1) }
+        Shell.registerStagingURL(staging1, for: task1)
+        Shell.cleanupStagingURLs(for: task1)
+        try expect(!ConfigStore.entryExists(atPath: staging1.path), "cleanupStagingURLs 应彻底清理含只读子目录的暂存目录")
+
+        // 35b. terminateAllActiveProcesses 应同步终止活跃进程并删除其暂存目录
+        let staging2 = base.appendingPathComponent(".righty-archive-2", isDirectory: true)
+        try fm.createDirectory(at: staging2, withIntermediateDirectories: true)
+        try Data("wip".utf8).write(to: staging2.appendingPathComponent("archive.7z.tmp"))
+
+        let task2 = UUID()
+        defer { Shell.clearCancellation(taskID: task2) }
+        Shell.registerStagingURL(staging2, for: task2)
+
+        var sleepRes: ShellResult?
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            sleepRes = Shell.run("/bin/sleep", ["10"], timeout: 20, taskID: task2)
+            done.signal()
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+        Shell.terminateAllActiveProcesses()
+        try expectEqual(done.wait(timeout: .now() + 3.0), .success, "退出清理应在 3s 内终止活跃子进程")
+        try expectEqual(sleepRes?.cancelled, true, "退出清理应标记任务为 cancelled")
+        try expect(!ConfigStore.entryExists(atPath: staging2.path), "退出清理应同步删除全部暂存废料")
     }
 }

@@ -10,8 +10,11 @@ struct BackgroundTaskItem: Identifiable, Equatable {
     let id: UUID
     let label: String
     let detail: String
+    let systemImage: String
     let startedAt: Date
     var progressPercent: Int?
+    var writtenBytes: Int64 = 0
+    var isCancelling: Bool = false
 }
 
 final class AppModel: ObservableObject {
@@ -77,6 +80,8 @@ final class AppModel: ObservableObject {
     private var postingConfigChangedCount = 0
     private var pendingActiveRefreshWorkItem: DispatchWorkItem?
     private var lastDynamicAssetRefreshAt: Date = Date()
+    private let stagingMonitorLock = NSLock()
+    private var taskStagingDirs: [UUID: URL] = [:]
 
     init() {
         let loadedResult = ConfigStore.loadWithStatus()
@@ -170,13 +175,67 @@ final class AppModel: ObservableObject {
         postConfigChangedNotification()
     }
 
-    func beginBackgroundTask(_ label: String, detail: String = "") -> UUID {
+    func beginBackgroundTask(_ label: String, detail: String = "", systemImage: String = "archivebox.fill") -> UUID {
         let id = UUID()
-        let item = BackgroundTaskItem(id: id, label: label, detail: detail, startedAt: Date(), progressPercent: nil)
+        let item = BackgroundTaskItem(id: id, label: label, detail: detail, systemImage: systemImage, startedAt: Date(), progressPercent: nil)
         DispatchQueue.main.async {
             self.activeBackgroundTasks.append(item)
         }
         return id
+    }
+
+    func setBackgroundTaskStagingDir(_ id: UUID?, url: URL?) {
+        guard let id else { return }
+        stagingMonitorLock.lock()
+        if let url {
+            taskStagingDirs[id] = url
+        } else {
+            taskStagingDirs.removeValue(forKey: id)
+        }
+        stagingMonitorLock.unlock()
+    }
+
+    func refreshBackgroundTaskWrittenBytes() {
+        stagingMonitorLock.lock()
+        let snapshot = taskStagingDirs
+        stagingMonitorLock.unlock()
+        guard !snapshot.isEmpty else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var updates: [UUID: Int64] = [:]
+            let fm = FileManager.default
+            for (id, dir) in snapshot {
+                var total: Int64 = 0
+                if let enumerator = fm.enumerator(
+                    at: dir,
+                    includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                    options: [],
+                    errorHandler: { _, _ in true }
+                ) {
+                    for case let fileURL as URL in enumerator {
+                        if let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                           vals.isRegularFile == true,
+                           let sz = vals.fileSize {
+                            total += Int64(sz)
+                        }
+                    }
+                }
+                updates[id] = total
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                var next = self.activeBackgroundTasks
+                var changed = false
+                for idx in next.indices {
+                    if let bytes = updates[next[idx].id], next[idx].writtenBytes != bytes {
+                        next[idx].writtenBytes = bytes
+                        changed = true
+                    }
+                }
+                if changed {
+                    self.activeBackgroundTasks = next
+                }
+            }
+        }
     }
 
     func updateBackgroundTaskProgress(_ id: UUID, percent: Int) {
@@ -189,6 +248,8 @@ final class AppModel: ObservableObject {
     }
 
     func endBackgroundTask(_ id: UUID) {
+        setBackgroundTaskStagingDir(id, url: nil)
+        Shell.cleanupStagingURLs(for: id)
         Shell.clearCancellation(taskID: id)
         DispatchQueue.main.async {
             self.activeBackgroundTasks.removeAll { $0.id == id }
@@ -196,6 +257,11 @@ final class AppModel: ObservableObject {
     }
 
     func cancelBackgroundTask(_ id: UUID) {
+        DispatchQueue.main.async {
+            if let idx = self.activeBackgroundTasks.firstIndex(where: { $0.id == id }) {
+                self.activeBackgroundTasks[idx].isCancelling = true
+            }
+        }
         Shell.cancel(taskID: id)
         let lang = config.language
         let snapshot = config
@@ -204,7 +270,7 @@ final class AppModel: ObservableObject {
         } ?? ""
         AppLog.writeAsync("取消后台任务: id=\(id.uuidString) name=\(name)")
         showHUD(
-            L10n.t("已取消后台任务", "Task Cancelled", lang: lang),
+            L10n.t("已取消并清理临时文件", "Cancelled & Cleaned Up", lang: lang),
             systemImage: "xmark.circle.fill",
             style: .warning,
             snapshot: snapshot
@@ -214,6 +280,11 @@ final class AppModel: ObservableObject {
     func cancelAllBackgroundTasks() {
         let ids = activeBackgroundTasks.map(\.id)
         guard !ids.isEmpty else { return }
+        DispatchQueue.main.async {
+            for idx in self.activeBackgroundTasks.indices {
+                self.activeBackgroundTasks[idx].isCancelling = true
+            }
+        }
         for id in ids {
             Shell.cancel(taskID: id)
         }
@@ -221,7 +292,7 @@ final class AppModel: ObservableObject {
         let snapshot = config
         AppLog.writeAsync("取消全部后台任务: count=\(ids.count)")
         showHUD(
-            L10n.t("已取消 \(ids.count) 项后台任务", "Cancelled \(ids.count) Task(s)", lang: lang),
+            L10n.t("已取消 \(ids.count) 项任务并清理临时文件", "Cancelled \(ids.count) Task(s) & Cleaned Up", lang: lang),
             systemImage: "xmark.circle.fill",
             style: .warning,
             snapshot: snapshot
@@ -682,8 +753,7 @@ final class AppModel: ObservableObject {
         }()
         func runTracked(_ zh: String, _ en: String, hudIcon: String, _ work: (UUID) -> Void) {
             let label = L10n.t(zh, en, lang: lang)
-            let token = beginBackgroundTask(label, detail: detailSummary)
-            showHUD(label, systemImage: hudIcon, style: .progress, duration: 2.0, snapshot: snapshot)
+            let token = beginBackgroundTask(label, detail: detailSummary, systemImage: hudIcon)
             defer { endBackgroundTask(token) }
             work(token)
         }
@@ -699,8 +769,8 @@ final class AppModel: ObservableObject {
         case "addCommonDir": addCommonDirectory(command, snapshot: snapshot)
         case "permanentDelete": confirmAndDelete(command, snapshot: snapshot)
         case "grantWrite":
-            runTracked("正在授予写入权限…", "Granting write permission…", hudIcon: "lock.open.fill") { _ in
-                grantWritePermission(command, snapshot: snapshot)
+            runTracked("正在授予写入权限…", "Granting write permission…", hudIcon: "lock.open.fill") { taskID in
+                grantWritePermission(command, snapshot: snapshot, taskID: taskID)
             }
         case "toggleLock": toggleLock(command, snapshot: snapshot)
         case "toggleFileExtension": toggleFileExtensions(command, snapshot: snapshot)
@@ -713,32 +783,32 @@ final class AppModel: ObservableObject {
         case "fixGarbledFilename": fixGarbledFilenames(command, snapshot: snapshot)
         case "generateQRCode": showQRCode(command, snapshot: snapshot)
         case "convertWebP":
-            runTracked("正在转为 WebP…", "Converting to WebP…", hudIcon: "photo.on.rectangle.angled") { _ in
-                convertImages(to: "webp", command: command, snapshot: snapshot)
+            runTracked("正在转为 WebP…", "Converting to WebP…", hudIcon: "photo.on.rectangle.angled") { taskID in
+                convertImages(to: "webp", command: command, snapshot: snapshot, taskID: taskID)
             }
         case "convertHEIC":
-            runTracked("正在转为 HEIC…", "Converting to HEIC…", hudIcon: "photo.on.rectangle.angled") { _ in
-                convertImages(to: "heic", command: command, snapshot: snapshot)
+            runTracked("正在转为 HEIC…", "Converting to HEIC…", hudIcon: "photo.on.rectangle.angled") { taskID in
+                convertImages(to: "heic", command: command, snapshot: snapshot, taskID: taskID)
             }
         case "convertJPG":
-            runTracked("正在转为 JPG…", "Converting to JPG…", hudIcon: "photo.on.rectangle.angled") { _ in
-                convertImages(to: "jpg", command: command, snapshot: snapshot)
+            runTracked("正在转为 JPG…", "Converting to JPG…", hudIcon: "photo.on.rectangle.angled") { taskID in
+                convertImages(to: "jpg", command: command, snapshot: snapshot, taskID: taskID)
             }
         case "convertPNG":
-            runTracked("正在转为 PNG…", "Converting to PNG…", hudIcon: "photo.on.rectangle.angled") { _ in
-                convertImages(to: "png", command: command, snapshot: snapshot)
+            runTracked("正在转为 PNG…", "Converting to PNG…", hudIcon: "photo.on.rectangle.angled") { taskID in
+                convertImages(to: "png", command: command, snapshot: snapshot, taskID: taskID)
             }
         case "convertICNS":
-            runTracked("正在生成 ICNS…", "Generating ICNS…", hudIcon: "app.badge") { _ in
-                convertImages(to: "icns", command: command, snapshot: snapshot)
+            runTracked("正在生成 ICNS…", "Generating ICNS…", hudIcon: "app.badge") { taskID in
+                convertImages(to: "icns", command: command, snapshot: snapshot, taskID: taskID)
             }
         case "convertMacIconset":
-            runTracked("正在生成 Mac 图标集…", "Generating Mac iconset…", hudIcon: "square.grid.2x2") { _ in
-                convertImages(to: "iconset", command: command, snapshot: snapshot)
+            runTracked("正在生成 Mac 图标集…", "Generating Mac iconset…", hudIcon: "square.grid.2x2") { taskID in
+                convertImages(to: "iconset", command: command, snapshot: snapshot, taskID: taskID)
             }
         case "convertIOSIconset":
-            runTracked("正在生成 iOS 图标集…", "Generating iOS iconset…", hudIcon: "square.grid.3x3") { _ in
-                convertImages(to: "appiconset", command: command, snapshot: snapshot)
+            runTracked("正在生成 iOS 图标集…", "Generating iOS iconset…", hudIcon: "square.grid.3x3") { taskID in
+                convertImages(to: "appiconset", command: command, snapshot: snapshot, taskID: taskID)
             }
         case "terminal": openTerminal(command, snapshot: snapshot)
         case "compressZip":

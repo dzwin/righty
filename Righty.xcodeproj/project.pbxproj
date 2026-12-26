@@ -128,6 +128,7 @@
 		C147AB48F85A6C71633AC0D6 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = B439A8BB6368069EBDCC94C3 /* AppIcon.icns */; };
 		C1E2F70F5B673D87C8B33B3A /* ui_add_common.png in Resources */ = {isa = PBXBuildFile; fileRef = 0DA1A770AA799CA7EDC25CBB /* ui_add_common.png */; };
 		C4F0B2171427C81D7AF1C009 /* MenuModelBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = E297679969025FD2008EE1D3 /* MenuModelBuilder.swift */; };
+		C52DE292AC20692A160F4192 /* TaskProgressWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66DAD5AE9CBFB13E8B196BCD /* TaskProgressWindow.swift */; };
 		C6105501D684AA372FB3B757 /* ArchiveSecurity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C35C8487B89E6F4B879108C /* ArchiveSecurity.swift */; };
 		CD93346A88FEE61672E74599 /* QRCodeWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93BBC97BB227D18129BB7B2A /* QRCodeWindow.swift */; };
 		D68E37D2F79547018997FA7B /* ArchiveSecurity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C35C8487B89E6F4B879108C /* ArchiveSecurity.swift */; };
@@ -249,6 +250,7 @@
 		65BBA3A17E3FA14122F16271 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		65F67C6EFC1A5AE727D808C6 /* ui_tool_compressZipDelete.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = ui_tool_compressZipDelete.png; sourceTree = "<group>"; };
 		663BA49FD83B2A34B62CFBCD /* ui_tool_shortcutDesktop.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = ui_tool_shortcutDesktop.png; sourceTree = "<group>"; };
+		66DAD5AE9CBFB13E8B196BCD /* TaskProgressWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskProgressWindow.swift; sourceTree = "<group>"; };
 		674562F11828140483F4D522 /* FileCreationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileCreationService.swift; sourceTree = "<group>"; };
 		6B91FAF5CF504CCC4310C979 /* ui_tool_openEmacs.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = ui_tool_openEmacs.png; sourceTree = "<group>"; };
 		6D14C1AF92496F2B74988D41 /* Blank.rtf */ = {isa = PBXFileReference; lastKnownFileType = text.rtf; path = Blank.rtf; sourceTree = "<group>"; };
@@ -490,6 +492,7 @@
 				5EA1058520E4428A2D36FC03 /* FileOperationsService.swift */,
 				75A2150DEFFDCFF1D0EC76E6 /* ImageConversionService.swift */,
 				93BBC97BB227D18129BB7B2A /* QRCodeWindow.swift */,
+				66DAD5AE9CBFB13E8B196BCD /* TaskProgressWindow.swift */,
 				980B760421E9BF0654601D50 /* TerminalLauncherService.swift */,
 				96A2D1E4227E1CDD73E8E13A /* UpdateChecker.swift */,
 			);
@@ -815,6 +818,7 @@
 				8B4704DB56DC031C83B3C1F5 /* SendToPage.swift in Sources */,
 				7291F65628F08CC0EFD215AE /* ShellRunner.swift in Sources */,
 				0BC11985B5BDCA626953FF4B /* SidebarView.swift in Sources */,
+				C52DE292AC20692A160F4192 /* TaskProgressWindow.swift in Sources */,
 				E52941D93A42F0E46738F939 /* TerminalLauncherService.swift in Sources */,
 				8D14D8477AED1ECA375DBA38 /* Toolbox.swift in Sources */,
 				5F71082A3721F9F995FB6201 /* ToolboxPage.swift in Sources */,

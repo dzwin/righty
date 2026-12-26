@@ -6,7 +6,7 @@ import ImageIO
 // 图片与图标集转换服务
 
 extension AppModel {
-    func convertImages(to format: String, command: PendingCommand, snapshot: RightyConfig) {
+    func convertImages(to format: String, command: PendingCommand, snapshot: RightyConfig, taskID: UUID? = nil) {
         let lang = snapshot.language
         let images = selectedURLs(command).filter { ToolboxCatalog.isImageURL($0) }
         guard !images.isEmpty else {
@@ -24,7 +24,8 @@ extension AppModel {
             return
         }
         var failures: [String] = []
-        for source in images {
+        for (idx, source) in images.enumerated() {
+            if Shell.isCancelled(taskID: taskID) { return }
             let parent = source.deletingLastPathComponent()
             let base = source.deletingPathExtension().lastPathComponent
             do {
@@ -32,10 +33,10 @@ extension AppModel {
                 switch format {
                 case "webp":
                     output = uniqueURL(in: parent, name: base + ".webp", isDirectory: false)
-                    try convertWithCWEBP(source, destination: output)
+                    try convertWithCWEBP(source, destination: output, taskID: taskID)
                 case "icns":
                     output = uniqueURL(in: parent, name: base + ".icns", isDirectory: false)
-                    try convertToICNS(source, destination: output)
+                    try convertToICNS(source, destination: output, taskID: taskID)
                 case "iconset":
                     output = uniqueURL(in: parent, name: base + ".iconset", isDirectory: true)
                     try convertToMacIconset(source, destination: output)
@@ -46,10 +47,16 @@ extension AppModel {
                     let ext = format == "jpg" ? "jpg" : format
                     let sipsFormat = format == "jpg" ? "jpeg" : format
                     output = uniqueURL(in: parent, name: base + "." + ext, isDirectory: false)
-                    try convertWithSips(source, format: sipsFormat, destination: output)
+                    try convertWithSips(source, format: sipsFormat, destination: output, taskID: taskID)
                 }
                 AppLog.write("图片转换: \(source.path) -> \(output.path)")
+                if let taskID {
+                    updateBackgroundTaskProgress(taskID, percent: Int(Double(idx + 1) / Double(images.count) * 100))
+                }
             } catch {
+                if (error as NSError).code == 999 || Shell.isCancelled(taskID: taskID) {
+                    return
+                }
                 AppLog.write("图片转换失败: \(source.path) \(error.localizedDescription)")
                 failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
             }
@@ -77,7 +84,7 @@ extension AppModel {
         return tools.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
     }
 
-    private func convertWithSips(_ source: URL, format: String, destination: URL, pixelSize: Int? = nil) throws {
+    private func convertWithSips(_ source: URL, format: String, destination: URL, pixelSize: Int? = nil, taskID: UUID? = nil) throws {
         var args = ["-s", "format", format]
         if format == "jpeg" {
             args += ["-s", "formatOptions", "90"]
@@ -86,7 +93,11 @@ extension AppModel {
             args += ["-z", "\(pixelSize)", "\(pixelSize)"]
         }
         args += [source.path, "--out", destination.path]
-        let result = Shell.run("/usr/bin/sips", args, timeout: 60)
+        let result = Shell.run("/usr/bin/sips", args, timeout: 60, taskID: taskID)
+        if result.cancelled || Shell.isCancelled(taskID: taskID) {
+            try? FileManager.default.removeItem(at: destination)
+            throw NSError(domain: "Righty", code: 999, userInfo: [NSLocalizedDescriptionKey: "Cancelled"])
+        }
         guard result.status == 0, FileManager.default.fileExists(atPath: destination.path) else {
             try? FileManager.default.removeItem(at: destination)
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -94,7 +105,7 @@ extension AppModel {
         }
     }
 
-    private func convertWithCWEBP(_ source: URL, destination: URL) throws {
+    private func convertWithCWEBP(_ source: URL, destination: URL, taskID: UUID? = nil) throws {
         guard let tool = Self.findCWEBPTool() else {
             throw convertError("cwebp not installed (brew install webp)")
         }
@@ -104,16 +115,24 @@ extension AppModel {
         var inputURL = source
         var tempPNG: URL?
         defer {
-            if let tempPNG { try? FileManager.default.removeItem(at: tempPNG) }
+            if let tempPNG {
+                Shell.unregisterStagingURL(tempPNG, for: taskID)
+                try? FileManager.default.removeItem(at: tempPNG)
+            }
         }
         if !nativeSupported.contains(ext) {
             let tmp = FileManager.default.temporaryDirectory
                 .appendingPathComponent("righty-webp-\(UUID().uuidString).png")
-            try convertWithSips(source, format: "png", destination: tmp)
-            inputURL = tmp
+            Shell.registerStagingURL(tmp, for: taskID)
             tempPNG = tmp
+            try convertWithSips(source, format: "png", destination: tmp, taskID: taskID)
+            inputURL = tmp
         }
-        let result = Shell.run(tool, ["-q", "88", inputURL.path, "-quiet", "-o", destination.path], timeout: 60)
+        let result = Shell.run(tool, ["-q", "88", inputURL.path, "-quiet", "-o", destination.path], timeout: 60, taskID: taskID)
+        if result.cancelled || Shell.isCancelled(taskID: taskID) {
+            try? FileManager.default.removeItem(at: destination)
+            throw NSError(domain: "Righty", code: 999, userInfo: [NSLocalizedDescriptionKey: "Cancelled"])
+        }
         guard result.status == 0, FileManager.default.fileExists(atPath: destination.path) else {
             try? FileManager.default.removeItem(at: destination)
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -198,13 +217,22 @@ extension AppModel {
         }
     }
 
-    private func convertToICNS(_ source: URL, destination: URL) throws {
+    private func convertToICNS(_ source: URL, destination: URL, taskID: UUID? = nil) throws {
         let fm = FileManager.default
         let temp = fm.temporaryDirectory.appendingPathComponent("righty-\(UUID().uuidString).iconset", isDirectory: true)
-        defer { try? fm.removeItem(at: temp) }
+        Shell.registerStagingURL(temp, for: taskID)
+        defer {
+            Shell.unregisterStagingURL(temp, for: taskID)
+            try? fm.removeItem(at: temp)
+        }
         try writeIconset(source, to: temp)
-        let result = Shell.run("/usr/bin/iconutil", ["-c", "icns", temp.path, "-o", destination.path], timeout: 60)
+        let result = Shell.run("/usr/bin/iconutil", ["-c", "icns", temp.path, "-o", destination.path], timeout: 60, taskID: taskID)
+        if result.cancelled || Shell.isCancelled(taskID: taskID) {
+            try? fm.removeItem(at: destination)
+            throw NSError(domain: "Righty", code: 999, userInfo: [NSLocalizedDescriptionKey: "Cancelled"])
+        }
         guard result.status == 0, fm.fileExists(atPath: destination.path) else {
+            try? fm.removeItem(at: destination)
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             throw convertError(output.isEmpty ? "iconutil failed" : output)
         }

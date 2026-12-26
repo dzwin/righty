@@ -67,6 +67,14 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             .sink { [weak self] tasks in
                 guard let self else { return }
                 self.updateStatusItemAppearance(activeTasks: tasks)
+                TaskProgressWindowPresenter.shared.update(
+                    tasks: tasks,
+                    appearance: self.currentAppearanceMode,
+                    language: self.model.config.language,
+                    onCancel: { [weak self] id in self?.model.cancelBackgroundTask(id) },
+                    onCancelAll: { [weak self] in self?.model.cancelAllBackgroundTasks() },
+                    onRefreshStagingSizes: { [weak self] in self?.model.refreshBackgroundTaskWrittenBytes() }
+                )
                 if !self.isStatusMenuOpen {
                     self.rebuildStatusMenu()
                 }
@@ -142,6 +150,7 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         mainWindow?.appearance = target
         QRCodeWindowPresenter.shared.applyAppearance(mode)
         FileInfoWindowPresenter.shared.applyAppearance(mode)
+        TaskProgressWindowPresenter.shared.applyAppearance(mode)
     }
 
     private func applyLanguage(_ lang: AppLanguage) {
@@ -151,6 +160,7 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         updateStatusItemAppearance(activeTasks: model.activeBackgroundTasks)
         FileInfoWindowPresenter.shared.applyLanguage(lang)
         QRCodeWindowPresenter.shared.applyLanguage(lang)
+        TaskProgressWindowPresenter.shared.applyLanguage(lang)
     }
 
     private func updateStatusItemAppearance(activeTasks: [BackgroundTaskItem]) {
@@ -292,8 +302,13 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             for task in model.activeBackgroundTasks {
                 let detailSuffix = task.detail.isEmpty ? "" : "（\(task.detail)）"
                 let progressSuffix: String
-                if let pct = task.progressPercent {
-                    progressSuffix = " · \(pct)%"
+                if task.isCancelling {
+                    progressSuffix = L10n.t(" · 正在清理…", " · Cleaning up…", lang: lang)
+                } else if let pct = task.progressPercent {
+                    let sizeSuffix = task.writtenBytes > 0 ? " · \(ByteCountFormatter.string(fromByteCount: task.writtenBytes, countStyle: .file))" : ""
+                    progressSuffix = " · \(pct)%\(sizeSuffix)"
+                } else if task.writtenBytes > 0 {
+                    progressSuffix = " · \(ByteCountFormatter.string(fromByteCount: task.writtenBytes, countStyle: .file)) · \(formattedElapsed(since: task.startedAt))"
                 } else {
                     progressSuffix = " · \(formattedElapsed(since: task.startedAt))"
                 }
@@ -315,6 +330,7 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
                 let cancelItem = NSMenuItem(title: cancelTitle, action: #selector(cancelSingleTaskAction(_:)), keyEquivalent: "")
                 cancelItem.target = self
                 cancelItem.representedObject = task.id
+                cancelItem.isEnabled = !task.isCancelling
                 menu.addItem(cancelItem)
             }
             if model.activeBackgroundTasks.count >= 2 {

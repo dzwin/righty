@@ -26,7 +26,54 @@ enum Shell {
     private static let maxCapturedBytes = 4 * 1024 * 1024
     private static let registryLock = NSLock()
     private static var activeProcesses: [UUID: [Process]] = [:]
+    private static var activeStagingURLs: [UUID: [URL]] = [:]
     private static var cancelledTaskIDs: Set<UUID> = []
+
+    static func registerStagingURL(_ url: URL, for taskID: UUID?) {
+        guard let taskID else { return }
+        registryLock.lock()
+        var list = activeStagingURLs[taskID] ?? []
+        if !list.contains(url) {
+            list.append(url)
+            activeStagingURLs[taskID] = list
+        }
+        registryLock.unlock()
+    }
+
+    static func unregisterStagingURL(_ url: URL, for taskID: UUID?) {
+        guard let taskID else { return }
+        registryLock.lock()
+        if var list = activeStagingURLs[taskID] {
+            list.removeAll { $0 == url }
+            if list.isEmpty {
+                activeStagingURLs.removeValue(forKey: taskID)
+            } else {
+                activeStagingURLs[taskID] = list
+            }
+        }
+        registryLock.unlock()
+    }
+
+    static func removePathForcefully(_ url: URL) {
+        let fm = FileManager.default
+        guard ConfigStore.entryExists(atPath: url.path) else { return }
+        do {
+            try fm.removeItem(at: url)
+        } catch {
+            // 压缩包内可能包含 0555/0444 只读目录导致首次删除失败，补写权限后二次清理
+            _ = Shell.run("/bin/chmod", ["-R", "u+rwx", "--", url.path], timeout: 15)
+            try? fm.removeItem(at: url)
+        }
+    }
+
+    static func cleanupStagingURLs(for taskID: UUID) {
+        registryLock.lock()
+        let urls = activeStagingURLs.removeValue(forKey: taskID) ?? []
+        registryLock.unlock()
+        for url in urls {
+            removePathForcefully(url)
+        }
+    }
 
     static func isCancelled(taskID: UUID?) -> Bool {
         guard let taskID else { return false }
@@ -50,30 +97,39 @@ enum Shell {
         registryLock.unlock()
     }
 
-    // 退出前清理全部仍在运行的子进程，避免留下孤儿 7zz / ditto / zip
+    // 退出前清理全部仍在运行的子进程与临时目录，避免留下孤儿进程和半成品废料
     static func terminateAllActiveProcesses() {
         registryLock.lock()
         let targets = activeProcesses.values.flatMap { $0 }
         for key in activeProcesses.keys {
             cancelledTaskIDs.insert(key)
         }
+        for key in activeStagingURLs.keys {
+            cancelledTaskIDs.insert(key)
+        }
+        let stagingToClean = activeStagingURLs.values.flatMap { $0 }
+        activeStagingURLs.removeAll()
         registryLock.unlock()
-        guard !targets.isEmpty else { return }
-        for proc in targets where proc.isRunning {
-            proc.terminate()
-        }
-        let deadline = Date().addingTimeInterval(0.25)
-        while Date() < deadline {
-            if targets.allSatisfy({ !$0.isRunning }) {
-                return
+        if !targets.isEmpty {
+            for proc in targets where proc.isRunning {
+                proc.terminate()
             }
-            usleep(20_000)
-        }
-        for proc in targets where proc.isRunning {
-            let pid = proc.processIdentifier
-            if pid > 0 {
-                kill(pid, SIGKILL)
+            let deadline = Date().addingTimeInterval(0.25)
+            while Date() < deadline {
+                if targets.allSatisfy({ !$0.isRunning }) {
+                    break
+                }
+                usleep(20_000)
             }
+            for proc in targets where proc.isRunning {
+                let pid = proc.processIdentifier
+                if pid > 0 {
+                    kill(pid, SIGKILL)
+                }
+            }
+        }
+        for url in stagingToClean {
+            removePathForcefully(url)
         }
     }
 

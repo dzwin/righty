@@ -578,17 +578,22 @@ extension AppModel {
         }
     }
 
-    func grantWritePermission(_ command: PendingCommand, snapshot: RightyConfig) {
+    func grantWritePermission(_ command: PendingCommand, snapshot: RightyConfig, taskID: UUID? = nil) {
         let lang = snapshot.language
         let urls = selectedURLs(command)
         guard !urls.isEmpty else { return }
         var failures: [String] = []
-        for url in urls {
-            let result = Shell.run("/bin/chmod", ["-R", "u+w", "--", url.path], timeout: 60, lang: lang)
+        for (idx, url) in urls.enumerated() {
+            if Shell.isCancelled(taskID: taskID) { return }
+            let result = Shell.run("/bin/chmod", ["-R", "u+w", "--", url.path], timeout: 60, lang: lang, taskID: taskID)
+            if result.cancelled || Shell.isCancelled(taskID: taskID) { return }
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.write("授予写权限: \(url.path) status=\(result.status) out=\(output)")
             if result.status != 0 {
                 failures.append("\(url.lastPathComponent)：\(output.isEmpty ? L10n.t("权限不足", "Permission denied", lang: lang) : output)")
+            }
+            if let taskID, urls.count > 1 {
+                updateBackgroundTaskProgress(taskID, percent: Int(Double(idx + 1) / Double(urls.count) * 100))
             }
         }
         if !failures.isEmpty {

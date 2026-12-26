@@ -32,14 +32,18 @@ extension AppModel {
 
     private static let archiveCommandTimeout: TimeInterval = 3600
 
-    private static func makeTempArchiveURL(in parent: URL, ext: String) -> URL {
-        parent.appendingPathComponent(".righty-tmp-\(UUID().uuidString).\(ext)")
+    private func makeArchiveStagingDir(in parent: URL, taskID: UUID?) throws -> URL {
+        let dir = parent.appendingPathComponent(".righty-archive-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        Shell.registerStagingURL(dir, for: taskID)
+        setBackgroundTaskStagingDir(taskID, url: dir)
+        return dir
     }
 
-    private static func cleanupTempArchive(_ url: URL) {
-        let fm = FileManager.default
-        try? fm.removeItem(at: url)
-        try? fm.removeItem(atPath: url.path + ".tmp")
+    private func finishArchiveStagingDir(_ dir: URL, taskID: UUID?) {
+        setBackgroundTaskStagingDir(taskID, url: nil)
+        Shell.unregisterStagingURL(dir, for: taskID)
+        Shell.removePathForcefully(dir)
     }
 
     private static func cancelledError(lang: AppLanguage) -> NSError {
@@ -70,20 +74,13 @@ extension AppModel {
     }
 
     private static func removeDirectoryForcefully(_ dir: URL) {
-        let fm = FileManager.default
-        do {
-            try fm.removeItem(at: dir)
-        } catch {
-            // 压缩包内可能包含 0555/0444 只读目录导致首次删除失败，补写权限后二次清理
-            _ = Shell.run("/bin/chmod", ["-R", "u+rwx", "--", dir.path], timeout: 15)
-            try? fm.removeItem(at: dir)
-        }
+        Shell.removePathForcefully(dir)
     }
 
     // 单个项目打包为 zip：符号链接改用 zip -y 保留链接本身，避免 ditto 解引用或在悬空链接上失败
-    private static func compressSingleItemToZip(source: URL, dest: URL, parent: URL, taskID: UUID? = nil) -> ShellResult {
+    private static func compressSingleItemToZip(source: URL, dest: URL, parent: URL, stagingDir: URL, taskID: UUID? = nil) -> ShellResult {
         if MenuModelBuilder.isSymbolicLinkEntry(atPath: source.path) {
-            return Shell.run("/usr/bin/zip", ["-r", "-y", "-q", dest.path, "--", source.lastPathComponent], workingDirectory: parent, timeout: archiveCommandTimeout, taskID: taskID)
+            return Shell.run("/usr/bin/zip", ["-r", "-y", "-q", "-b", stagingDir.path, dest.path, "--", source.lastPathComponent], workingDirectory: parent, timeout: archiveCommandTimeout, taskID: taskID)
         }
         var isDir: ObjCBool = false
         FileManager.default.fileExists(atPath: source.path, isDirectory: &isDir)
@@ -113,22 +110,27 @@ extension AppModel {
 
         for (parent, urls) in groups {
             if Shell.isCancelled(taskID: taskID) { return }
-            let tempDest = Self.makeTempArchiveURL(in: parent, ext: "zip")
-            let desiredName: String
+            let desiredName = urls.count == 1
+                ? urls[0].lastPathComponent + ".zip"
+                : "\(L10n.t("归档", "Archive", lang: lang)).zip"
+            let stagingDir: URL
+            do {
+                stagingDir = try makeArchiveStagingDir(in: parent, taskID: taskID)
+            } catch {
+                failures.append("\(desiredName)：\(error.localizedDescription)")
+                continue
+            }
+            defer { finishArchiveStagingDir(stagingDir, taskID: taskID) }
+            let tempDest = stagingDir.appendingPathComponent("archive.zip")
             let result: ShellResult
             if urls.count == 1 {
-                let source = urls[0]
-                desiredName = source.lastPathComponent + ".zip"
-                result = Self.compressSingleItemToZip(source: source, dest: tempDest, parent: parent, taskID: taskID)
+                result = Self.compressSingleItemToZip(source: urls[0], dest: tempDest, parent: parent, stagingDir: stagingDir, taskID: taskID)
             } else {
-                let baseName = L10n.t("归档", "Archive", lang: lang)
-                desiredName = "\(baseName).zip"
                 let names = urls.map(\.lastPathComponent)
-                // 始终传 -y 保留符号链接，避免解引用损坏 .app/.framework 或在环状链接处死循环
-                result = Shell.run("/usr/bin/zip", ["-r", "-y", "-q", tempDest.path, "--"] + names, workingDirectory: parent, timeout: Self.archiveCommandTimeout, lang: lang, taskID: taskID)
+                // 始终传 -y 保留符号链接，-b 将 zip 临时文件限制在 stagingDir 内便于取消时彻底清理
+                result = Shell.run("/usr/bin/zip", ["-r", "-y", "-q", "-b", stagingDir.path, tempDest.path, "--"] + names, workingDirectory: parent, timeout: Self.archiveCommandTimeout, lang: lang, taskID: taskID)
             }
             if result.cancelled || Shell.isCancelled(taskID: taskID) {
-                Self.cleanupTempArchive(tempDest)
                 AppLog.write("压缩为 zip 已取消: \(desiredName)")
                 return
             }
@@ -160,12 +162,10 @@ extension AppModel {
                         }
                     }
                 } catch {
-                    Self.cleanupTempArchive(tempDest)
                     AppLog.write("压缩为 zip 落盘失败: \(dest.path) \(error.localizedDescription)")
                     failures.append("\(desiredName)：\(error.localizedDescription)")
                 }
             } else {
-                Self.cleanupTempArchive(tempDest)
                 AppLog.write("压缩为 zip 失败: \(desiredName) status=\(result.status) out=\(output)")
                 failures.append("\(desiredName)：\(output.isEmpty ? L10n.t("压缩失败", "Compression failed", lang: lang) : output)")
             }
@@ -184,14 +184,21 @@ extension AppModel {
         guard !all.isEmpty else { return }
         let fm = FileManager.default
         var failures: [String] = []
-        for source in all {
+        for (idx, source) in all.enumerated() {
             if Shell.isCancelled(taskID: taskID) { return }
             let parent = source.deletingLastPathComponent()
-            let tempDest = Self.makeTempArchiveURL(in: parent, ext: "zip")
             let desiredName = source.lastPathComponent + ".zip"
-            let result = Self.compressSingleItemToZip(source: source, dest: tempDest, parent: parent, taskID: taskID)
+            let stagingDir: URL
+            do {
+                stagingDir = try makeArchiveStagingDir(in: parent, taskID: taskID)
+            } catch {
+                failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
+                continue
+            }
+            let tempDest = stagingDir.appendingPathComponent("archive.zip")
+            let result = Self.compressSingleItemToZip(source: source, dest: tempDest, parent: parent, stagingDir: stagingDir, taskID: taskID)
             if result.cancelled || Shell.isCancelled(taskID: taskID) {
-                Self.cleanupTempArchive(tempDest)
+                finishArchiveStagingDir(stagingDir, taskID: taskID)
                 AppLog.write("压缩到单独 zip 已取消: \(source.lastPathComponent)")
                 return
             }
@@ -202,13 +209,15 @@ extension AppModel {
                     try fm.moveItem(at: tempDest, to: dest)
                     AppLog.write("压缩到单独 zip: \(dest.path) status=0")
                 } catch {
-                    Self.cleanupTempArchive(tempDest)
                     failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
                 }
             } else {
-                Self.cleanupTempArchive(tempDest)
                 AppLog.write("压缩到单独 zip 失败: \(desiredName) status=\(result.status)")
                 failures.append("\(source.lastPathComponent)：\(output.isEmpty ? L10n.t("压缩失败", "Compression failed", lang: lang) : output)")
+            }
+            finishArchiveStagingDir(stagingDir, taskID: taskID)
+            if let taskID, all.count > 1 {
+                updateBackgroundTaskProgress(taskID, percent: Int(Double(idx + 1) / Double(all.count) * 100))
             }
         }
         if !failures.isEmpty {
@@ -238,15 +247,22 @@ extension AppModel {
         let fm = FileManager.default
         var failures: [String] = []
         let onChunk = progressCallback(for: taskID)
-        for source in all {
+        for (idx, source) in all.enumerated() {
             if Shell.isCancelled(taskID: taskID) { return }
             let parent = source.deletingLastPathComponent()
-            let tempDest = Self.makeTempArchiveURL(in: parent, ext: "7z")
             let desiredName = source.lastPathComponent + ".7z"
-            let args = ["a", "-t7z", "-mx=3", "-mmt=on", "-bsp1", "-y", "-spd", "-snl", tempDest.path, "--", source.lastPathComponent]
+            let stagingDir: URL
+            do {
+                stagingDir = try makeArchiveStagingDir(in: parent, taskID: taskID)
+            } catch {
+                failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
+                continue
+            }
+            let tempDest = stagingDir.appendingPathComponent("archive.7z")
+            let args = ["a", "-t7z", "-mx=3", "-mmt=on", "-bsp1", "-y", "-spd", "-snl", "-w\(stagingDir.path)", tempDest.path, "--", source.lastPathComponent]
             let result = Shell.run(tool, args, workingDirectory: parent, timeout: Self.archiveCommandTimeout, lang: lang, taskID: taskID, onOutputChunk: onChunk)
             if result.cancelled || Shell.isCancelled(taskID: taskID) {
-                Self.cleanupTempArchive(tempDest)
+                finishArchiveStagingDir(stagingDir, taskID: taskID)
                 AppLog.write("压缩到单独 7z 已取消: \(source.lastPathComponent)")
                 return
             }
@@ -257,13 +273,15 @@ extension AppModel {
                     try fm.moveItem(at: tempDest, to: dest)
                     AppLog.write("压缩到单独 7z: \(dest.path) status=0")
                 } catch {
-                    Self.cleanupTempArchive(tempDest)
                     failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
                 }
             } else {
-                Self.cleanupTempArchive(tempDest)
                 AppLog.write("压缩到单独 7z 失败: \(desiredName) status=\(result.status)")
                 failures.append("\(source.lastPathComponent)：\(output.isEmpty ? L10n.t("压缩失败", "Compression failed", lang: lang) : output)")
+            }
+            finishArchiveStagingDir(stagingDir, taskID: taskID)
+            if let taskID, all.count > 1 {
+                updateBackgroundTaskProgress(taskID, percent: Int(Double(idx + 1) / Double(all.count) * 100))
             }
         }
         if !failures.isEmpty {
@@ -300,8 +318,16 @@ extension AppModel {
             if Shell.isCancelled(taskID: taskID) { return }
             let baseName = urls.count == 1 ? urls[0].lastPathComponent : L10n.t("归档", "Archive", lang: lang)
             let desiredName = baseName + ".7z"
-            let tempDest = Self.makeTempArchiveURL(in: parent, ext: "7z")
-            var args = ["a", "-t7z", "-mx=3", "-mmt=on", "-bsp1", "-y", "-spd", "-snl"]
+            let stagingDir: URL
+            do {
+                stagingDir = try makeArchiveStagingDir(in: parent, taskID: taskID)
+            } catch {
+                failures.append("\(desiredName)：\(error.localizedDescription)")
+                continue
+            }
+            defer { finishArchiveStagingDir(stagingDir, taskID: taskID) }
+            let tempDest = stagingDir.appendingPathComponent("archive.7z")
+            var args = ["a", "-t7z", "-mx=3", "-mmt=on", "-bsp1", "-y", "-spd", "-snl", "-w\(stagingDir.path)"]
             if let password, !password.isEmpty {
                 args.append("-p\(password)")
                 args.append("-mhe=on")
@@ -312,7 +338,6 @@ extension AppModel {
 
             let result = Shell.run(tool, args, workingDirectory: parent, timeout: Self.archiveCommandTimeout, lang: lang, taskID: taskID, onOutputChunk: onChunk)
             if result.cancelled || Shell.isCancelled(taskID: taskID) {
-                Self.cleanupTempArchive(tempDest)
                 AppLog.write("压缩为 7z 已取消: \(desiredName)")
                 return
             }
@@ -344,12 +369,10 @@ extension AppModel {
                         }
                     }
                 } catch {
-                    Self.cleanupTempArchive(tempDest)
                     AppLog.write("压缩为 7z 落盘失败: \(dest.path) \(error.localizedDescription)")
                     failures.append("\(desiredName)：\(error.localizedDescription)")
                 }
             } else {
-                Self.cleanupTempArchive(tempDest)
                 AppLog.write("压缩为 7z 失败: \(desiredName) status=\(result.status)")
                 failures.append("\(desiredName)：\(output.isEmpty ? L10n.t("7z 压缩失败", "7z compression failed", lang: lang) : output)")
             }
@@ -374,7 +397,15 @@ extension AppModel {
             if Shell.isCancelled(taskID: taskID) { return }
             let baseName = urls.count == 1 ? urls[0].lastPathComponent : L10n.t("归档", "Archive", lang: lang)
             let desiredName = baseName + ".tar.gz"
-            let tempDest = Self.makeTempArchiveURL(in: parent, ext: "tar.gz")
+            let stagingDir: URL
+            do {
+                stagingDir = try makeArchiveStagingDir(in: parent, taskID: taskID)
+            } catch {
+                failures.append("\(desiredName)：\(error.localizedDescription)")
+                continue
+            }
+            defer { finishArchiveStagingDir(stagingDir, taskID: taskID) }
+            let tempDest = stagingDir.appendingPathComponent("archive.tar.gz")
             // bsdtar 会把以 @ 开头的操作数当成归档合并指令（即使在 -- 之后），前缀 ./ 可安全按普通文件打包
             let names = urls.map { url -> String in
                 let name = url.lastPathComponent
@@ -383,7 +414,6 @@ extension AppModel {
             let args = ["-czf", tempDest.path, "-C", parent.path, "--"] + names
             let result = Shell.run("/usr/bin/bsdtar", args, timeout: Self.archiveCommandTimeout, lang: lang, taskID: taskID)
             if result.cancelled || Shell.isCancelled(taskID: taskID) {
-                Self.cleanupTempArchive(tempDest)
                 AppLog.write("压缩为 tar.gz 已取消: \(desiredName)")
                 return
             }
@@ -394,11 +424,9 @@ extension AppModel {
                     try fm.moveItem(at: tempDest, to: dest)
                     AppLog.write("压缩为 tar.gz: \(dest.path) status=0")
                 } catch {
-                    Self.cleanupTempArchive(tempDest)
                     failures.append("\(desiredName)：\(error.localizedDescription)")
                 }
             } else {
-                Self.cleanupTempArchive(tempDest)
                 AppLog.write("压缩为 tar.gz 失败: \(desiredName) status=\(result.status)")
                 failures.append("\(desiredName)：\(output.isEmpty ? L10n.t("tar.gz 压缩失败", "tar.gz compression failed", lang: lang) : output)")
             }
@@ -488,8 +516,7 @@ extension AppModel {
             self.heavyCommandQueue.addOperation {
                 let label = L10n.t("正在加密压缩…", "Creating encrypted archive…", lang: lang)
                 let detail = all.count == 1 ? all[0].lastPathComponent : L10n.t("\(all.count) 项", "\(all.count) items", lang: lang)
-                let token = self.beginBackgroundTask(label, detail: detail)
-                self.showHUD(label, systemImage: "lock.doc.fill", style: .progress, duration: 2.0, snapshot: snapshot)
+                let token = self.beginBackgroundTask(label, detail: detail, systemImage: "lock.doc.fill")
                 defer { self.endBackgroundTask(token) }
                 if use7z {
                     self.compressTo7z(command, password: password, deleteOriginal: deleteOriginal, snapshot: snapshot, taskID: token)
@@ -509,11 +536,18 @@ extension AppModel {
             if Shell.isCancelled(taskID: taskID) { return }
             let baseName = urls.count == 1 ? urls[0].lastPathComponent : L10n.t("归档", "Archive", lang: lang)
             let desiredName = baseName + ".zip"
-            let tempDest = Self.makeTempArchiveURL(in: parent, ext: "zip")
+            let stagingDir: URL
+            do {
+                stagingDir = try makeArchiveStagingDir(in: parent, taskID: taskID)
+            } catch {
+                failures.append("\(desiredName)：\(error.localizedDescription)")
+                continue
+            }
+            defer { finishArchiveStagingDir(stagingDir, taskID: taskID) }
+            let tempDest = stagingDir.appendingPathComponent("archive.zip")
             let names = urls.map(\.lastPathComponent)
-            let result = Shell.run("/usr/bin/zip", ["-r", "-y", "-q", "-P", password, tempDest.path, "--"] + names, workingDirectory: parent, timeout: Self.archiveCommandTimeout, lang: lang, taskID: taskID)
+            let result = Shell.run("/usr/bin/zip", ["-r", "-y", "-q", "-b", stagingDir.path, "-P", password, tempDest.path, "--"] + names, workingDirectory: parent, timeout: Self.archiveCommandTimeout, lang: lang, taskID: taskID)
             if result.cancelled || Shell.isCancelled(taskID: taskID) {
-                Self.cleanupTempArchive(tempDest)
                 AppLog.write("加密压缩 zip 已取消: \(desiredName)")
                 return
             }
@@ -545,11 +579,9 @@ extension AppModel {
                         }
                     }
                 } catch {
-                    Self.cleanupTempArchive(tempDest)
                     failures.append("\(desiredName)：\(error.localizedDescription)")
                 }
             } else {
-                Self.cleanupTempArchive(tempDest)
                 AppLog.write("加密压缩 zip 失败: \(desiredName) status=\(result.status)")
                 failures.append("\(desiredName)：\(output.isEmpty ? L10n.t("加密压缩失败", "Encrypted compression failed", lang: lang) : output)")
             }
@@ -575,7 +607,7 @@ extension AppModel {
         var failures: [String] = []
         var extractedCount = 0
 
-        for archive in archives {
+        for (idx, archive) in archives.enumerated() {
             if Shell.isCancelled(taskID: taskID) {
                 AppLog.write("解压已取消")
                 return
@@ -596,6 +628,9 @@ extension AppModel {
                             lang: lang
                         ))
                     }
+                }
+                if let taskID, archives.count > 1 {
+                    updateBackgroundTaskProgress(taskID, percent: Int(Double(idx + 1) / Double(archives.count) * 100))
                 }
             } catch {
                 if (error as NSError).code == 999 || Shell.isCancelled(taskID: taskID) {
@@ -634,7 +669,13 @@ extension AppModel {
         let fm = FileManager.default
         let stagingDir = destination.appendingPathComponent(".righty-extract-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: stagingDir, withIntermediateDirectories: false)
-        defer { Self.removeDirectoryForcefully(stagingDir) }
+        Shell.registerStagingURL(stagingDir, for: taskID)
+        setBackgroundTaskStagingDir(taskID, url: stagingDir)
+        defer {
+            setBackgroundTaskStagingDir(taskID, url: nil)
+            Shell.unregisterStagingURL(stagingDir, for: taskID)
+            Self.removeDirectoryForcefully(stagingDir)
+        }
 
         do {
             try runExtractEngine(archive: archive, into: stagingDir, password: nil, lang: lang, taskID: taskID)
