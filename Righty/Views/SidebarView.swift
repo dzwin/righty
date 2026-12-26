@@ -80,7 +80,7 @@ struct SidebarView: View {
         .frame(width: 228)
         .frame(maxHeight: .infinity)
         .background {
-            if glassBackdropBlur {
+            if glassBackdropBlur && !UI.usesNativeLiquidGlass {
                 ZStack {
                     VisualEffectSurface(material: UI.sidebarMaterial(for: glassFrostiness), blendingMode: .behindWindow)
                     UI.sidebarFill(frost: glassFrostiness, colorScheme: colorScheme)

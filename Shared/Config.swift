@@ -329,7 +329,7 @@ struct RightyConfig: Codable, Equatable {
         appearance: AppAppearance = .system,
         language: AppLanguage = .system,
         glassOpacity: Double = RightyConfig.defaultGlassOpacity,
-        glassBackdropBlur: Bool = false
+        glassBackdropBlur: Bool = true
     ) {
         self.commonDirs = commonDirs
         self.newFileTypes = newFileTypes
@@ -413,7 +413,7 @@ struct RightyConfig: Codable, Equatable {
         appearance = (try? container.decodeIfPresent(AppAppearance.self, forKey: .appearance)) ?? .system
         language = (try? container.decodeIfPresent(AppLanguage.self, forKey: .language)) ?? .system
         glassOpacity = Self.clampGlassOpacity((try? container.decodeIfPresent(Double.self, forKey: .glassOpacity)) ?? Self.defaultGlassOpacity)
-        glassBackdropBlur = (try? container.decodeIfPresent(Bool.self, forKey: .glassBackdropBlur)) ?? false
+        glassBackdropBlur = (try? container.decodeIfPresent(Bool.self, forKey: .glassBackdropBlur)) ?? true
     }
 
     func encode(to encoder: Encoder) throws {

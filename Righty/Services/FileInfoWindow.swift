@@ -12,7 +12,7 @@ final class FileInfoWindowPresenter: NSObject, NSWindowDelegate {
     private var currentAppearance: AppAppearance = .system
     private var currentLanguage: AppLanguage = .system
     private var currentGlassOpacity: Double = RightyConfig.defaultGlassOpacity
-    private var currentGlassBackdropBlur: Bool = false
+    private var currentGlassBackdropBlur: Bool = true
     private var activeState: FileInfoState?
 
     func applyAppearance(_ mode: AppAppearance) {
@@ -37,7 +37,7 @@ final class FileInfoWindowPresenter: NSObject, NSWindowDelegate {
         activeState?.glassBackdropBlur = enabled
     }
 
-    func show(urls: [URL], appearance: AppAppearance, language: AppLanguage, glassOpacity: Double = RightyConfig.defaultGlassOpacity, glassBackdropBlur: Bool = false, onCopyFeedback: ((String) -> Void)? = nil) {
+    func show(urls: [URL], appearance: AppAppearance, language: AppLanguage, glassOpacity: Double = RightyConfig.defaultGlassOpacity, glassBackdropBlur: Bool = true, onCopyFeedback: ((String) -> Void)? = nil) {
         guard !urls.isEmpty else { return }
         DispatchQueue.main.async {
             self.currentAppearance = appearance
@@ -126,7 +126,7 @@ final class FileInfoState: ObservableObject {
 
     private static let autoHashMaxBytes: Int64 = 50 * 1024 * 1024
 
-    init(urls: [URL], language: AppLanguage, glassOpacity: Double = RightyConfig.defaultGlassOpacity, glassBackdropBlur: Bool = false, onCopyFeedback: ((String) -> Void)?) {
+    init(urls: [URL], language: AppLanguage, glassOpacity: Double = RightyConfig.defaultGlassOpacity, glassBackdropBlur: Bool = true, onCopyFeedback: ((String) -> Void)?) {
         self.language = language
         self.glassOpacity = RightyConfig.clampGlassOpacity(glassOpacity)
         self.glassBackdropBlur = glassBackdropBlur

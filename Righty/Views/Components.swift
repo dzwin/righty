@@ -15,27 +15,63 @@ struct LiquidGlassCanvasBackground: View {
         let glowSecondary = (colorScheme == .dark ? 0.11 : 0.08) * (1.0 - t * 0.45)
         ZStack {
             if glassBackdropBlur {
+                #if compiler(>=6.2)
+                if #available(macOS 26.0, *) {
+                    NativeLiquidGlassSurface(
+                        style: t < 0.55 ? .clear : .regular,
+                        tintColor: UI.glassTintNSColor(frost: t, colorScheme: colorScheme),
+                        cornerRadius: 16
+                    )
+                    gradientOverlay(
+                        fill: UI.nativeGlassOverlayFill(frost: t, colorScheme: colorScheme),
+                        glowPrimary: glowPrimary,
+                        glowSecondary: glowSecondary
+                    )
+                } else {
+                    VisualEffectSurface(material: UI.canvasMaterial(for: t), blendingMode: .behindWindow)
+                    gradientOverlay(
+                        fill: UI.canvasFill(frost: t, backdropBlur: true, colorScheme: colorScheme),
+                        glowPrimary: glowPrimary,
+                        glowSecondary: glowSecondary
+                    )
+                }
+                #else
                 VisualEffectSurface(material: UI.canvasMaterial(for: t), blendingMode: .behindWindow)
-            }
-            // 静态渐变底图栅格化为单张纹理，避免列表滚动时逐帧重算两层大半径渐变
-            ZStack {
-                UI.canvasFill(frost: t, backdropBlur: glassBackdropBlur, colorScheme: colorScheme)
-                RadialGradient(
-                    colors: [UI.accent.opacity(glowPrimary), Color.clear],
-                    center: UnitPoint(x: 0.86, y: 0.08),
-                    startRadius: 20,
-                    endRadius: 520
+                gradientOverlay(
+                    fill: UI.canvasFill(frost: t, backdropBlur: true, colorScheme: colorScheme),
+                    glowPrimary: glowPrimary,
+                    glowSecondary: glowSecondary
                 )
-                RadialGradient(
-                    colors: [UI.accentCyan.opacity(glowSecondary), Color.clear],
-                    center: UnitPoint(x: 0.14, y: 0.92),
-                    startRadius: 20,
-                    endRadius: 460
+                #endif
+            } else {
+                gradientOverlay(
+                    fill: UI.canvasFill(frost: t, backdropBlur: false, colorScheme: colorScheme),
+                    glowPrimary: glowPrimary,
+                    glowSecondary: glowSecondary
                 )
             }
-            .drawingGroup()
         }
         .ignoresSafeArea()
+    }
+
+    // 静态渐变底图栅格化为单张纹理，避免列表滚动时逐帧重算两层大半径渐变
+    private func gradientOverlay(fill: Color, glowPrimary: Double, glowSecondary: Double) -> some View {
+        ZStack {
+            fill
+            RadialGradient(
+                colors: [UI.accent.opacity(glowPrimary), Color.clear],
+                center: UnitPoint(x: 0.86, y: 0.08),
+                startRadius: 20,
+                endRadius: 520
+            )
+            RadialGradient(
+                colors: [UI.accentCyan.opacity(glowSecondary), Color.clear],
+                center: UnitPoint(x: 0.14, y: 0.92),
+                startRadius: 20,
+                endRadius: 460
+            )
+        }
+        .drawingGroup()
     }
 }
 

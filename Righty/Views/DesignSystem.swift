@@ -146,6 +146,29 @@ enum UI {
         return Color(red: 0.86, green: 0.90, blue: 0.96, opacity: 0.24 + t * 0.12)
     }
 
+    static var usesNativeLiquidGlass: Bool {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) { return true }
+        #endif
+        return false
+    }
+
+    static func glassTintNSColor(frost: Double, colorScheme: ColorScheme) -> NSColor {
+        let t = clampedFrost(frost)
+        if colorScheme == .dark {
+            return NSColor(srgbRed: 0.06, green: 0.075, blue: 0.105, alpha: 0.14 + t * 0.68)
+        }
+        return NSColor(srgbRed: 0.96, green: 0.97, blue: 0.995, alpha: 0.24 + t * 0.66)
+    }
+
+    static func nativeGlassOverlayFill(frost: Double, colorScheme: ColorScheme) -> Color {
+        let t = clampedFrost(frost)
+        if colorScheme == .dark {
+            return Color(red: 0.075, green: 0.085, blue: 0.115, opacity: t * 0.36)
+        }
+        return Color(red: 0.955, green: 0.968, blue: 0.992, opacity: 0.06 + t * 0.38)
+    }
+
     static func cardFill(frost: Double, elevated: Bool, backdropBlur: Bool = false, colorScheme: ColorScheme) -> Color {
         let t = clampedFrost(frost)
         if !backdropBlur {
@@ -157,11 +180,11 @@ enum UI {
             return Color(white: 1.0, opacity: min(0.98, base + t * 0.24))
         }
         if colorScheme == .dark {
-            let base = elevated ? 0.22 : 0.15
-            return Color(red: 0.15, green: 0.17, blue: 0.21, opacity: min(0.94, base + t * 0.70))
+            let base = elevated ? 0.24 : 0.18
+            return Color(red: 0.15, green: 0.17, blue: 0.21, opacity: min(0.94, base + t * 0.68))
         }
-        let base = elevated ? 0.30 : 0.22
-        return Color(white: 1.0, opacity: min(0.95, base + t * 0.68))
+        let base = elevated ? 0.32 : 0.24
+        return Color(white: 1.0, opacity: min(0.95, base + t * 0.66))
     }
 
     static func specularOpacity(frost: Double, colorScheme: ColorScheme) -> Double {
@@ -178,7 +201,7 @@ private struct GlassFrostinessKey: EnvironmentKey {
 }
 
 private struct GlassBackdropBlurKey: EnvironmentKey {
-    static let defaultValue: Bool = false
+    static let defaultValue: Bool = true
 }
 
 extension EnvironmentValues {
@@ -255,6 +278,29 @@ func uiImage(_ name: String) -> Image {
 }
 
 // MARK: - 毛玻璃材质与卡片修饰符
+
+#if compiler(>=6.2)
+@available(macOS 26.0, *)
+struct NativeLiquidGlassSurface: NSViewRepresentable {
+    let style: NSGlassEffectView.Style
+    let tintColor: NSColor
+    var cornerRadius: CGFloat = 16
+
+    func makeNSView(context: Context) -> NSGlassEffectView {
+        let view = NSGlassEffectView()
+        view.style = style
+        view.tintColor = tintColor
+        view.cornerRadius = cornerRadius
+        return view
+    }
+
+    func updateNSView(_ nsView: NSGlassEffectView, context: Context) {
+        if nsView.style != style { nsView.style = style }
+        nsView.tintColor = tintColor
+        if nsView.cornerRadius != cornerRadius { nsView.cornerRadius = cornerRadius }
+    }
+}
+#endif
 
 struct VisualEffectSurface: NSViewRepresentable {
     let material: NSVisualEffectView.Material

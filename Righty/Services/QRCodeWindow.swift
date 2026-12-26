@@ -66,7 +66,7 @@ final class QRCodeState: ObservableObject {
     @Published var glassOpacity: Double
     @Published var glassBackdropBlur: Bool
 
-    init(language: AppLanguage, glassOpacity: Double = RightyConfig.defaultGlassOpacity, glassBackdropBlur: Bool = false) {
+    init(language: AppLanguage, glassOpacity: Double = RightyConfig.defaultGlassOpacity, glassBackdropBlur: Bool = true) {
         self.language = language
         self.glassOpacity = RightyConfig.clampGlassOpacity(glassOpacity)
         self.glassBackdropBlur = glassBackdropBlur
@@ -79,7 +79,7 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
     private var currentAppearance: AppAppearance = .system
     private var currentLanguage: AppLanguage = .system
     private var currentGlassOpacity: Double = RightyConfig.defaultGlassOpacity
-    private var currentGlassBackdropBlur: Bool = false
+    private var currentGlassBackdropBlur: Bool = true
     private var activeState: QRCodeState?
 
     func applyAppearance(_ mode: AppAppearance) {

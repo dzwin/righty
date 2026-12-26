@@ -85,7 +85,7 @@ struct GeneralPage: View {
 
                 settingSwitchRow(
                     title: L10n.t("窗口背景磨砂模糊", "Window Backdrop Blur", lang: lang),
-                    subtitle: L10n.t("默认关闭以彻底避免调度中心闪灰与跳变；开启后启用系统毛玻璃虚化", "Off by default for flicker-free Mission Control; enable for frosted backdrop blur", lang: lang),
+                    subtitle: L10n.t("默认开启 macOS 原生液态玻璃磨砂虚化；关闭后切换为无模糊纯透明模式", "Uses native macOS Liquid Glass backdrop blur; turn off for flat transparency", lang: lang),
                     isOn: $model.config.glassBackdropBlur
                 )
 
