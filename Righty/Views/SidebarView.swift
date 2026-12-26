@@ -78,13 +78,18 @@ struct SidebarView: View {
         }
         .frame(width: 228)
         .frame(maxHeight: .infinity)
-        .background(
-            ZStack {
-                VisualEffectSurface(material: UI.sidebarMaterial(for: glassFrostiness), blendingMode: .behindWindow)
-                UI.sidebarFill(frost: glassFrostiness, colorScheme: colorScheme)
+        .background {
+            if WindowBackdropBlur.isAvailable {
+                UI.sidebarOverlayFill(frost: glassFrostiness, colorScheme: colorScheme)
+                    .ignoresSafeArea()
+            } else {
+                ZStack {
+                    VisualEffectSurface(material: UI.sidebarMaterial(for: glassFrostiness), blendingMode: .behindWindow)
+                    UI.sidebarFill(frost: glassFrostiness, colorScheme: colorScheme)
+                }
+                .ignoresSafeArea()
             }
-            .ignoresSafeArea()
-        )
+        }
     }
 
     private func badgeCount(for item: SidebarSection) -> Int? {

@@ -13,7 +13,11 @@ struct LiquidGlassCanvasBackground: View {
         let glowPrimary = (colorScheme == .dark ? 0.16 : 0.10) * (1.0 - t * 0.45)
         let glowSecondary = (colorScheme == .dark ? 0.11 : 0.08) * (1.0 - t * 0.45)
         ZStack {
-            VisualEffectSurface(material: UI.canvasMaterial(for: t), blendingMode: .behindWindow)
+            if WindowBackdropBlur.isAvailable {
+                WindowBackdropBlurSetter(radius: UI.blurRadius(for: t))
+            } else {
+                VisualEffectSurface(material: UI.canvasMaterial(for: t), blendingMode: .behindWindow)
+            }
             // 静态渐变底图栅格化为单张纹理，避免列表滚动时逐帧重算两层大半径渐变
             ZStack {
                 UI.canvasFill(frost: t, colorScheme: colorScheme)
