@@ -8,22 +8,45 @@ struct LiquidGlassCanvasBackground: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        LinearGradient(
-            colors: [UI.detailCanvasTop, UI.detailCanvasBottom],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-        .overlay(
+        ZStack {
+            LinearGradient(
+                colors: [UI.detailCanvasTop, UI.detailCanvasBottom],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
             LinearGradient(
                 colors: [
-                    UI.accentCyan.opacity(colorScheme == .dark ? 0.055 : 0.04),
+                    UI.accentCyan.opacity(colorScheme == .dark ? 0.06 : 0.07),
                     Color.clear,
-                    UI.accent.opacity(colorScheme == .dark ? 0.075 : 0.05)
+                    UI.accent.opacity(colorScheme == .dark ? 0.08 : 0.08)
                 ],
                 startPoint: .bottomLeading,
                 endPoint: .topTrailing
             )
-        )
+            // 轻量原生渐变光晕，让半透明玻璃卡片透出柔和层次且不建离屏金属层
+            RadialGradient(
+                colors: [
+                    colorScheme == .dark
+                        ? UI.accent.opacity(0.14)
+                        : Color(red: 0.36, green: 0.64, blue: 0.98, opacity: 0.22),
+                    Color.clear
+                ],
+                center: UnitPoint(x: 0.88, y: 0.08),
+                startRadius: 20,
+                endRadius: 520
+            )
+            RadialGradient(
+                colors: [
+                    colorScheme == .dark
+                        ? UI.accentCyan.opacity(0.10)
+                        : Color(red: 0.52, green: 0.58, blue: 0.96, opacity: 0.15),
+                    Color.clear
+                ],
+                center: UnitPoint(x: 0.10, y: 0.92),
+                startRadius: 20,
+                endRadius: 460
+            )
+        }
         .ignoresSafeArea()
     }
 }

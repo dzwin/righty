@@ -79,8 +79,20 @@ struct SidebarView: View {
         .frame(maxHeight: .infinity)
         .background(
             ZStack {
-                VisualEffectSurface(material: .sidebar, blendingMode: .behindWindow)
-                UI.sidebarTint
+                LinearGradient(
+                    colors: [UI.sidebarCanvasTop, UI.sidebarCanvasBottom],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(colorScheme == .dark ? 0.04 : 0.24),
+                        Color.clear,
+                        UI.accent.opacity(colorScheme == .dark ? 0.06 : 0.07)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
             }
             .ignoresSafeArea()
         )

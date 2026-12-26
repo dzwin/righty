@@ -51,30 +51,34 @@ enum UI {
         dark: NSColor(srgbRed: 0.68, green: 0.72, blue: 0.80, alpha: 0.72)
     )
 
-    // 分栏画布与卡片表面色（右栏不透明防闪屏，左栏轻量原生毛玻璃）
+    // 分栏画布与卡片表面色（全窗不透明零兜底割裂，冰蓝/炭蓝层次展现液态玻璃通透感）
+    static let sidebarCanvasTop = dynamic(
+        light: NSColor(srgbRed: 0.77, green: 0.835, blue: 0.925, alpha: 1.0),
+        dark: NSColor(srgbRed: 0.062, green: 0.074, blue: 0.102, alpha: 1.0)
+    )
+    static let sidebarCanvasBottom = dynamic(
+        light: NSColor(srgbRed: 0.825, green: 0.875, blue: 0.945, alpha: 1.0),
+        dark: NSColor(srgbRed: 0.078, green: 0.092, blue: 0.128, alpha: 1.0)
+    )
     static let detailCanvasTop = dynamic(
-        light: NSColor(srgbRed: 0.915, green: 0.940, blue: 0.980, alpha: 1.0),
-        dark: NSColor(srgbRed: 0.085, green: 0.098, blue: 0.132, alpha: 1.0)
+        light: NSColor(srgbRed: 0.815, green: 0.870, blue: 0.945, alpha: 1.0),
+        dark: NSColor(srgbRed: 0.078, green: 0.092, blue: 0.130, alpha: 1.0)
     )
     static let detailCanvasBottom = dynamic(
-        light: NSColor(srgbRed: 0.945, green: 0.962, blue: 0.990, alpha: 1.0),
-        dark: NSColor(srgbRed: 0.068, green: 0.078, blue: 0.106, alpha: 1.0)
-    )
-    static let sidebarTint = dynamic(
-        light: NSColor(srgbRed: 0.90, green: 0.93, blue: 0.98, alpha: 0.24),
-        dark: NSColor(srgbRed: 0.05, green: 0.06, blue: 0.085, alpha: 0.30)
+        light: NSColor(srgbRed: 0.865, green: 0.902, blue: 0.955, alpha: 1.0),
+        dark: NSColor(srgbRed: 0.058, green: 0.068, blue: 0.098, alpha: 1.0)
     )
     static let glassCardFill = dynamic(
-        light: NSColor(srgbRed: 0.975, green: 0.985, blue: 1.0, alpha: 0.76),
-        dark: NSColor(srgbRed: 0.125, green: 0.142, blue: 0.185, alpha: 0.86)
+        light: NSColor(srgbRed: 0.955, green: 0.975, blue: 1.0, alpha: 0.56),
+        dark: NSColor(srgbRed: 0.13, green: 0.155, blue: 0.205, alpha: 0.68)
     )
     static let glassCardElevated = dynamic(
-        light: NSColor(srgbRed: 0.985, green: 0.992, blue: 1.0, alpha: 0.84),
-        dark: NSColor(srgbRed: 0.165, green: 0.188, blue: 0.242, alpha: 0.92)
+        light: NSColor(srgbRed: 0.965, green: 0.982, blue: 1.0, alpha: 0.68),
+        dark: NSColor(srgbRed: 0.175, green: 0.205, blue: 0.270, alpha: 0.78)
     )
     static let glassInputFill = dynamic(
-        light: NSColor(srgbRed: 0.85, green: 0.89, blue: 0.955, alpha: 0.56),
-        dark: NSColor(srgbRed: 0.095, green: 0.110, blue: 0.145, alpha: 0.78)
+        light: NSColor(srgbRed: 0.72, green: 0.79, blue: 0.895, alpha: 0.44),
+        dark: NSColor(srgbRed: 0.085, green: 0.102, blue: 0.140, alpha: 0.74)
     )
     static let rowHover = dynamic(
         light: NSColor(srgbRed: 0.04, green: 0.44, blue: 0.95, alpha: 0.065),
@@ -85,15 +89,15 @@ enum UI {
         dark: NSColor(srgbRed: 0.20, green: 0.60, blue: 1.0, alpha: 0.18)
     )
     static let glassStrokeTop = dynamic(
-        light: NSColor(white: 1.0, alpha: 0.92),
-        dark: NSColor(white: 1.0, alpha: 0.20)
+        light: NSColor(white: 1.0, alpha: 0.88),
+        dark: NSColor(white: 1.0, alpha: 0.22)
     )
     static let glassStrokeBottom = dynamic(
-        light: NSColor(srgbRed: 0.70, green: 0.75, blue: 0.84, alpha: 0.54),
-        dark: NSColor(white: 1.0, alpha: 0.13)
+        light: NSColor(srgbRed: 0.56, green: 0.65, blue: 0.78, alpha: 0.45),
+        dark: NSColor(white: 1.0, alpha: 0.12)
     )
     static let hairline = dynamic(
-        light: NSColor(srgbRed: 0.74, green: 0.78, blue: 0.85, alpha: 0.40),
+        light: NSColor(srgbRed: 0.54, green: 0.63, blue: 0.76, alpha: 0.34),
         dark: NSColor(white: 1.0, alpha: 0.11)
     )
     static let shadow = dynamic(
@@ -193,7 +197,7 @@ struct LiquidGlassCardModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let specularOpacity = colorScheme == .dark ? 0.06 : 0.18
+        let specularOpacity = colorScheme == .dark ? 0.08 : 0.32
         content
             .clipShape(shape)
             .background(
@@ -210,7 +214,7 @@ struct LiquidGlassCardModifier: ViewModifier {
                         LinearGradient(
                             colors: [Color.white.opacity(specularOpacity), Color.white.opacity(0.0)],
                             startPoint: .top,
-                            endPoint: .center
+                            endPoint: UnitPoint(x: 0.5, y: 0.42)
                         )
                     )
                 }
