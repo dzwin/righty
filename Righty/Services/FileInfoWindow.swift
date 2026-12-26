@@ -12,7 +12,6 @@ final class FileInfoWindowPresenter: NSObject, NSWindowDelegate {
     private var currentAppearance: AppAppearance = .system
     private var currentLanguage: AppLanguage = .system
     private var currentGlassOpacity: Double = RightyConfig.defaultGlassOpacity
-    private var currentGlassBackdropBlur: Bool = true
     private var activeState: FileInfoState?
 
     func applyAppearance(_ mode: AppAppearance) {
@@ -32,18 +31,12 @@ final class FileInfoWindowPresenter: NSObject, NSWindowDelegate {
         activeState?.glassOpacity = clamped
     }
 
-    func applyGlassBackdropBlur(_ enabled: Bool) {
-        currentGlassBackdropBlur = enabled
-        activeState?.glassBackdropBlur = enabled
-    }
-
-    func show(urls: [URL], appearance: AppAppearance, language: AppLanguage, glassOpacity: Double = RightyConfig.defaultGlassOpacity, glassBackdropBlur: Bool = true, onCopyFeedback: ((String) -> Void)? = nil) {
+    func show(urls: [URL], appearance: AppAppearance, language: AppLanguage, glassOpacity: Double = RightyConfig.defaultGlassOpacity, onCopyFeedback: ((String) -> Void)? = nil) {
         guard !urls.isEmpty else { return }
         DispatchQueue.main.async {
             self.currentAppearance = appearance
             self.currentLanguage = language
             self.currentGlassOpacity = RightyConfig.clampGlassOpacity(glassOpacity)
-            self.currentGlassBackdropBlur = glassBackdropBlur
             self.activeState?.cancelWork()
             if let old = self.windowController {
                 old.window?.delegate = nil
@@ -51,7 +44,7 @@ final class FileInfoWindowPresenter: NSObject, NSWindowDelegate {
                 self.windowController = nil
             }
 
-            let state = FileInfoState(urls: urls, language: language, glassOpacity: self.currentGlassOpacity, glassBackdropBlur: self.currentGlassBackdropBlur, onCopyFeedback: onCopyFeedback)
+            let state = FileInfoState(urls: urls, language: language, glassOpacity: self.currentGlassOpacity, onCopyFeedback: onCopyFeedback)
             self.activeState = state
             let rootView = FileInfoSheetView(state: state)
             let hosting = NSHostingController(rootView: rootView)
@@ -111,7 +104,6 @@ final class FileInfoState: ObservableObject {
     @Published var entries: [FileInfoEntry]
     @Published var language: AppLanguage
     @Published var glassOpacity: Double
-    @Published var glassBackdropBlur: Bool
     @Published var sha256: String?
     @Published var md5: String?
     @Published var isComputingHash = false
@@ -126,10 +118,9 @@ final class FileInfoState: ObservableObject {
 
     private static let autoHashMaxBytes: Int64 = 50 * 1024 * 1024
 
-    init(urls: [URL], language: AppLanguage, glassOpacity: Double = RightyConfig.defaultGlassOpacity, glassBackdropBlur: Bool = true, onCopyFeedback: ((String) -> Void)?) {
+    init(urls: [URL], language: AppLanguage, glassOpacity: Double = RightyConfig.defaultGlassOpacity, onCopyFeedback: ((String) -> Void)?) {
         self.language = language
         self.glassOpacity = RightyConfig.clampGlassOpacity(glassOpacity)
-        self.glassBackdropBlur = glassBackdropBlur
         self.totalCount = urls.count
         self.extraCount = max(0, urls.count - 5)
         self.onCopyFeedback = onCopyFeedback
@@ -429,7 +420,6 @@ private struct FileInfoSheetView: View {
         }
         .frame(width: 480, height: state.totalCount == 1 ? 520 : 500)
         .environment(\.glassFrostiness, state.glassOpacity)
-        .environment(\.glassBackdropBlur, state.glassBackdropBlur)
         .background(OverlayScrollbarsConfigurator(trigger: state.entries.count))
     }
 

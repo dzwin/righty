@@ -26,7 +26,6 @@ struct ContentView: View {
         }
         .frame(minWidth: 980, minHeight: 640)
         .environment(\.glassFrostiness, model.config.glassOpacity)
-        .environment(\.glassBackdropBlur, model.config.glassBackdropBlur)
         .ignoresSafeArea(.container, edges: .top)
         .background {
             // Cmd+1..7 切换侧边栏分类

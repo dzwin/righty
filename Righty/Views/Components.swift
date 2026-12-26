@@ -7,71 +7,57 @@ import UniformTypeIdentifiers
 struct LiquidGlassCanvasBackground: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.glassFrostiness) private var glassFrostiness
-    @Environment(\.glassBackdropBlur) private var glassBackdropBlur
 
     var body: some View {
         let t = UI.clampedFrost(glassFrostiness)
-        let glowPrimary = (colorScheme == .dark ? 0.16 : 0.10) * (1.0 - t * 0.45)
-        let glowSecondary = (colorScheme == .dark ? 0.11 : 0.08) * (1.0 - t * 0.45)
+        let glowPrimary = (colorScheme == .dark ? 0.10 : 0.06) * (1.0 - t * 0.35)
+        let glowSecondary = (colorScheme == .dark ? 0.07 : 0.05) * (1.0 - t * 0.35)
         ZStack {
-            if glassBackdropBlur {
-                #if compiler(>=6.2)
-                if #available(macOS 26.0, *) {
-                    NativeLiquidGlassSurface(
-                        style: .regular,
-                        tintColor: UI.glassTintNSColor(frost: t, colorScheme: colorScheme),
-                        cornerRadius: 16
-                    )
-                    gradientOverlay(
-                        fill: UI.nativeGlassOverlayFill(frost: t, colorScheme: colorScheme),
-                        glowPrimary: glowPrimary,
-                        glowSecondary: glowSecondary
-                    )
-                } else {
-                    VisualEffectSurface(material: UI.canvasMaterial(for: t), blendingMode: .behindWindow)
-                    gradientOverlay(
-                        fill: UI.canvasFill(frost: t, backdropBlur: true, colorScheme: colorScheme),
-                        glowPrimary: glowPrimary,
-                        glowSecondary: glowSecondary
-                    )
-                }
-                #else
-                VisualEffectSurface(material: UI.canvasMaterial(for: t), blendingMode: .behindWindow)
-                gradientOverlay(
-                    fill: UI.canvasFill(frost: t, backdropBlur: true, colorScheme: colorScheme),
+            #if compiler(>=6.2)
+            if #available(macOS 26.0, *) {
+                NativeLiquidGlassSurface(
+                    style: .regular,
+                    tintColor: UI.glassTintNSColor(frost: t, colorScheme: colorScheme),
+                    cornerRadius: 16
+                )
+                ambientTintLayer(
+                    fill: UI.nativeGlassOverlayFill(frost: t, colorScheme: colorScheme),
                     glowPrimary: glowPrimary,
                     glowSecondary: glowSecondary
                 )
-                #endif
             } else {
-                gradientOverlay(
-                    fill: UI.canvasFill(frost: t, backdropBlur: false, colorScheme: colorScheme),
+                VisualEffectSurface(material: UI.canvasMaterial(for: t), blendingMode: .behindWindow)
+                ambientTintLayer(
+                    fill: UI.canvasFill(frost: t, colorScheme: colorScheme),
                     glowPrimary: glowPrimary,
                     glowSecondary: glowSecondary
                 )
             }
+            #else
+            VisualEffectSurface(material: UI.canvasMaterial(for: t), blendingMode: .behindWindow)
+            ambientTintLayer(
+                fill: UI.canvasFill(frost: t, colorScheme: colorScheme),
+                glowPrimary: glowPrimary,
+                glowSecondary: glowSecondary
+            )
+            #endif
         }
         .ignoresSafeArea()
     }
 
-    // 静态渐变底图栅格化为单张纹理，避免列表滚动时逐帧重算两层大半径渐变
-    private func gradientOverlay(fill: Color, glowPrimary: Double, glowSecondary: Double) -> some View {
-        ZStack {
-            fill
-            RadialGradient(
-                colors: [UI.accent.opacity(glowPrimary), Color.clear],
-                center: UnitPoint(x: 0.86, y: 0.08),
-                startRadius: 20,
-                endRadius: 520
+    // 单层原生线性渐变，避免全窗 .drawingGroup() 离屏 Metal 表面拖累调度中心帧率
+    private func ambientTintLayer(fill: Color, glowPrimary: Double, glowSecondary: Double) -> some View {
+        fill.overlay(
+            LinearGradient(
+                colors: [
+                    UI.accentCyan.opacity(glowSecondary),
+                    Color.clear,
+                    UI.accent.opacity(glowPrimary)
+                ],
+                startPoint: .bottomLeading,
+                endPoint: .topTrailing
             )
-            RadialGradient(
-                colors: [UI.accentCyan.opacity(glowSecondary), Color.clear],
-                center: UnitPoint(x: 0.14, y: 0.92),
-                startRadius: 20,
-                endRadius: 460
-            )
-        }
-        .drawingGroup()
+        )
     }
 }
 
@@ -509,10 +495,10 @@ private struct LiquidGlassThumbSurface: View {
             )
         }
         .shadow(
-            color: UI.accent.opacity(isDragging ? 0.42 : 0.26),
-            radius: isDragging ? 9 : 4,
+            color: UI.accent.opacity(isDragging ? 0.36 : 0.22),
+            radius: isDragging ? 7 : 2.5,
             x: 0,
-            y: isDragging ? 3 : 1.5
+            y: isDragging ? 2.5 : 1.5
         )
     }
 }
@@ -871,8 +857,7 @@ struct LiquidGlassFrostSlider: View {
                                 )
                         )
                         .frame(width: knobW, height: knobH)
-                        .shadow(color: Color.black.opacity(isDragging ? 0.28 : 0.18), radius: isDragging ? 7 : 3.5, x: 0, y: 2)
-                        .shadow(color: UI.accent.opacity(isDragging ? 0.35 : 0.12), radius: isDragging ? 8 : 3, x: 0, y: 1)
+                        .shadow(color: Color.black.opacity(isDragging ? 0.24 : 0.16), radius: isDragging ? 5 : 2.5, x: 0, y: 1.5)
                         .offset(x: knobX)
                         .animation(.spring(response: 0.22, dampingFraction: 0.76), value: isDragging)
                 }

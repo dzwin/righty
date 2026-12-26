@@ -7,7 +7,6 @@ struct SidebarView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.glassFrostiness) private var glassFrostiness
-    @Environment(\.glassBackdropBlur) private var glassBackdropBlur
     @Binding var section: SidebarSection
 
     var body: some View {
@@ -80,15 +79,15 @@ struct SidebarView: View {
         .frame(width: 228)
         .frame(maxHeight: .infinity)
         .background {
-            if glassBackdropBlur && !UI.usesNativeLiquidGlass {
+            if UI.usesNativeLiquidGlass {
+                UI.sidebarOverlayFill(frost: glassFrostiness, colorScheme: colorScheme)
+                    .ignoresSafeArea()
+            } else {
                 ZStack {
                     VisualEffectSurface(material: UI.sidebarMaterial(for: glassFrostiness), blendingMode: .behindWindow)
                     UI.sidebarFill(frost: glassFrostiness, colorScheme: colorScheme)
                 }
                 .ignoresSafeArea()
-            } else {
-                UI.sidebarOverlayFill(frost: glassFrostiness, backdropBlur: glassBackdropBlur, colorScheme: colorScheme)
-                    .ignoresSafeArea()
             }
         }
     }
@@ -169,7 +168,6 @@ private struct SidebarNavRow: View {
                     .interpolation(.high)
                     .scaledToFit()
                     .frame(width: 24, height: 24)
-                    .shadow(color: Color.black.opacity(selected ? 0.18 : 0.08), radius: 2, x: 0, y: 1)
 
                 Text(item.title(lang: model.config.language))
                     .font(.system(size: 13.5, weight: selected ? .semibold : .medium))

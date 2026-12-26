@@ -61,15 +61,15 @@ enum UI {
         dark: NSColor(srgbRed: 0.06, green: 0.07, blue: 0.095, alpha: 0.42)
     )
     static let glassCardFill = dynamic(
-        light: NSColor(white: 1.0, alpha: 0.70),
+        light: NSColor(srgbRed: 0.96, green: 0.975, blue: 1.0, alpha: 0.48),
         dark: NSColor(srgbRed: 0.15, green: 0.17, blue: 0.21, alpha: 0.56)
     )
     static let glassCardElevated = dynamic(
-        light: NSColor(white: 1.0, alpha: 0.86),
+        light: NSColor(srgbRed: 0.97, green: 0.982, blue: 1.0, alpha: 0.58),
         dark: NSColor(srgbRed: 0.20, green: 0.225, blue: 0.28, alpha: 0.68)
     )
     static let glassInputFill = dynamic(
-        light: NSColor(srgbRed: 0.91, green: 0.93, blue: 0.96, alpha: 0.68),
+        light: NSColor(srgbRed: 0.84, green: 0.88, blue: 0.95, alpha: 0.48),
         dark: NSColor(srgbRed: 0.10, green: 0.115, blue: 0.145, alpha: 0.64)
     )
     static let rowHover = dynamic(
@@ -116,18 +116,12 @@ enum UI {
         return .windowBackground
     }
 
-    static func canvasFill(frost: Double, backdropBlur: Bool, colorScheme: ColorScheme) -> Color {
+    static func canvasFill(frost: Double, colorScheme: ColorScheme) -> Color {
         let t = clampedFrost(frost)
-        if !backdropBlur {
-            if colorScheme == .dark {
-                return Color(red: 0.075, green: 0.085, blue: 0.115, opacity: 0.78 + t * 0.20)
-            }
-            return Color(red: 0.955, green: 0.968, blue: 0.992, opacity: 0.80 + t * 0.18)
-        }
         if colorScheme == .dark {
-            return Color(red: 0.075, green: 0.085, blue: 0.110, opacity: 0.04 + t * 0.84)
+            return Color(red: 0.075, green: 0.085, blue: 0.110, opacity: 0.04 + t * 0.78)
         }
-        return Color(red: 0.95, green: 0.965, blue: 0.99, opacity: 0.05 + t * 0.83)
+        return Color(red: 0.92, green: 0.945, blue: 0.985, opacity: 0.08 + t * 0.72)
     }
 
     static func sidebarFill(frost: Double, colorScheme: ColorScheme) -> Color {
@@ -138,18 +132,12 @@ enum UI {
         return Color(red: 0.93, green: 0.95, blue: 0.985, opacity: 0.04 + t * 0.78)
     }
 
-    static func sidebarOverlayFill(frost: Double, backdropBlur: Bool = true, colorScheme: ColorScheme) -> Color {
+    static func sidebarOverlayFill(frost: Double, colorScheme: ColorScheme) -> Color {
         let t = clampedFrost(frost)
-        if backdropBlur {
-            if colorScheme == .dark {
-                return Color(red: 0.02, green: 0.03, blue: 0.05, opacity: 0.14 + t * 0.12)
-            }
-            return Color(red: 0.86, green: 0.90, blue: 0.96, opacity: 0.14 + t * 0.14)
-        }
         if colorScheme == .dark {
-            return Color(red: 0.02, green: 0.03, blue: 0.05, opacity: 0.24 + t * 0.12)
+            return Color(red: 0.02, green: 0.03, blue: 0.05, opacity: 0.14 + t * 0.12)
         }
-        return Color(red: 0.86, green: 0.90, blue: 0.96, opacity: 0.24 + t * 0.12)
+        return Color(red: 0.84, green: 0.89, blue: 0.97, opacity: 0.14 + t * 0.14)
     }
 
     static var usesNativeLiquidGlass: Bool {
@@ -162,9 +150,9 @@ enum UI {
     static func glassTintNSColor(frost: Double, colorScheme: ColorScheme) -> NSColor {
         let t = clampedFrost(frost)
         if colorScheme == .dark {
-            return NSColor(srgbRed: 0.06, green: 0.075, blue: 0.11, alpha: 0.04 + t * 0.72)
+            return NSColor(srgbRed: 0.06, green: 0.075, blue: 0.11, alpha: 0.04 + t * 0.70)
         }
-        return NSColor(srgbRed: 0.96, green: 0.97, blue: 0.995, alpha: 0.08 + t * 0.72)
+        return NSColor(srgbRed: 0.92, green: 0.945, blue: 0.985, alpha: 0.08 + t * 0.62)
     }
 
     static func nativeGlassOverlayFill(frost: Double, colorScheme: ColorScheme) -> Color {
@@ -172,25 +160,22 @@ enum UI {
         if colorScheme == .dark {
             return Color(red: 0.075, green: 0.085, blue: 0.115, opacity: t * 0.44)
         }
-        return Color(red: 0.955, green: 0.968, blue: 0.992, opacity: t * 0.48)
+        return Color(red: 0.91, green: 0.938, blue: 0.980, opacity: t * 0.56)
     }
 
-    static func cardFill(frost: Double, elevated: Bool, backdropBlur: Bool = false, colorScheme: ColorScheme) -> Color {
+    static func cardFill(frost: Double, elevated: Bool, colorScheme: ColorScheme) -> Color {
         let t = clampedFrost(frost)
-        if !backdropBlur {
-            if colorScheme == .dark {
-                let base = elevated ? 0.72 : 0.66
-                return Color(red: 0.15, green: 0.17, blue: 0.21, opacity: min(0.98, base + t * 0.30))
-            }
-            let base = elevated ? 0.78 : 0.72
-            return Color(white: 1.0, opacity: min(0.98, base + t * 0.24))
-        }
         if colorScheme == .dark {
             let base = elevated ? 0.22 : 0.16
-            return Color(red: 0.15, green: 0.17, blue: 0.21, opacity: min(0.94, base + t * 0.70))
+            return Color(red: 0.15, green: 0.17, blue: 0.21, opacity: min(0.64, base + t * 0.42))
         }
-        let base = elevated ? 0.28 : 0.22
-        return Color(white: 1.0, opacity: min(0.95, base + t * 0.68))
+        let base = elevated ? 0.36 : 0.28
+        return Color(
+            red: elevated ? 0.975 : 0.965,
+            green: elevated ? 0.985 : 0.978,
+            blue: 1.0,
+            opacity: min(0.64, base + t * 0.26)
+        )
     }
 
     static func specularOpacity(frost: Double, colorScheme: ColorScheme) -> Double {
@@ -206,19 +191,10 @@ private struct GlassFrostinessKey: EnvironmentKey {
     static let defaultValue: Double = RightyConfig.defaultGlassOpacity
 }
 
-private struct GlassBackdropBlurKey: EnvironmentKey {
-    static let defaultValue: Bool = true
-}
-
 extension EnvironmentValues {
     var glassFrostiness: Double {
         get { self[GlassFrostinessKey.self] }
         set { self[GlassFrostinessKey.self] = newValue }
-    }
-
-    var glassBackdropBlur: Bool {
-        get { self[GlassBackdropBlurKey.self] }
-        set { self[GlassBackdropBlurKey.self] = newValue }
     }
 }
 
@@ -302,7 +278,7 @@ struct NativeLiquidGlassSurface: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSGlassEffectView, context: Context) {
         if nsView.style != style { nsView.style = style }
-        nsView.tintColor = tintColor
+        if nsView.tintColor != tintColor { nsView.tintColor = tintColor }
         if nsView.cornerRadius != cornerRadius { nsView.cornerRadius = cornerRadius }
     }
 }
@@ -322,9 +298,9 @@ struct VisualEffectSurface: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        nsView.material = material
-        nsView.blendingMode = blendingMode
-        nsView.state = state
+        if nsView.material != material { nsView.material = material }
+        if nsView.blendingMode != blendingMode { nsView.blendingMode = blendingMode }
+        if nsView.state != state { nsView.state = state }
     }
 }
 
@@ -332,7 +308,6 @@ struct VisualEffectSurface: NSViewRepresentable {
 struct LiquidGlassCardModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.glassFrostiness) private var glassFrostiness
-    @Environment(\.glassBackdropBlur) private var glassBackdropBlur
     var cornerRadius: CGFloat = 14
     var elevated: Bool = false
 
@@ -343,9 +318,14 @@ struct LiquidGlassCardModifier: ViewModifier {
             .clipShape(shape)
             .background(
                 ZStack {
-                    shape
-                        .fill(UI.cardFill(frost: glassFrostiness, elevated: elevated, backdropBlur: glassBackdropBlur, colorScheme: colorScheme))
-                        .shadow(color: UI.shadow, radius: elevated ? 10 : 6, x: 0, y: elevated ? 4 : 2)
+                    if elevated {
+                        shape
+                            .fill(UI.cardFill(frost: glassFrostiness, elevated: true, colorScheme: colorScheme))
+                            .shadow(color: UI.shadow, radius: 5, x: 0, y: 2)
+                    } else {
+                        shape
+                            .fill(UI.cardFill(frost: glassFrostiness, elevated: false, colorScheme: colorScheme))
+                    }
                     shape.fill(
                         LinearGradient(
                             colors: [Color.white.opacity(specularOpacity), Color.white.opacity(0.0)],

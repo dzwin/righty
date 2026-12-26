@@ -83,14 +83,6 @@ struct GeneralPage: View {
 
                 glassDivider
 
-                settingSwitchRow(
-                    title: L10n.t("窗口背景磨砂模糊", "Window Backdrop Blur", lang: lang),
-                    subtitle: L10n.t("默认开启 macOS 原生液态玻璃磨砂虚化；关闭后切换为无模糊纯透明模式", "Uses native macOS Liquid Glass backdrop blur; turn off for flat transparency", lang: lang),
-                    isOn: $model.config.glassBackdropBlur
-                )
-
-                glassDivider
-
                 settingRow(
                     title: L10n.t("右键菜单生效范围", "Disk Scope", lang: lang),
                     subtitle: L10n.t("仅在系统盘生效，或同时覆盖外接移动硬盘 / U 盘", "Limit context menu to system disk or include external drives", lang: lang)

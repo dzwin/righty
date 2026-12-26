@@ -64,12 +64,10 @@ enum QRCodeGenerator {
 final class QRCodeState: ObservableObject {
     @Published var language: AppLanguage
     @Published var glassOpacity: Double
-    @Published var glassBackdropBlur: Bool
 
-    init(language: AppLanguage, glassOpacity: Double = RightyConfig.defaultGlassOpacity, glassBackdropBlur: Bool = true) {
+    init(language: AppLanguage, glassOpacity: Double = RightyConfig.defaultGlassOpacity) {
         self.language = language
         self.glassOpacity = RightyConfig.clampGlassOpacity(glassOpacity)
-        self.glassBackdropBlur = glassBackdropBlur
     }
 }
 
@@ -79,7 +77,6 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
     private var currentAppearance: AppAppearance = .system
     private var currentLanguage: AppLanguage = .system
     private var currentGlassOpacity: Double = RightyConfig.defaultGlassOpacity
-    private var currentGlassBackdropBlur: Bool = true
     private var activeState: QRCodeState?
 
     func applyAppearance(_ mode: AppAppearance) {
@@ -99,21 +96,13 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
         activeState?.glassOpacity = clamped
     }
 
-    func applyGlassBackdropBlur(_ enabled: Bool) {
-        currentGlassBackdropBlur = enabled
-        activeState?.glassBackdropBlur = enabled
-    }
-
-    func show(initialText: String, alternateContent: String?, title: String, appearance: AppAppearance? = nil, language: AppLanguage = .system, glassOpacity: Double? = nil, glassBackdropBlur: Bool? = nil) {
+    func show(initialText: String, alternateContent: String?, title: String, appearance: AppAppearance? = nil, language: AppLanguage = .system, glassOpacity: Double? = nil) {
         DispatchQueue.main.async {
             if let appearance {
                 self.currentAppearance = appearance
             }
             if let glassOpacity {
                 self.currentGlassOpacity = RightyConfig.clampGlassOpacity(glassOpacity)
-            }
-            if let glassBackdropBlur {
-                self.currentGlassBackdropBlur = glassBackdropBlur
             }
             self.currentLanguage = language
             // 关闭并释放上一次打开的二维码窗口，避免窗口堆叠与长期内存残留
@@ -123,7 +112,7 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
                 self.windowController = nil
             }
 
-            let state = QRCodeState(language: language, glassOpacity: self.currentGlassOpacity, glassBackdropBlur: self.currentGlassBackdropBlur)
+            let state = QRCodeState(language: language, glassOpacity: self.currentGlassOpacity)
             self.activeState = state
             let rootView = QRCodeSheetView(
                 state: state,
@@ -324,7 +313,6 @@ private struct QRCodeSheetView: View {
         }
         .frame(width: 420, height: 536)
         .environment(\.glassFrostiness, state.glassOpacity)
-        .environment(\.glassBackdropBlur, state.glassBackdropBlur)
         .background(OverlayScrollbarsConfigurator(trigger: 0))
         .onChange(of: text) { _, newValue in
             qrImage = QRCodeGenerator.makeImage(from: newValue, dimension: 512)
