@@ -31,7 +31,6 @@ final class ActionHUDPresenter {
         style: Style = .success,
         duration: TimeInterval = 1.6,
         appearance: AppAppearance = .system,
-        glassOpacity: Double = RightyConfig.defaultGlassOpacity,
         enabled: Bool = true
     ) {
         guard enabled else { return }
@@ -45,8 +44,7 @@ final class ActionHUDPresenter {
             let view = ActionHUDView(
                 message: message,
                 systemImage: systemImage,
-                tint: style.tint,
-                glassOpacity: RightyConfig.clampGlassOpacity(glassOpacity)
+                tint: style.tint
             )
             let hosting = NSHostingView(rootView: view)
             let fitting = hosting.fittingSize
@@ -119,10 +117,8 @@ private struct ActionHUDView: View {
     let message: String
     let systemImage: String
     let tint: Color
-    let glassOpacity: Double
 
     var body: some View {
-        let t = RightyConfig.clampGlassOpacity(glassOpacity)
         HStack(spacing: 9) {
             Image(systemName: systemImage)
                 .font(.system(size: 14, weight: .semibold))
@@ -140,8 +136,8 @@ private struct ActionHUDView: View {
                 VisualEffectSurface(material: .popover, blendingMode: .behindWindow)
                 Capsule(style: .continuous).fill(
                     colorScheme == .dark
-                        ? Color(red: 0.12, green: 0.13, blue: 0.17, opacity: 0.28 + t * 0.54)
-                        : Color(white: 1.0, opacity: 0.34 + t * 0.56)
+                        ? Color(red: 0.12, green: 0.13, blue: 0.17, opacity: 0.56)
+                        : Color(white: 1.0, opacity: 0.68)
                 )
             }
             .clipShape(Capsule(style: .continuous))

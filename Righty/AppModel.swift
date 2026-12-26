@@ -190,7 +190,6 @@ final class AppModel: ObservableObject {
             style: style,
             duration: duration,
             appearance: cfg.appearance,
-            glassOpacity: cfg.glassOpacity,
             enabled: cfg.showActionHUD
         )
     }

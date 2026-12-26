@@ -51,26 +51,30 @@ enum UI {
         dark: NSColor(srgbRed: 0.68, green: 0.72, blue: 0.80, alpha: 0.72)
     )
 
-    // 卡片与输入区半透明表面色
-    static let canvasTint = dynamic(
-        light: NSColor(srgbRed: 0.95, green: 0.965, blue: 0.99, alpha: 0.62),
-        dark: NSColor(srgbRed: 0.075, green: 0.085, blue: 0.110, alpha: 0.58)
+    // 分栏画布与卡片表面色（右栏不透明防闪屏，左栏轻量原生毛玻璃）
+    static let detailCanvasTop = dynamic(
+        light: NSColor(srgbRed: 0.915, green: 0.940, blue: 0.980, alpha: 1.0),
+        dark: NSColor(srgbRed: 0.085, green: 0.098, blue: 0.132, alpha: 1.0)
+    )
+    static let detailCanvasBottom = dynamic(
+        light: NSColor(srgbRed: 0.945, green: 0.962, blue: 0.990, alpha: 1.0),
+        dark: NSColor(srgbRed: 0.068, green: 0.078, blue: 0.106, alpha: 1.0)
     )
     static let sidebarTint = dynamic(
-        light: NSColor(srgbRed: 0.93, green: 0.95, blue: 0.985, alpha: 0.38),
-        dark: NSColor(srgbRed: 0.06, green: 0.07, blue: 0.095, alpha: 0.42)
+        light: NSColor(srgbRed: 0.90, green: 0.93, blue: 0.98, alpha: 0.24),
+        dark: NSColor(srgbRed: 0.05, green: 0.06, blue: 0.085, alpha: 0.30)
     )
     static let glassCardFill = dynamic(
-        light: NSColor(srgbRed: 0.96, green: 0.975, blue: 1.0, alpha: 0.48),
-        dark: NSColor(srgbRed: 0.15, green: 0.17, blue: 0.21, alpha: 0.56)
+        light: NSColor(srgbRed: 0.975, green: 0.985, blue: 1.0, alpha: 0.76),
+        dark: NSColor(srgbRed: 0.125, green: 0.142, blue: 0.185, alpha: 0.86)
     )
     static let glassCardElevated = dynamic(
-        light: NSColor(srgbRed: 0.97, green: 0.982, blue: 1.0, alpha: 0.58),
-        dark: NSColor(srgbRed: 0.20, green: 0.225, blue: 0.28, alpha: 0.68)
+        light: NSColor(srgbRed: 0.985, green: 0.992, blue: 1.0, alpha: 0.84),
+        dark: NSColor(srgbRed: 0.165, green: 0.188, blue: 0.242, alpha: 0.92)
     )
     static let glassInputFill = dynamic(
-        light: NSColor(srgbRed: 0.84, green: 0.88, blue: 0.95, alpha: 0.48),
-        dark: NSColor(srgbRed: 0.10, green: 0.115, blue: 0.145, alpha: 0.64)
+        light: NSColor(srgbRed: 0.85, green: 0.89, blue: 0.955, alpha: 0.56),
+        dark: NSColor(srgbRed: 0.095, green: 0.110, blue: 0.145, alpha: 0.78)
     )
     static let rowHover = dynamic(
         light: NSColor(srgbRed: 0.04, green: 0.44, blue: 0.95, alpha: 0.065),
@@ -96,91 +100,6 @@ enum UI {
         light: NSColor(srgbRed: 0.08, green: 0.14, blue: 0.26, alpha: 0.08),
         dark: NSColor(white: 0.0, alpha: 0.36)
     )
-
-    // 根据通透度（0 = 最通透，1 = 最磨砂）连续插值背景与卡片质感
-    static func clampedFrost(_ value: Double) -> Double {
-        RightyConfig.clampGlassOpacity(value)
-    }
-
-    static func canvasMaterial(for frost: Double) -> NSVisualEffectView.Material {
-        let t = clampedFrost(frost)
-        if t < 0.42 { return .popover }
-        if t < 0.78 { return .sidebar }
-        return .windowBackground
-    }
-
-    static func canvasFill(frost: Double, colorScheme: ColorScheme) -> Color {
-        let t = clampedFrost(frost)
-        if colorScheme == .dark {
-            return Color(red: 0.06, green: 0.075, blue: 0.11, opacity: 0.06 + t * 0.76)
-        }
-        return Color(red: 0.91, green: 0.94, blue: 0.985, opacity: 0.10 + t * 0.68)
-    }
-
-    static func sidebarOverlayFill(frost: Double, colorScheme: ColorScheme) -> Color {
-        let t = clampedFrost(frost)
-        if colorScheme == .dark {
-            return Color(red: 0.02, green: 0.03, blue: 0.05, opacity: 0.14 + t * 0.12)
-        }
-        return Color(red: 0.84, green: 0.89, blue: 0.97, opacity: 0.14 + t * 0.14)
-    }
-
-    static var usesNativeLiquidGlass: Bool {
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) { return true }
-        #endif
-        return false
-    }
-
-    static func glassTintNSColor(frost: Double, colorScheme: ColorScheme) -> NSColor {
-        let t = clampedFrost(frost)
-        if colorScheme == .dark {
-            return NSColor(srgbRed: 0.06, green: 0.075, blue: 0.11, alpha: 0.04 + t * 0.70)
-        }
-        return NSColor(srgbRed: 0.92, green: 0.945, blue: 0.985, alpha: 0.08 + t * 0.62)
-    }
-
-    static func nativeGlassOverlayFill(frost: Double, colorScheme: ColorScheme) -> Color {
-        let t = clampedFrost(frost)
-        if colorScheme == .dark {
-            return Color(red: 0.075, green: 0.085, blue: 0.115, opacity: t * 0.44)
-        }
-        return Color(red: 0.91, green: 0.938, blue: 0.980, opacity: t * 0.56)
-    }
-
-    static func cardFill(frost: Double, elevated: Bool, colorScheme: ColorScheme) -> Color {
-        let t = clampedFrost(frost)
-        if colorScheme == .dark {
-            let base = elevated ? 0.22 : 0.16
-            return Color(red: 0.15, green: 0.17, blue: 0.21, opacity: min(0.64, base + t * 0.42))
-        }
-        let base = elevated ? 0.36 : 0.28
-        return Color(
-            red: elevated ? 0.975 : 0.965,
-            green: elevated ? 0.985 : 0.978,
-            blue: 1.0,
-            opacity: min(0.64, base + t * 0.26)
-        )
-    }
-
-    static func specularOpacity(frost: Double, colorScheme: ColorScheme) -> Double {
-        let t = clampedFrost(frost)
-        if colorScheme == .dark {
-            return 0.045 + (1.0 - t) * 0.055
-        }
-        return 0.12 + (1.0 - t) * 0.12
-    }
-}
-
-private struct GlassFrostinessKey: EnvironmentKey {
-    static let defaultValue: Double = RightyConfig.defaultGlassOpacity
-}
-
-extension EnvironmentValues {
-    var glassFrostiness: Double {
-        get { self[GlassFrostinessKey.self] }
-        set { self[GlassFrostinessKey.self] = newValue }
-    }
 }
 
 // MARK: - 侧边栏导航定义
@@ -246,32 +165,6 @@ func uiImage(_ name: String) -> Image {
 
 // MARK: - 毛玻璃材质与卡片修饰符
 
-#if compiler(>=6.2)
-@available(macOS 26.0, *)
-struct NativeLiquidGlassSurface: NSViewRepresentable {
-    let style: NSGlassEffectView.Style
-    let tintColor: NSColor
-    var cornerRadius: CGFloat = 16
-
-    func makeNSView(context: Context) -> NSGlassEffectView {
-        let view = NSGlassEffectView()
-        view.style = style
-        view.tintColor = tintColor
-        view.cornerRadius = cornerRadius
-        if #available(macOS 27.0, *) {
-            view.effectIsInteractive = false
-        }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSGlassEffectView, context: Context) {
-        if nsView.style != style { nsView.style = style }
-        if nsView.tintColor != tintColor { nsView.tintColor = tintColor }
-        if nsView.cornerRadius != cornerRadius { nsView.cornerRadius = cornerRadius }
-    }
-}
-#endif
-
 struct VisualEffectSurface: NSViewRepresentable {
     let material: NSVisualEffectView.Material
     var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
@@ -292,27 +185,26 @@ struct VisualEffectSurface: NSViewRepresentable {
     }
 }
 
-// 卡片容器修饰符，跟随当前 colorScheme 与液态玻璃通透度调整填充与高光
+// 卡片容器修饰符，保持液态玻璃高光与精致边框
 struct LiquidGlassCardModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.glassFrostiness) private var glassFrostiness
     var cornerRadius: CGFloat = 14
     var elevated: Bool = false
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let specularOpacity = UI.specularOpacity(frost: glassFrostiness, colorScheme: colorScheme)
+        let specularOpacity = colorScheme == .dark ? 0.06 : 0.18
         content
             .clipShape(shape)
             .background(
                 ZStack {
                     if elevated {
                         shape
-                            .fill(UI.cardFill(frost: glassFrostiness, elevated: true, colorScheme: colorScheme))
+                            .fill(UI.glassCardElevated)
                             .shadow(color: UI.shadow, radius: 5, x: 0, y: 2)
                     } else {
                         shape
-                            .fill(UI.cardFill(frost: glassFrostiness, elevated: false, colorScheme: colorScheme))
+                            .fill(UI.glassCardFill)
                     }
                     shape.fill(
                         LinearGradient(

@@ -8,24 +8,20 @@ struct ContentView: View {
     @State private var section: SidebarSection = .general
 
     var body: some View {
-        ZStack {
-            LiquidGlassCanvasBackground()
+        HStack(spacing: 0) {
+            SidebarView(section: $section)
 
-            HStack(spacing: 0) {
-                SidebarView(section: $section)
+            Rectangle()
+                .fill(UI.hairline)
+                .frame(width: 1)
+                .ignoresSafeArea()
 
-                Rectangle()
-                    .fill(UI.hairline)
-                    .frame(width: 1)
-                    .ignoresSafeArea()
-
-                detail
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(OverlayScrollbarsConfigurator(trigger: section))
-            }
+            detail
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(LiquidGlassCanvasBackground())
+                .background(OverlayScrollbarsConfigurator(trigger: section))
         }
         .frame(minWidth: 980, minHeight: 640)
-        .environment(\.glassFrostiness, model.config.glassOpacity)
         .ignoresSafeArea(.container, edges: .top)
         .background {
             // Cmd+1..7 切换侧边栏分类

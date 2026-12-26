@@ -41,7 +41,7 @@ struct RightyCoreTests {
         run("ToolboxCatalog.isImageURL rejects SVG and accepts raster formats") { try testImageURLFiltering() }
         run("English localization for errors, security and helpers") { try testEnglishErrorAndHelperLocalization() }
         run("ToolboxCatalog completeness for English names and icon assets") { try testToolboxDescriptorCompleteness() }
-        run("RightyConfig glassOpacity defaults and clamping") { try testGlassOpacityConfigDefaultsAndClamping() }
+        run("Legacy config ignores removed glass keys") { try testLegacyGlassKeysIgnored() }
         run("MenuModelBuilder prioritizeInstalledApps stable ordering") { try testPrioritizeInstalledAppsOrdering() }
 
         print("\nSummary: \(passed) passed, \(failed) failed")
@@ -1134,25 +1134,15 @@ struct RightyCoreTests {
         }
     }
 
-    // MARK: - 31. glassOpacity 默认值、旧配置兼容与边界钳制
+    // MARK: - 31. 旧配置兼容：自动忽略已移除的玻璃滑块/模糊开关字段
 
-    private static func testGlassOpacityConfigDefaultsAndClamping() throws {
-        try expectEqual(RightyConfig.default.glassOpacity, 0.55, "默认 glassOpacity 应为 0.55")
-
-        let legacy = try JSONDecoder().decode(RightyConfig.self, from: Data(#"{"showMenuIcons": true, "glassBackdropBlur": false}"#.utf8))
-        try expectEqual(legacy.glassOpacity, 0.55, "旧配置缺失 glassOpacity 时应回退 0.55")
-
-        let low = try JSONDecoder().decode(RightyConfig.self, from: Data(#"{"glassOpacity": -0.4}"#.utf8))
-        try expectEqual(low.glassOpacity, 0.0, "负数 glassOpacity 应钳制到 0.0")
-
-        let high = try JSONDecoder().decode(RightyConfig.self, from: Data(#"{"glassOpacity": 1.8}"#.utf8))
-        try expectEqual(high.glassOpacity, 1.0, "大于 1 的 glassOpacity 应钳制到 1.0")
-
-        var custom = RightyConfig.default
-        custom.glassOpacity = 0.25
-        let encoded = try JSONEncoder().encode(custom)
+    private static func testLegacyGlassKeysIgnored() throws {
+        let legacyData = Data(#"{"showMenuIcons": true, "glassOpacity": 0.25, "glassBackdropBlur": false}"#.utf8)
+        let decoded = try ConfigStore.validateAndDecode(legacyData)
+        try expectEqual(decoded.showMenuIcons, true, "含旧玻璃字段的配置应正常解码")
+        let encoded = try JSONEncoder().encode(decoded)
         let roundTripped = try ConfigStore.validateAndDecode(encoded)
-        try expectEqual(roundTripped.glassOpacity, 0.25, "导出再导入应保留 glassOpacity")
+        try expectEqual(roundTripped.showMenuIcons, true, "重新编码解码应保持一致")
     }
 
     // MARK: - 32. 工具箱已安装应用稳定置顶

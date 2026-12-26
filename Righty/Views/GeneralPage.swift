@@ -74,16 +74,6 @@ struct GeneralPage: View {
                 glassDivider
 
                 settingRow(
-                    title: L10n.t("液态玻璃通透度", "Liquid Glass Frost", lang: lang),
-                    subtitle: L10n.t("最左最通透、最右最磨砂，实时调节窗口与卡片质感", "Slide left for clearer glass or right for stronger frost", lang: lang)
-                ) {
-                    LiquidGlassFrostSlider(value: $model.config.glassOpacity, lang: lang)
-                        .frame(width: 268)
-                }
-
-                glassDivider
-
-                settingRow(
                     title: L10n.t("右键菜单生效范围", "Disk Scope", lang: lang),
                     subtitle: L10n.t("仅在系统盘生效，或同时覆盖外接移动硬盘 / U 盘", "Limit context menu to system disk or include external drives", lang: lang)
                 ) {

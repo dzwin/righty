@@ -6,58 +6,25 @@ import UniformTypeIdentifiers
 
 struct LiquidGlassCanvasBackground: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.glassFrostiness) private var glassFrostiness
 
     var body: some View {
-        let t = UI.clampedFrost(glassFrostiness)
-        let glowPrimary = (colorScheme == .dark ? 0.10 : 0.06) * (1.0 - t * 0.35)
-        let glowSecondary = (colorScheme == .dark ? 0.07 : 0.05) * (1.0 - t * 0.35)
-        ZStack {
-            #if compiler(>=6.2)
-            if #available(macOS 26.0, *) {
-                NativeLiquidGlassSurface(
-                    style: .regular,
-                    tintColor: UI.glassTintNSColor(frost: t, colorScheme: colorScheme),
-                    cornerRadius: 16
-                )
-                ambientTintLayer(
-                    fill: UI.nativeGlassOverlayFill(frost: t, colorScheme: colorScheme),
-                    glowPrimary: glowPrimary,
-                    glowSecondary: glowSecondary
-                )
-            } else {
-                VisualEffectSurface(material: UI.canvasMaterial(for: t), blendingMode: .behindWindow)
-                ambientTintLayer(
-                    fill: UI.canvasFill(frost: t, colorScheme: colorScheme),
-                    glowPrimary: glowPrimary,
-                    glowSecondary: glowSecondary
-                )
-            }
-            #else
-            VisualEffectSurface(material: UI.canvasMaterial(for: t), blendingMode: .behindWindow)
-            ambientTintLayer(
-                fill: UI.canvasFill(frost: t, colorScheme: colorScheme),
-                glowPrimary: glowPrimary,
-                glowSecondary: glowSecondary
-            )
-            #endif
-        }
-        .ignoresSafeArea()
-    }
-
-    // 单层原生线性渐变，避免全窗 .drawingGroup() 离屏 Metal 表面拖累调度中心帧率
-    private func ambientTintLayer(fill: Color, glowPrimary: Double, glowSecondary: Double) -> some View {
-        fill.overlay(
+        LinearGradient(
+            colors: [UI.detailCanvasTop, UI.detailCanvasBottom],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+        .overlay(
             LinearGradient(
                 colors: [
-                    UI.accentCyan.opacity(glowSecondary),
+                    UI.accentCyan.opacity(colorScheme == .dark ? 0.055 : 0.04),
                     Color.clear,
-                    UI.accent.opacity(glowPrimary)
+                    UI.accent.opacity(colorScheme == .dark ? 0.075 : 0.05)
                 ],
                 startPoint: .bottomLeading,
                 endPoint: .topTrailing
             )
         )
+        .ignoresSafeArea()
     }
 }
 
@@ -453,7 +420,7 @@ struct GlassSearchField: View {
     }
 }
 
-// MARK: - 液态玻璃可拖动分段标签 & 通透度滑块
+// MARK: - 液态玻璃可拖动分段标签
 
 private struct LiquidGlassThumbSurface: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -776,124 +743,6 @@ struct LiquidGlassFilterTabBar<Option: Identifiable & Hashable>: View {
                     }
                 }
         )
-    }
-}
-
-struct LiquidGlassFrostSlider: View {
-    @Binding var value: Double
-    let lang: AppLanguage
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isDragging = false
-
-    var body: some View {
-        let clamped = RightyConfig.clampGlassOpacity(value)
-        HStack(spacing: 8) {
-            HStack(spacing: 3) {
-                Image(systemName: "drop")
-                    .font(.system(size: 10, weight: .semibold))
-                Text(L10n.t("通透", "Clear", lang: lang))
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .foregroundStyle(UI.secondary)
-            .fixedSize(horizontal: true, vertical: false)
-
-            GeometryReader { geo in
-                let knobW: CGFloat = isDragging ? 28 : 24
-                let knobH: CGFloat = isDragging ? 19 : 16
-                let travel = max(1, geo.size.width - knobW)
-                let knobX = CGFloat(clamped) * travel
-                let fillWidth = max(10, knobX + knobW * 0.5)
-
-                ZStack(alignment: .leading) {
-                    // 玻璃凹槽底轨
-                    Capsule(style: .continuous)
-                        .fill(UI.glassInputFill)
-                        .frame(height: 10)
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(
-                                    LinearGradient(
-                                        colors: [UI.glassStrokeBottom, UI.glassStrokeTop.opacity(colorScheme == .dark ? 0.3 : 0.9)],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    ),
-                                    lineWidth: 0.8
-                                )
-                        )
-
-                    // 磨砂进度填充
-                    Capsule(style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [UI.accent.opacity(0.45), UI.accentCyan.opacity(0.88)],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(width: min(geo.size.width, fillWidth), height: 10)
-
-                    // 液态玻璃胶囊滑钮
-                    Capsule(style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(colorScheme == .dark ? 0.95 : 1.0),
-                                    Color(red: 0.92, green: 0.95, blue: 1.0).opacity(colorScheme == .dark ? 0.80 : 0.94),
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(
-                                    LinearGradient(
-                                        colors: [Color.white, UI.accent.opacity(isDragging ? 0.55 : 0.25)],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    ),
-                                    lineWidth: isDragging ? 1.2 : 0.9
-                                )
-                        )
-                        .frame(width: knobW, height: knobH)
-                        .shadow(color: Color.black.opacity(isDragging ? 0.24 : 0.16), radius: isDragging ? 5 : 2.5, x: 0, y: 1.5)
-                        .offset(x: knobX)
-                        .animation(.spring(response: 0.22, dampingFraction: 0.76), value: isDragging)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                        .onChanged { gesture in
-                            isDragging = true
-                            let ratio = Double((gesture.location.x - knobW * 0.5) / travel)
-                            let next = RightyConfig.clampGlassOpacity(ratio)
-                            if abs(next - value) > 0.002 {
-                                value = next
-                            }
-                        }
-                        .onEnded { gesture in
-                            let ratio = Double((gesture.location.x - knobW * 0.5) / travel)
-                            value = RightyConfig.clampGlassOpacity(ratio)
-                            withAnimation(.spring(response: 0.22, dampingFraction: 0.76)) {
-                                isDragging = false
-                            }
-                        }
-                )
-            }
-            .frame(height: 24)
-
-            Text(L10n.t("磨砂", "Frosted", lang: lang))
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(UI.secondary)
-                .fixedSize(horizontal: true, vertical: false)
-
-            Text("\(Int(round(clamped * 100)))%")
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(UI.tertiary)
-                .frame(width: 34, alignment: .trailing)
-        }
     }
 }
 
