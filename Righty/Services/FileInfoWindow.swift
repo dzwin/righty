@@ -52,6 +52,8 @@ final class FileInfoWindowPresenter: NSObject, NSWindowDelegate {
             window.center()
             window.isReleasedWhenClosed = false
             window.delegate = self
+            window.layoutIfNeeded()
+            OverlayScrollbarsConfigurator<Int>.applyOverlayScrollers(in: window.contentView)
 
             let controller = NSWindowController(window: window)
             self.windowController = controller

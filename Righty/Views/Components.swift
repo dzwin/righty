@@ -550,3 +550,62 @@ struct WindowDragArea: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { DragView() }
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
+
+// 强制使用悬浮式滚动条（.overlay），避免系统插鼠标时切回占宽滚动条导致窗口启动或切页时左右跳动
+struct OverlayScrollbarsConfigurator<Trigger: Equatable>: NSViewRepresentable {
+    let trigger: Trigger
+
+    static func applyOverlayScrollers(in view: NSView?) {
+        guard let root = view else { return }
+        if let scrollView = root as? NSScrollView {
+            if scrollView.scrollerStyle != .overlay {
+                scrollView.scrollerStyle = .overlay
+            }
+            if !scrollView.autohidesScrollers {
+                scrollView.autohidesScrollers = true
+            }
+        }
+        for subview in root.subviews {
+            applyOverlayScrollers(in: subview)
+        }
+    }
+
+    final class ProbeView: NSView {
+        private var styleObserver: NSObjectProtocol?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            applyNowAndNextRunLoop()
+            if styleObserver == nil {
+                styleObserver = NotificationCenter.default.addObserver(
+                    forName: NSScroller.preferredScrollerStyleDidChangeNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    self?.applyNowAndNextRunLoop()
+                }
+            }
+        }
+
+        deinit {
+            if let styleObserver {
+                NotificationCenter.default.removeObserver(styleObserver)
+            }
+        }
+
+        func applyNowAndNextRunLoop() {
+            OverlayScrollbarsConfigurator<Int>.applyOverlayScrollers(in: window?.contentView)
+            DispatchQueue.main.async { [weak self] in
+                OverlayScrollbarsConfigurator<Int>.applyOverlayScrollers(in: self?.window?.contentView)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> ProbeView {
+        ProbeView()
+    }
+
+    func updateNSView(_ nsView: ProbeView, context: Context) {
+        nsView.applyNowAndNextRunLoop()
+    }
+}

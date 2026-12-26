@@ -21,6 +21,7 @@ struct ContentView: View {
 
                 detail
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(OverlayScrollbarsConfigurator(trigger: section))
             }
         }
         .frame(minWidth: 980, minHeight: 640)

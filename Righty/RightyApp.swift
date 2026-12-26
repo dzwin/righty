@@ -192,6 +192,8 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             window.center()
         }
         window.setFrameAutosaveName("RightyLiquidGlassWindow")
+        window.layoutIfNeeded()
+        OverlayScrollbarsConfigurator<Int>.applyOverlayScrollers(in: window.contentView)
 
         mainWindow = window
         return window
@@ -199,6 +201,8 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
 
     @objc func showMainWindow() {
         let window = ensureMainWindow()
+        window.layoutIfNeeded()
+        OverlayScrollbarsConfigurator<Int>.applyOverlayScrollers(in: window.contentView)
         if window.isMiniaturized {
             window.deminiaturize(nil)
         }
