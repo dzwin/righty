@@ -10,11 +10,28 @@ final class TaskProgressPanelState: ObservableObject {
     var onCancelAll: (() -> Void)?
 }
 
-final class TaskProgressWindowPresenter {
+private final class FloatingProgressPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+private struct PanelDragBackground: NSViewRepresentable {
+    final class DragView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
+    func makeNSView(context: Context) -> NSView { DragView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
     static let shared = TaskProgressWindowPresenter()
 
     private let state = TaskProgressPanelState()
-    private var panel: NSPanel?
+    private var panel: FloatingProgressPanel?
     private var hostingView: NSHostingView<TaskProgressCardView>?
     private var showWorkItem: DispatchWorkItem?
     private var tickTimer: Timer?
@@ -22,8 +39,11 @@ final class TaskProgressWindowPresenter {
     private var currentAppearance: AppAppearance = .system
     private var hasUserPlacedPanel = false
     private let cardWidth: CGFloat = 348
+    private let edgeMargin: CGFloat = 16
 
-    private init() {}
+    private override init() {
+        super.init()
+    }
 
     func applyAppearance(_ mode: AppAppearance) {
         currentAppearance = mode
@@ -63,7 +83,11 @@ final class TaskProgressWindowPresenter {
             self.startTickTimerIfNeeded()
 
             if let existing = self.panel, existing.isVisible {
-                self.resizePanelKeepingAnchor(existing)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, let active = self.panel, active.isVisible else { return }
+                    OverlayScrollbarsConfigurator<Int>.applyOverlayScrollers(in: active.contentView)
+                    self.resizePanelKeepingAnchor(active)
+                }
                 return
             }
 
@@ -80,13 +104,18 @@ final class TaskProgressWindowPresenter {
         }
     }
 
-    private func ensurePanel() -> NSPanel {
+    private func ensurePanel() -> FloatingProgressPanel {
         if let existing = panel {
             return existing
         }
         let hosting = NSHostingView(rootView: TaskProgressCardView(state: state))
-        hosting.translatesAutoresizingMaskIntoConstraints = false
-        let panel = NSPanel(
+        // 关闭自动同步窗口尺寸，避免任务增加时窗口向下撑出屏幕
+        hosting.sizingOptions = []
+        hosting.translatesAutoresizingMaskIntoConstraints = true
+        hosting.autoresizingMask = [.width, .height]
+        hosting.frame = NSRect(x: 0, y: 0, width: cardWidth, height: 112)
+
+        let panel = FloatingProgressPanel(
             contentRect: NSRect(x: 0, y: 0, width: cardWidth, height: 112),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -99,6 +128,7 @@ final class TaskProgressWindowPresenter {
         panel.isMovableByWindowBackground = true
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.delegate = self
         panel.contentView = hosting
         panel.appearance = RightyAppDelegate.nsAppearance(for: currentAppearance)
         self.panel = panel
@@ -112,20 +142,46 @@ final class TaskProgressWindowPresenter {
         return NSSize(width: cardWidth, height: max(92, min(fitted.height, 420)))
     }
 
+    private func clampedFrame(size: NSSize, current: NSRect, screen: NSScreen?) -> NSRect {
+        // 锚定底边 origin.y，任务增多时向上伸展并严格钳制在可见屏幕范围内
+        var frame = NSRect(x: current.origin.x, y: current.origin.y, width: size.width, height: size.height)
+        if let visible = screen?.visibleFrame {
+            let minX = visible.minX + edgeMargin
+            let maxX = max(minX, visible.maxX - frame.width - edgeMargin)
+            let minY = visible.minY + edgeMargin
+            let maxY = max(minY, visible.maxY - frame.height - edgeMargin)
+            frame.origin.x = min(max(frame.origin.x, minX), maxX)
+            frame.origin.y = min(max(frame.origin.y, minY), maxY)
+        }
+        return frame
+    }
+
+    private func activeScreen(for panel: NSPanel?) -> NSScreen? {
+        if let panelScreen = panel?.screen {
+            return panelScreen
+        }
+        let mouseLocation = NSEvent.mouseLocation
+        return NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) }) ?? NSScreen.main
+    }
+
     private func presentPanel() {
         let panel = ensurePanel()
         panel.appearance = RightyAppDelegate.nsAppearance(for: currentAppearance)
+        OverlayScrollbarsConfigurator<Int>.applyOverlayScrollers(in: panel.contentView)
         let size = desiredSize()
-        panel.setContentSize(size)
+        let screen = activeScreen(for: nil)
 
-        if !hasUserPlacedPanel {
-            let mouseLocation = NSEvent.mouseLocation
-            let screen = NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) }) ?? NSScreen.main
-            if let visible = screen?.visibleFrame {
-                let origin = NSPoint(x: visible.maxX - size.width - 22, y: visible.minY + 22)
-                panel.setFrameOrigin(origin)
-            }
+        if !hasUserPlacedPanel, let visible = screen?.visibleFrame {
+            let initial = NSRect(
+                x: visible.maxX - size.width - 22,
+                y: visible.minY + 22,
+                width: size.width,
+                height: size.height
+            )
+            panel.setFrame(clampedFrame(size: size, current: initial, screen: screen), display: true)
             hasUserPlacedPanel = true
+        } else {
+            panel.setFrame(clampedFrame(size: size, current: panel.frame, screen: screen), display: true)
         }
 
         panel.alphaValue = 0
@@ -135,19 +191,31 @@ final class TaskProgressWindowPresenter {
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1
         }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let active = self.panel, active.isVisible else { return }
+            OverlayScrollbarsConfigurator<Int>.applyOverlayScrollers(in: active.contentView)
+            self.resizePanelKeepingAnchor(active)
+        }
     }
 
-    private func resizePanelKeepingAnchor(_ panel: NSPanel) {
+    private func resizePanelKeepingAnchor(_ panel: FloatingProgressPanel) {
         let size = desiredSize()
-        var frame = panel.frame
-        let heightDelta = size.height - frame.height
-        guard abs(heightDelta) > 0.5 || abs(size.width - frame.width) > 0.5 else { return }
-        // 保持底部边缘稳定，仅向上伸展高度，避免遮挡或跳动
-        frame.size = size
+        let target = clampedFrame(size: size, current: panel.frame, screen: activeScreen(for: panel))
+        let current = panel.frame
+        guard abs(target.height - current.height) > 0.5
+            || abs(target.width - current.width) > 0.5
+            || abs(target.origin.x - current.origin.x) > 0.5
+            || abs(target.origin.y - current.origin.y) > 0.5 else { return }
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.14
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            panel.animator().setFrame(frame, display: true)
+            panel.animator().setFrame(target, display: true)
+        }
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        if let moved = notification.object as? NSWindow, moved === panel, moved.isVisible {
+            hasUserPlacedPanel = true
         }
     }
 
@@ -227,14 +295,31 @@ private struct TaskProgressCardView: View {
                 }
             }
 
-            VStack(spacing: 8) {
-                ForEach(state.tasks) { task in
-                    TaskProgressRowView(
-                        task: task,
-                        now: state.now,
-                        lang: lang,
-                        onCancel: { state.onCancel?(task.id) }
-                    )
+            if state.tasks.count > 4 {
+                ScrollView(.vertical) {
+                    VStack(spacing: 8) {
+                        ForEach(state.tasks) { task in
+                            TaskProgressRowView(
+                                task: task,
+                                now: state.now,
+                                lang: lang,
+                                onCancel: { state.onCancel?(task.id) }
+                            )
+                        }
+                    }
+                }
+                .frame(maxHeight: 272)
+                .background(OverlayScrollbarsConfigurator(trigger: state.tasks.count))
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(state.tasks) { task in
+                        TaskProgressRowView(
+                            task: task,
+                            now: state.now,
+                            lang: lang,
+                            onCancel: { state.onCancel?(task.id) }
+                        )
+                    }
                 }
             }
         }
@@ -256,6 +341,7 @@ private struct TaskProgressCardView: View {
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
+                PanelDragBackground()
             }
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         )
