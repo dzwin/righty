@@ -8,6 +8,7 @@ final class TaskProgressPanelState: ObservableObject {
     @Published var now: Date = Date()
     var onCancel: ((UUID) -> Void)?
     var onCancelAll: (() -> Void)?
+    var onMeasuredHeight: ((CGFloat) -> Void)?
 }
 
 private final class FloatingProgressPanel: NSPanel {
@@ -38,6 +39,7 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
     private var onRefreshStagingSizes: (() -> Void)?
     private var currentAppearance: AppAppearance = .system
     private var hasUserPlacedPanel = false
+    private var measuredCardHeight: CGFloat = 0
     private let cardWidth: CGFloat = 348
     private let edgeMargin: CGFloat = 16
 
@@ -109,14 +111,26 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
             return existing
         }
         let hosting = NSHostingView(rootView: TaskProgressCardView(state: state))
-        // 关闭自动同步窗口尺寸，避免任务增加时窗口向下撑出屏幕
+        // 关闭自动同步窗口尺寸，避免任务增加时窗口向下撑出屏幕；高度由 GeometryReader 精确回传
         hosting.sizingOptions = []
         hosting.translatesAutoresizingMaskIntoConstraints = true
         hosting.autoresizingMask = [.width, .height]
-        hosting.frame = NSRect(x: 0, y: 0, width: cardWidth, height: 112)
+        let initialHeight = estimatedCardHeight(for: state.tasks.count)
+        hosting.frame = NSRect(x: 0, y: 0, width: cardWidth, height: initialHeight)
+
+        state.onMeasuredHeight = { [weak self] height in
+            guard let self, height > 0 else { return }
+            let rounded = ceil(height)
+            guard abs(self.measuredCardHeight - rounded) > 0.5 else { return }
+            self.measuredCardHeight = rounded
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let active = self.panel, active.isVisible else { return }
+                self.resizePanelKeepingAnchor(active)
+            }
+        }
 
         let panel = FloatingProgressPanel(
-            contentRect: NSRect(x: 0, y: 0, width: cardWidth, height: 112),
+            contentRect: NSRect(x: 0, y: 0, width: cardWidth, height: initialHeight),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -136,10 +150,14 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
         return panel
     }
 
+    private func estimatedCardHeight(for count: Int) -> CGFloat {
+        let visibleRows = max(1, min(count, 4))
+        return min(CGFloat(56 + visibleRows * 74), 360)
+    }
+
     private func desiredSize() -> NSSize {
-        hostingView?.layoutSubtreeIfNeeded()
-        let fitted = hostingView?.fittingSize ?? NSSize(width: cardWidth, height: 112)
-        return NSSize(width: cardWidth, height: max(92, min(fitted.height, 420)))
+        let height = measuredCardHeight > 0 ? measuredCardHeight : estimatedCardHeight(for: state.tasks.count)
+        return NSSize(width: cardWidth, height: max(92, min(height, 420)))
     }
 
     private func clampedFrame(size: NSSize, current: NSRect, screen: NSScreen?) -> NSRect {
@@ -206,11 +224,9 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
             || abs(target.width - current.width) > 0.5
             || abs(target.origin.x - current.origin.x) > 0.5
             || abs(target.origin.y - current.origin.y) > 0.5 else { return }
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.14
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            panel.animator().setFrame(target, display: true)
-        }
+        panel.setFrame(target, display: true)
+        hostingView?.frame = NSRect(origin: .zero, size: target.size)
+        panel.invalidateShadow()
     }
 
     func windowDidMove(_ notification: Notification) {
@@ -229,6 +245,7 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
             guard let self, self.state.tasks.isEmpty else { return }
             active.orderOut(nil)
             self.hasUserPlacedPanel = false
+            self.measuredCardHeight = 0
         })
     }
 
@@ -294,6 +311,7 @@ private struct TaskProgressCardView: View {
                     .buttonStyle(.plain)
                 }
             }
+            .background(PanelDragBackground())
 
             if state.tasks.count > 4 {
                 ScrollView(.vertical) {
@@ -308,7 +326,7 @@ private struct TaskProgressCardView: View {
                         }
                     }
                 }
-                .frame(maxHeight: 272)
+                .frame(height: 272)
                 .background(OverlayScrollbarsConfigurator(trigger: state.tasks.count))
             } else {
                 VStack(spacing: 8) {
@@ -325,6 +343,7 @@ private struct TaskProgressCardView: View {
         }
         .padding(14)
         .frame(width: 348)
+        .fixedSize(horizontal: false, vertical: true)
         .background(
             ZStack {
                 LinearGradient(
@@ -342,6 +361,13 @@ private struct TaskProgressCardView: View {
                     endPoint: .bottomTrailing
                 )
                 PanelDragBackground()
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { state.onMeasuredHeight?(proxy.size.height) }
+                        .onChange(of: proxy.size.height) { _, newHeight in
+                            state.onMeasuredHeight?(newHeight)
+                        }
+                }
             }
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         )
