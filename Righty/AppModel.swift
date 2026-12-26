@@ -433,9 +433,18 @@ final class AppModel: ObservableObject {
 
     // MARK: - 主线程交互辅助
 
+    func applyAppearance(to alert: NSAlert, mode: AppAppearance? = nil) {
+        RightyAppDelegate.applyAppearance(mode ?? config.appearance, to: alert)
+    }
+
+    func applyAppearance(to panel: NSPanel, mode: AppAppearance? = nil) {
+        RightyAppDelegate.applyAppearance(mode ?? config.appearance, to: panel)
+    }
+
     func showErrorAlert(title: String, message: String) {
         DispatchQueue.main.async {
             let alert = NSAlert()
+            self.applyAppearance(to: alert)
             alert.alertStyle = .warning
             alert.messageText = title
             alert.informativeText = message
@@ -461,6 +470,7 @@ final class AppModel: ObservableObject {
     func confirmReset(title: String? = nil, message: String? = nil, action: () -> Void) {
         let lang = config.language
         let alert = NSAlert()
+        applyAppearance(to: alert)
         alert.alertStyle = .warning
         alert.messageText = title ?? L10n.t("确认重置", "Reset Settings", lang: lang)
         alert.informativeText = message ?? L10n.t("该页面内所有内容将会被重置为默认设置，确定继续吗？", "All settings on this page will be restored to defaults. Continue?", lang: lang)
@@ -882,6 +892,7 @@ final class AppModel: ObservableObject {
     func addBlacklistDirectoriesViaPanel() {
         let lang = config.language
         let panel = NSOpenPanel()
+        applyAppearance(to: panel)
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = true
@@ -909,6 +920,7 @@ final class AppModel: ObservableObject {
     func addCommonDirectoriesViaPanel() {
         let lang = config.language
         let panel = NSOpenPanel()
+        applyAppearance(to: panel)
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = true
@@ -938,6 +950,7 @@ final class AppModel: ObservableObject {
     func addSendToDirectoriesViaPanel(isMove: Bool) {
         let lang = config.language
         let panel = NSOpenPanel()
+        applyAppearance(to: panel)
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = true
@@ -975,6 +988,7 @@ final class AppModel: ObservableObject {
     func importCustomFolderIconViaPanel() {
         let lang = config.language
         let panel = NSOpenPanel()
+        applyAppearance(to: panel)
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
@@ -1054,6 +1068,7 @@ final class AppModel: ObservableObject {
     func addCustomOpenAppViaPanel() {
         let lang = config.language
         let panel = NSOpenPanel()
+        applyAppearance(to: panel)
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
@@ -1109,6 +1124,7 @@ final class AppModel: ObservableObject {
     func pickTemplate(for id: UUID) {
         let lang = config.language
         let panel = NSOpenPanel()
+        applyAppearance(to: panel)
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -1130,6 +1146,7 @@ final class AppModel: ObservableObject {
         NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
         let lang = config.language
         let panel = NSSavePanel()
+        applyAppearance(to: panel)
         panel.title = L10n.t("导出配置", "Export Configuration", lang: lang)
         panel.nameFieldStringValue = "righty-config.json"
         panel.allowedContentTypes = [.json]
@@ -1152,6 +1169,7 @@ final class AppModel: ObservableObject {
         NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
         let lang = config.language
         let panel = NSOpenPanel()
+        applyAppearance(to: panel)
         panel.title = L10n.t("导入配置", "Import Configuration", lang: lang)
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -1162,6 +1180,7 @@ final class AppModel: ObservableObject {
             let data = try Data(contentsOf: url)
             let imported = try ConfigStore.validateAndDecode(data, lang: lang)
             let alert = NSAlert()
+            applyAppearance(to: alert)
             alert.alertStyle = .warning
             alert.messageText = L10n.t("确认导入配置", "Replace Current Configuration?", lang: lang)
             alert.informativeText = L10n.t(
@@ -1201,6 +1220,7 @@ final class AppModel: ObservableObject {
             self.updateStatus = result
             guard presentAlert else { return }
             let alert = NSAlert()
+            self.applyAppearance(to: alert)
             switch result {
             case .upToDate(let ver):
                 alert.alertStyle = .informational

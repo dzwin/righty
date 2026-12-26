@@ -277,6 +277,7 @@ extension AppModel {
 
         DispatchQueue.main.async {
             let panel = NSOpenPanel()
+            self.applyAppearance(to: panel, mode: snapshot.appearance)
             panel.canChooseDirectories = true
             panel.canChooseFiles = false
             panel.allowsMultipleSelection = false
@@ -499,6 +500,7 @@ extension AppModel {
         DispatchQueue.main.async {
             if snapshot.confirmPermanentDelete {
                 let alert = NSAlert()
+                self.applyAppearance(to: alert, mode: snapshot.appearance)
                 alert.alertStyle = .warning
                 alert.messageText = L10n.t("彻底删除 \(urls.count) 项？", "Permanently delete \(urls.count) item(s)?", lang: lang)
                 var text = urls.prefix(5).map(\.lastPathComponent).joined(separator: "\n")
@@ -636,6 +638,7 @@ extension AppModel {
                 var confirmed = false
                 DispatchQueue.main.sync {
                     let alert = NSAlert()
+                    self.applyAppearance(to: alert, mode: snapshot.appearance)
                     alert.alertStyle = .warning
                     alert.messageText = L10n.t(
                         "确定隐藏「\(directory.lastPathComponent)」中的全部 \(paths.count) 项吗？",
@@ -843,6 +846,7 @@ extension AppModel {
 
         DispatchQueue.main.async {
             let alert = NSAlert()
+            self.applyAppearance(to: alert, mode: snapshot.appearance)
             alert.alertStyle = .informational
             alert.messageText = L10n.t("检测到 \(proposals.count) 项可修复的乱码文件名", "Found \(proposals.count) garbled filename(s) to fix", lang: lang)
             var lines = proposals.prefix(10).map { "\($0.originalName)  →  \($0.proposedName)（\($0.detectedEncoding)）" }

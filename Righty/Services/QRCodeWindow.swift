@@ -76,6 +76,8 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
     private var currentLanguage: AppLanguage = .system
     private var activeState: QRCodeState?
 
+    var currentAppearanceMode: AppAppearance { currentAppearance }
+
     func applyAppearance(_ mode: AppAppearance) {
         currentAppearance = mode
         windowController?.window?.appearance = RightyAppDelegate.nsAppearance(for: mode)
@@ -311,6 +313,7 @@ private struct QRCodeSheetView: View {
     private func savePNG() {
         guard let image = qrImage, let png = QRCodeGenerator.pngData(from: image) else { return }
         let panel = NSSavePanel()
+        RightyAppDelegate.applyAppearance(QRCodeWindowPresenter.shared.currentAppearanceMode, to: panel)
         panel.title = L10n.t("保存二维码", "Save QR Code", lang: lang)
         panel.nameFieldStringValue = "qrcode.png"
         panel.allowedContentTypes = [.png]

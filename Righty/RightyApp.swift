@@ -120,6 +120,14 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         }
     }
 
+    static func applyAppearance(_ mode: AppAppearance, to alert: NSAlert) {
+        alert.window.appearance = nsAppearance(for: mode)
+    }
+
+    static func applyAppearance(_ mode: AppAppearance, to panel: NSPanel) {
+        panel.appearance = nsAppearance(for: mode)
+    }
+
     // 外观设置只作用于主窗口、二维码弹窗和文件信息窗口，菜单栏和右键菜单跟随系统
     private func applyAppearance(_ mode: AppAppearance) {
         currentAppearanceMode = mode

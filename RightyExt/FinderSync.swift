@@ -91,7 +91,7 @@ final class FinderSync: FIFinderSync {
         prewarmDiskIconsInBackground()
     }
 
-    // 后台只预热磁盘 PNG，不跨线程调 NSWorkspace / SF Symbols
+    // 后台预热磁盘 PNG、应用路径缓存及常用 16pt@2x 栅格化系统图标
     private func prewarmDiskIconsInBackground() {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
@@ -106,15 +106,57 @@ final class FinderSync: FIFinderSync {
             for name in baseIcons {
                 _ = self.menuIcon(name)
             }
-            for iconItem in config.folderIcons where iconItem.enabled && iconItem.isBuiltin {
-                _ = self.menuIcon("folder_\(iconItem.key)")
+            for iconItem in config.folderIcons where iconItem.enabled {
+                if iconItem.isBuiltin {
+                    _ = self.menuIcon("folder_\(iconItem.key)")
+                } else {
+                    _ = self.folderIconMenuImage(iconItem)
+                }
             }
+            var appPaths: [String] = []
+            var seenAppPaths = Set<String>()
             for entry in config.toolboxItems where entry.enabled {
                 guard let desc = ToolboxCatalog.descriptor(for: entry.key) else { continue }
                 if let custom = desc.customMenuIcon {
                     _ = self.menuIcon(custom)
-                } else if desc.appBundleID == nil && desc.appName == nil {
+                } else if desc.appBundleID != nil || desc.appName != nil {
+                    if let url = self.cachedAppURL(for: desc), seenAppPaths.insert(url.path).inserted {
+                        appPaths.append(url.path)
+                    }
+                } else {
                     _ = self.menuIcon("tool_\(desc.key)")
+                }
+            }
+            for customApp in config.customOpenApps where customApp.enabled && !customApp.appPath.isEmpty {
+                if self.cachedCustomAppExists(atPath: customApp.appPath),
+                   seenAppPaths.insert(customApp.appPath).inserted {
+                    appPaths.append(customApp.appPath)
+                }
+            }
+            let extensions = Array(Set(
+                config.newFileTypes
+                    .filter { $0.enabled && !$0.normalizedExt.isEmpty }
+                    .map { $0.normalizedExt.lowercased() }
+            ))
+            var folderPaths: [String] = []
+            var seenFolderPaths = Set<String>()
+            for dir in config.commonDirs + config.copyToDirs + config.moveToDirs {
+                let expanded = MenuModelBuilder.expandTildePath(dir.path)
+                if !expanded.isEmpty && seenFolderPaths.insert(expanded).inserted {
+                    folderPaths.append(expanded)
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                _ = self.genericDocumentIcon()
+                for ext in extensions {
+                    _ = self.systemFileIcon(forExtension: ext)
+                }
+                for path in folderPaths {
+                    _ = self.finderFolderIcon(path: path)
+                }
+                for path in appPaths {
+                    _ = self.cachedAppIcon(forPath: path)
                 }
             }
         }
@@ -209,6 +251,42 @@ final class FinderSync: FIFinderSync {
         return copy
     }
 
+    // 将多变体系统图标或大图栅格化为单帧 32×32px (16pt @2x) sRGB 位图，避免跨 XPC 序列化数十 MB
+    private func rasterizeMenuIcon(_ source: NSImage) -> NSImage {
+        let px = 32
+        let ptSize = NSSize(width: 16, height: 16)
+        var proposed = NSRect(x: 0, y: 0, width: px, height: px)
+        guard let cg = source.cgImage(forProposedRect: &proposed, context: nil, hints: nil),
+              cg.width > 0, cg.height > 0,
+              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil,
+                  width: px,
+                  height: px,
+                  bitsPerComponent: 8,
+                  bytesPerRow: 0,
+                  space: colorSpace,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            source.size = ptSize
+            return source
+        }
+        ctx.interpolationQuality = .high
+        let scale = CGFloat(px) / CGFloat(max(cg.width, cg.height))
+        let drawW = CGFloat(cg.width) * scale
+        let drawH = CGFloat(cg.height) * scale
+        ctx.draw(cg, in: CGRect(x: (CGFloat(px) - drawW) / 2, y: (CGFloat(px) - drawH) / 2, width: drawW, height: drawH))
+        guard let outCG = ctx.makeImage() else {
+            source.size = ptSize
+            return source
+        }
+        let rep = NSBitmapImageRep(cgImage: outCG)
+        rep.size = ptSize
+        let out = NSImage(size: ptSize)
+        out.addRepresentation(rep)
+        return out
+    }
+
     private func cachedAppIcon(forPath path: String) -> NSImage? {
         cacheLock.lock()
         if let cached = appIconCache[path] {
@@ -217,8 +295,7 @@ final class FinderSync: FIFinderSync {
         }
         cacheLock.unlock()
 
-        let image = NSWorkspace.shared.icon(forFile: path)
-        image.size = NSSize(width: 16, height: 16)
+        let image = rasterizeMenuIcon(NSWorkspace.shared.icon(forFile: path))
         cacheLock.lock()
         if appIconCache.count >= maxCacheEntries {
             appIconCache.removeAll(keepingCapacity: true)
@@ -266,6 +343,7 @@ final class FinderSync: FIFinderSync {
         ) { [weak self] _ in
             self?.invalidateConfigCache()
             self?.refreshObservedDirectories()
+            self?.prewarmDiskIconsInBackground()
         })
     }
 
@@ -674,10 +752,10 @@ final class FinderSync: FIFinderSync {
         cacheLock.unlock()
 
         guard FileManager.default.fileExists(atPath: item.imagePath),
-              let image = NSImage(contentsOfFile: item.imagePath) else {
+              let rawImage = NSImage(contentsOfFile: item.imagePath) else {
             return menuCopy(menuIcon("folder"))
         }
-        image.size = NSSize(width: 16, height: 16)
+        let image = rasterizeMenuIcon(rawImage)
         cacheLock.lock()
         if folderIconCache.count >= maxCacheEntries {
             folderIconCache = folderIconCache.filter { now - $0.value.ts < dynamicCacheTTL }
@@ -765,8 +843,7 @@ final class FinderSync: FIFinderSync {
         guard FileManager.default.fileExists(atPath: trimmed) else {
             return menuCopy(menuIcon("folder"))
         }
-        let image = NSWorkspace.shared.icon(forFile: trimmed)
-        image.size = NSSize(width: 16, height: 16)
+        let image = rasterizeMenuIcon(NSWorkspace.shared.icon(forFile: trimmed))
         cacheLock.lock()
         if folderIconCache.count >= maxCacheEntries {
             folderIconCache = folderIconCache.filter { now - $0.value.ts < dynamicCacheTTL }
@@ -785,8 +862,7 @@ final class FinderSync: FIFinderSync {
         }
         cacheLock.unlock()
 
-        let image = NSWorkspace.shared.icon(for: .data)
-        image.size = NSSize(width: 16, height: 16)
+        let image = rasterizeMenuIcon(NSWorkspace.shared.icon(for: .data))
         cacheLock.lock()
         genericDocIconCache = image
         cacheLock.unlock()
@@ -804,8 +880,7 @@ final class FinderSync: FIFinderSync {
         cacheLock.unlock()
 
         let type = UTType(filenameExtension: trimmed) ?? .data
-        let image = NSWorkspace.shared.icon(for: type)
-        image.size = NSSize(width: 16, height: 16)
+        let image = rasterizeMenuIcon(NSWorkspace.shared.icon(for: type))
         cacheLock.lock()
         if systemFileIconCache.count >= maxCacheEntries {
             systemFileIconCache.removeAll(keepingCapacity: true)

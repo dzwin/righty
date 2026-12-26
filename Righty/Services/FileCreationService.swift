@@ -119,6 +119,7 @@ extension AppModel {
     func createFileViaPanel(in directory: URL, snapshot: RightyConfig) {
         let lang = snapshot.language
         let panel = NSSavePanel()
+        applyAppearance(to: panel, mode: snapshot.appearance)
         panel.title = L10n.t("新建文件", "New File", lang: lang)
         panel.prompt = L10n.t("存储", "Save", lang: lang)
         panel.directoryURL = directory

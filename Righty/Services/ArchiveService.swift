@@ -315,6 +315,7 @@ extension AppModel {
 
         DispatchQueue.main.async {
             let alert = NSAlert()
+            self.applyAppearance(to: alert, mode: snapshot.appearance)
             alert.alertStyle = .informational
             alert.messageText = L10n.t("加密压缩", "Encrypted Archive", lang: lang)
             alert.informativeText = L10n.t(
@@ -739,6 +740,7 @@ extension AppModel {
         var entered: String?
         DispatchQueue.main.sync {
             let alert = NSAlert()
+            self.applyAppearance(to: alert)
             alert.alertStyle = .informational
             alert.messageText = L10n.t("输入解压密码", "Enter Archive Password", lang: lang)
             alert.informativeText = message
