@@ -120,9 +120,9 @@ enum UI {
         let t = clampedFrost(frost)
         if !backdropBlur {
             if colorScheme == .dark {
-                return Color(red: 0.075, green: 0.085, blue: 0.115, opacity: 0.62 + t * 0.34)
+                return Color(red: 0.075, green: 0.085, blue: 0.115, opacity: 0.78 + t * 0.20)
             }
-            return Color(red: 0.955, green: 0.968, blue: 0.992, opacity: 0.68 + t * 0.28)
+            return Color(red: 0.955, green: 0.968, blue: 0.992, opacity: 0.80 + t * 0.18)
         }
         if colorScheme == .dark {
             return Color(red: 0.075, green: 0.085, blue: 0.110, opacity: 0.04 + t * 0.84)
@@ -141,20 +141,20 @@ enum UI {
     static func sidebarOverlayFill(frost: Double, colorScheme: ColorScheme) -> Color {
         let t = clampedFrost(frost)
         if colorScheme == .dark {
-            return Color(red: 0.02, green: 0.03, blue: 0.05, opacity: 0.14 + t * 0.12)
+            return Color(red: 0.02, green: 0.03, blue: 0.05, opacity: 0.24 + t * 0.12)
         }
-        return Color(red: 0.86, green: 0.90, blue: 0.96, opacity: 0.16 + t * 0.14)
+        return Color(red: 0.86, green: 0.90, blue: 0.96, opacity: 0.24 + t * 0.12)
     }
 
     static func cardFill(frost: Double, elevated: Bool, backdropBlur: Bool = false, colorScheme: ColorScheme) -> Color {
         let t = clampedFrost(frost)
         if !backdropBlur {
             if colorScheme == .dark {
-                let base = elevated ? 0.56 : 0.48
-                return Color(red: 0.15, green: 0.17, blue: 0.21, opacity: min(0.96, base + t * 0.44))
+                let base = elevated ? 0.72 : 0.66
+                return Color(red: 0.15, green: 0.17, blue: 0.21, opacity: min(0.98, base + t * 0.30))
             }
-            let base = elevated ? 0.64 : 0.56
-            return Color(white: 1.0, opacity: min(0.96, base + t * 0.38))
+            let base = elevated ? 0.78 : 0.72
+            return Color(white: 1.0, opacity: min(0.98, base + t * 0.24))
         }
         if colorScheme == .dark {
             let base = elevated ? 0.22 : 0.15
