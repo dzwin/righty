@@ -1,4 +1,3 @@
 CFBundleDisplayName = "Righty";
 CFBundleName = "Righty";
 NSAppleEventsUsageDescription = "Righty needs Automation access to Finder to locate the active folder for creating files, opening terminals, and running actions.";
-"小右键：转换成二维码" = "Righty: Generate QR Code";

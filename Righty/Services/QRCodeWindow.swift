@@ -61,15 +61,30 @@ enum QRCodeGenerator {
     }
 }
 
+final class QRCodeState: ObservableObject {
+    @Published var language: AppLanguage
+
+    init(language: AppLanguage) {
+        self.language = language
+    }
+}
+
 final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
     static let shared = QRCodeWindowPresenter()
     private var windowController: NSWindowController?
     private var currentAppearance: AppAppearance = .system
     private var currentLanguage: AppLanguage = .system
+    private var activeState: QRCodeState?
 
     func applyAppearance(_ mode: AppAppearance) {
         currentAppearance = mode
         windowController?.window?.appearance = RightyAppDelegate.nsAppearance(for: mode)
+    }
+
+    func applyLanguage(_ lang: AppLanguage) {
+        currentLanguage = lang
+        activeState?.language = lang
+        windowController?.window?.title = L10n.t("转换成二维码", "Generate QR Code", lang: lang)
     }
 
     func show(initialText: String, alternateContent: String?, title: String, appearance: AppAppearance? = nil, language: AppLanguage = .system) {
@@ -85,11 +100,13 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
                 self.windowController = nil
             }
 
+            let state = QRCodeState(language: language)
+            self.activeState = state
             let rootView = QRCodeSheetView(
+                state: state,
                 initialText: initialText,
                 alternateContent: alternateContent,
-                subtitle: title,
-                language: language
+                subtitle: title
             )
             let hosting = NSHostingController(rootView: rootView)
             let window = NSWindow(contentViewController: hosting)
@@ -103,6 +120,8 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
             window.center()
             window.isReleasedWhenClosed = false
             window.delegate = self
+            window.layoutIfNeeded()
+            OverlayScrollbarsConfigurator<Int>.applyOverlayScrollers(in: window.contentView)
 
             let controller = NSWindowController(window: window)
             self.windowController = controller
@@ -113,6 +132,7 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         if let closed = notification.object as? NSWindow, closed === windowController?.window {
+            activeState = nil
             closed.delegate = nil
             windowController = nil
         }
@@ -120,6 +140,7 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
 }
 
 private struct QRCodeSheetView: View {
+    @ObservedObject var state: QRCodeState
     @State private var text: String
     @State private var qrImage: NSImage?
     @State private var useFileContent: Bool = false
@@ -128,15 +149,16 @@ private struct QRCodeSheetView: View {
     let pathText: String
     let alternateContent: String?
     let subtitle: String
-    let lang: AppLanguage
 
-    init(initialText: String, alternateContent: String?, subtitle: String, language: AppLanguage) {
+    private var lang: AppLanguage { state.language }
+
+    init(state: QRCodeState, initialText: String, alternateContent: String?, subtitle: String) {
+        self.state = state
         self._text = State(initialValue: initialText)
         self._qrImage = State(initialValue: QRCodeGenerator.makeImage(from: initialText, dimension: 512))
         self.pathText = initialText
         self.alternateContent = alternateContent
         self.subtitle = subtitle
-        self.lang = language
     }
 
     private var utf8ByteCount: Int {
@@ -262,6 +284,7 @@ private struct QRCodeSheetView: View {
             .padding(.bottom, 20)
         }
         .frame(width: 420, height: 536)
+        .background(OverlayScrollbarsConfigurator(trigger: 0))
         .onChange(of: text) { _, newValue in
             qrImage = QRCodeGenerator.makeImage(from: newValue, dimension: 512)
             statusHint = ""

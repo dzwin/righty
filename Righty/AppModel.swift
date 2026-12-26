@@ -330,10 +330,32 @@ final class AppModel: ObservableObject {
     }
 
     private func autoEnableIfNeeded() {
-        guard !UserDefaults.standard.bool(forKey: "didAutoEnableExtension") else { return }
-        UserDefaults.standard.set(true, forKey: "didAutoEnableExtension")
-        // 首次启动仅静默注册并启用扩展，不主动 killall Finder 打断用户当前操作
-        enableExtension(restartFinder: false)
+        let currentAppex = extensionBundlePath
+        let registeredKey = "lastRegisteredExtensionPath"
+        guard UserDefaults.standard.string(forKey: registeredKey) != currentAppex else { return }
+        let bundleID = extensionBundleID
+        let wasExplicitlyDisabled = (UserDefaults.standard.object(forKey: extensionEnabledKey) as? Bool) == false
+        // 首次安装或覆盖升级导致扩展路径变化时静默注册，不主动 killall Finder 打断用户
+        DispatchQueue.global(qos: .utility).async {
+            let add = Shell.run("/usr/bin/pluginkit", ["-a", currentAppex], timeout: 15)
+            var ok = add.status == 0
+            if ok && !wasExplicitlyDisabled {
+                let use = Shell.run("/usr/bin/pluginkit", ["-e", "use", "-i", bundleID], timeout: 15)
+                ok = use.status == 0
+                AppLog.write("静默注册并启用扩展: path=\(currentAppex) add=\(add.status) use=\(use.status)")
+            } else {
+                AppLog.write("静默注册扩展: path=\(currentAppex) add=\(add.status) skippedEnable=\(wasExplicitlyDisabled)")
+            }
+            if ok {
+                DispatchQueue.main.async {
+                    UserDefaults.standard.set(currentAppex, forKey: registeredKey)
+                    if !wasExplicitlyDisabled {
+                        UserDefaults.standard.set(true, forKey: self.extensionEnabledKey)
+                        self.extensionEnabled = true
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - 事件监听
@@ -477,26 +499,40 @@ final class AppModel: ObservableObject {
     }
 
     private func execute(_ command: PendingCommand, snapshot: RightyConfig) {
+        let lang = snapshot.language
         switch command.action {
         case .openDirectory:
             guard let rawPath = command.path, !rawPath.isEmpty else { return }
             let path = MenuModelBuilder.expandTildePath(rawPath)
             guard FileManager.default.fileExists(atPath: path) else {
                 AppLog.write("打开目录失败: 目录不存在 path=\(path)")
-                showErrorAlert(title: "无法打开目录", message: "目标目录不存在或外置磁盘尚未挂载：\n\(path)")
+                showErrorAlert(
+                    title: L10n.t("无法打开目录", "Unable to Open Folder", lang: lang),
+                    message: L10n.t("目标目录不存在或外置磁盘尚未挂载：\n\(path)", "Target folder does not exist or the external disk is not mounted:\n\(path)", lang: lang)
+                )
                 return
             }
-            let result = Shell.run("/usr/bin/open", [path], timeout: 20)
+            let result = Shell.run("/usr/bin/open", [path], timeout: 20, lang: lang)
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.write("打开目录: path=\(path) status=\(result.status) out=\(output)")
             if result.status != 0 {
-                showErrorAlert(title: "无法打开目录", message: output.isEmpty ? path : output)
+                showErrorAlert(
+                    title: L10n.t("无法打开目录", "Unable to Open Folder", lang: lang),
+                    message: output.isEmpty ? path : output
+                )
             }
 
         case .createFile:
             guard let directory = resolveWorkDirectory(command) else {
                 AppLog.write("新建文件失败: 无法确定目录 selected=\(AppLog.summarize(paths: command.selectedPaths ?? [])) targeted=\(command.targetedPath ?? "nil")")
-                showErrorAlert(title: "新建文件失败", message: "无法确定当前访达目录。若在窗口空白处右键，请在「系统设置 → 隐私与安全性 → 自动化」中允许小右键控制访达。")
+                showErrorAlert(
+                    title: L10n.t("新建文件失败", "Failed to Create File", lang: lang),
+                    message: L10n.t(
+                        "无法确定当前访达目录。若在窗口空白处右键，请在「系统设置 → 隐私与安全性 → 自动化」中允许小右键控制访达。",
+                        "Unable to determine active Finder folder. Allow Righty to control Finder in System Settings → Privacy & Security → Automation.",
+                        lang: lang
+                    )
+                )
                 return
             }
             guard let ext = command.ext else {
@@ -508,7 +544,14 @@ final class AppModel: ObservableObject {
         case .createFileViaPanel:
             guard let directory = resolveWorkDirectory(command) else {
                 AppLog.write("新建文件失败: 无法确定目录 selected=\(AppLog.summarize(paths: command.selectedPaths ?? [])) targeted=\(command.targetedPath ?? "nil")")
-                showErrorAlert(title: "新建文件失败", message: "无法确定当前访达目录。若在窗口空白处右键，请在「系统设置 → 隐私与安全性 → 自动化」中允许小右键控制访达。")
+                showErrorAlert(
+                    title: L10n.t("新建文件失败", "Failed to Create File", lang: lang),
+                    message: L10n.t(
+                        "无法确定当前访达目录。若在窗口空白处右键，请在「系统设置 → 隐私与安全性 → 自动化」中允许小右键控制访达。",
+                        "Unable to determine active Finder folder. Allow Righty to control Finder in System Settings → Privacy & Security → Automation.",
+                        lang: lang
+                    )
+                )
                 return
             }
             DispatchQueue.main.async {
@@ -557,7 +600,7 @@ final class AppModel: ObservableObject {
         switch key {
         case "fileInfo": showFileInfo(command, snapshot: snapshot)
         case "shortcutDesktop": makeDesktopShortcuts(command, snapshot: snapshot)
-        case "airDrop": shareViaAirDrop(command)
+        case "airDrop": shareViaAirDrop(command, snapshot: snapshot)
         case "copyName": copyFileNames(command, snapshot: snapshot)
         case "newFolderByName": createFoldersByFileName(command, snapshot: snapshot)
         case "dissolveFolder": dissolveFolders(command, snapshot: snapshot)
@@ -765,6 +808,7 @@ final class AppModel: ObservableObject {
             DispatchQueue.main.async {
                 self.isExtensionBusy = false
                 if ok {
+                    UserDefaults.standard.set(appex, forKey: "lastRegisteredExtensionPath")
                     UserDefaults.standard.set(true, forKey: self.extensionEnabledKey)
                     self.extensionEnabled = true
                 }
@@ -814,11 +858,12 @@ final class AppModel: ObservableObject {
     // MARK: - 设置页配置管理辅助
 
     func addBlacklistDirectoriesViaPanel() {
+        let lang = config.language
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = true
-        panel.prompt = "加入黑名单"
+        panel.prompt = L10n.t("加入黑名单", "Ignore", lang: lang)
         guard panel.runModal() == .OK else { return }
         var next = config.blacklistedDirs
         var existing = Set(next.map { MenuModelBuilder.normalizedPath($0).lowercased() })
@@ -840,16 +885,18 @@ final class AppModel: ObservableObject {
     }
 
     func addCommonDirectoriesViaPanel() {
+        let lang = config.language
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = true
-        panel.prompt = "添加"
+        panel.prompt = L10n.t("添加", "Add", lang: lang)
         guard panel.runModal() == .OK else { return }
         var next = config.commonDirs
         var existing = Set(next.map { MenuModelBuilder.normalizedPath($0.path).lowercased() })
         var changed = false
         for url in panel.urls {
+            UIAssetCache.shared.evictFileExists(forPath: url.path)
             let key = MenuModelBuilder.normalizedPath(url.path).lowercased()
             guard !key.isEmpty, !existing.contains(key) else { continue }
             let name = url.lastPathComponent
@@ -867,16 +914,18 @@ final class AppModel: ObservableObject {
     }
 
     func addSendToDirectoriesViaPanel(isMove: Bool) {
+        let lang = config.language
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = true
-        panel.prompt = "添加"
+        panel.prompt = L10n.t("添加", "Add", lang: lang)
         guard panel.runModal() == .OK else { return }
         var next = isMove ? config.moveToDirs : config.copyToDirs
         var existing = Set(next.map { MenuModelBuilder.normalizedPath($0.path).lowercased() })
         var changed = false
         for url in panel.urls {
+            UIAssetCache.shared.evictFileExists(forPath: url.path)
             let key = MenuModelBuilder.normalizedPath(url.path).lowercased()
             guard !key.isEmpty, !existing.contains(key) else { continue }
             let name = url.lastPathComponent
@@ -902,12 +951,13 @@ final class AppModel: ObservableObject {
     }
 
     func importCustomFolderIconViaPanel() {
+        let lang = config.language
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
         panel.allowedContentTypes = [.image, .icns]
-        panel.prompt = "导入图标"
+        panel.prompt = L10n.t("导入图标", "Import", lang: lang)
         guard panel.runModal() == .OK else { return }
 
         let urls = panel.urls
@@ -921,7 +971,7 @@ final class AppModel: ObservableObject {
             for url in urls {
                 guard let image = NSImage(contentsOf: url),
                       let pngData = self.renderSquareIconPNG(from: image, size: 512) else {
-                    failures.append("无法解析图片：\(url.lastPathComponent)")
+                    failures.append(L10n.t("无法解析图片：\(url.lastPathComponent)", "Could not read image: \(url.lastPathComponent)", lang: lang))
                     continue
                 }
                 let key = "custom-\(UUID().uuidString)"
@@ -931,12 +981,12 @@ final class AppModel: ObservableObject {
                     let name = url.deletingPathExtension().lastPathComponent
                     imported.append(FolderIconItem(
                         key: key,
-                        name: name.isEmpty ? "自定义图标" : name,
+                        name: name.isEmpty ? L10n.t("自定义图标", "Custom Icon", lang: lang) : name,
                         imagePath: dest.path,
                         enabled: true
                     ))
                 } catch {
-                    failures.append("保存 \(url.lastPathComponent) 失败：\(error.localizedDescription)")
+                    failures.append(L10n.t("保存 \(url.lastPathComponent) 失败：\(error.localizedDescription)", "Failed to save \(url.lastPathComponent): \(error.localizedDescription)", lang: lang))
                 }
             }
             DispatchQueue.main.async {
@@ -945,7 +995,7 @@ final class AppModel: ObservableObject {
                     self.assetRefreshToken &+= 1
                 }
                 if !failures.isEmpty {
-                    self.showErrorAlert(title: "导入图标失败", message: failures.prefix(5).joined(separator: "\n"))
+                    self.showErrorAlert(title: L10n.t("导入图标失败", "Failed to Import Icons", lang: lang), message: failures.prefix(5).joined(separator: "\n"))
                 }
             }
         }
@@ -980,18 +1030,20 @@ final class AppModel: ObservableObject {
     }
 
     func addCustomOpenAppViaPanel() {
+        let lang = config.language
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
         panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
         panel.allowedContentTypes = [.applicationBundle]
-        panel.prompt = "添加应用"
+        panel.prompt = L10n.t("添加应用", "Add App", lang: lang)
         guard panel.runModal() == .OK else { return }
 
         var next = config.customOpenApps
         var changed = false
         for url in panel.urls {
+            UIAssetCache.shared.evictFileExists(forPath: url.path)
             guard !next.contains(where: { $0.appPath == url.path }) else { continue }
             let bundle = Bundle(url: url)
             let displayName = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
@@ -1004,7 +1056,7 @@ final class AppModel: ObservableObject {
                 || lowerName.contains("alacritty") || lowerName.contains("ghostty")
                 || lowerName.contains("warp")
             next.append(CustomOpenApp(
-                name: "进入 \(displayName)",
+                name: L10n.t("进入 \(displayName)", "Open in \(displayName)", lang: lang),
                 appPath: url.path,
                 bundleID: bundleID,
                 isTerminal: looksTerminal,
@@ -1023,7 +1075,7 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func addFileType() -> UUID {
-        let item = NewFileType(name: "自定义 (.new)", ext: "new")
+        let item = NewFileType(name: L10n.t("自定义 (.new)", "Custom (.new)", lang: config.language), ext: "new")
         config.newFileTypes.append(item)
         return item.id
     }
@@ -1033,12 +1085,14 @@ final class AppModel: ObservableObject {
     }
 
     func pickTemplate(for id: UUID) {
+        let lang = config.language
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.prompt = "选择模板"
+        panel.prompt = L10n.t("选择模板", "Choose Template", lang: lang)
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        UIAssetCache.shared.evictFileExists(forPath: url.path)
         if let index = config.newFileTypes.firstIndex(where: { $0.id == id }) {
             config.newFileTypes[index].templatePath = url.path
         }
@@ -1084,7 +1138,7 @@ final class AppModel: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let data = try Data(contentsOf: url)
-            let imported = try ConfigStore.validateAndDecode(data)
+            let imported = try ConfigStore.validateAndDecode(data, lang: lang)
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = L10n.t("确认导入配置", "Replace Current Configuration?", lang: lang)
@@ -1096,9 +1150,12 @@ final class AppModel: ObservableObject {
             alert.addButton(withTitle: L10n.t("导入", "Import", lang: lang))
             alert.addButton(withTitle: L10n.t("取消", "Cancel", lang: lang))
             guard alert.runModal() == .alertFirstButtonReturn else { return }
-            config = imported
-            flushPendingConfigSave()
-            ConfigStore.save(imported)
+            if config != imported {
+                config = imported
+                flushPendingConfigSave()
+            } else {
+                ConfigStore.save(imported)
+            }
             postConfigChangedNotification()
             UIAssetCache.shared.invalidateDynamicStatus()
             prewarmAssetsAndNotify(config: imported)
@@ -1144,11 +1201,6 @@ final class AppModel: ObservableObject {
                 self.showErrorAlert(title: L10n.t("检查更新失败", "Update Check Failed", lang: lang), message: msg)
             }
         }
-    }
-
-    func resetDefaults() {
-        resetFolderIconsToDefault()
-        config = .default
     }
 
     private func renderSquareIconPNG(from image: NSImage, size: Int) -> Data? {

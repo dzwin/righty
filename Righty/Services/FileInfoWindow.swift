@@ -118,6 +118,7 @@ final class FileInfoState: ObservableObject {
         let df = DateFormatter()
         df.dateStyle = .medium
         df.timeStyle = .short
+        df.locale = L10n.isEnglish(language) ? Locale(identifier: "en_US") : Locale(identifier: "zh_CN")
         let bcf = ByteCountFormatter()
 
         self.entries = urls.prefix(5).map { url in
@@ -408,6 +409,7 @@ private struct FileInfoSheetView: View {
             }
         }
         .frame(width: 480, height: state.totalCount == 1 ? 520 : 500)
+        .background(OverlayScrollbarsConfigurator(trigger: state.entries.count))
     }
 
     private func entryCard(_ entry: FileInfoEntry) -> some View {

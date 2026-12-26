@@ -5,9 +5,13 @@ import Foundation
 
 extension AppModel {
     func openTerminal(_ command: PendingCommand, snapshot: RightyConfig) {
+        let lang = snapshot.language
         guard let directory = resolveWorkDirectory(command) else {
             AppLog.write("进入终端失败: 无法确定目录 selected=\(command.selectedPaths ?? []) targeted=\(command.targetedPath ?? "nil")")
-            showErrorAlert(title: "进入终端失败", message: "无法确定当前访达目录，请确认已允许小右键控制访达。")
+            showErrorAlert(
+                title: L10n.t("进入终端失败", "Failed to Open Terminal", lang: lang),
+                message: L10n.t("无法确定当前访达目录，请确认已允许小右键控制访达。", "Unable to determine active Finder folder. Allow Righty to control Finder in Automation settings.", lang: lang)
+            )
             return
         }
         let mode = snapshot.terminalOpenMode(for: "terminal")
@@ -18,11 +22,14 @@ extension AppModel {
             return
         }
 
-        let result = Shell.run("/usr/bin/open", ["-a", "Terminal", directory.path])
+        let result = Shell.run("/usr/bin/open", ["-a", "Terminal", directory.path], lang: lang)
         let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
         AppLog.write("进入终端: mode=\(mode.rawValue) path=\(directory.path) status=\(result.status) out=\(output)")
         if result.status != 0 {
-            showErrorAlert(title: "进入终端失败", message: output.isEmpty ? directory.path : output)
+            showErrorAlert(
+                title: L10n.t("进入终端失败", "Failed to Open Terminal", lang: lang),
+                message: output.isEmpty ? directory.path : output
+            )
         }
     }
 
@@ -50,7 +57,8 @@ extension AppModel {
     /// 清屏并清掉滚动缓冲区，上滑也看不到启动时敲入的 cd 命令
     static let terminalResetCommand = #"printf '\\033[H\\033[2J\\033[3J'"#
 
-    func openTerminalApp(key: String? = nil, appURL: URL, directory: URL, mode: TerminalOpenMode, displayName: String) {
+    func openTerminalApp(key: String? = nil, appURL: URL, directory: URL, mode: TerminalOpenMode, displayName: String, snapshot: RightyConfig) {
+        let lang = snapshot.language
         let lowerName = appURL.deletingPathExtension().lastPathComponent.lowercased()
 
         // 系统 Terminal.app（当用户通过自定义 App 添加时也复用原生 AppleScript 精确模式）
@@ -58,7 +66,7 @@ extension AppModel {
             var cmd = PendingCommand(action: .toolbox)
             cmd.targetedPath = directory.path
             cmd.isContainer = true
-            var overrideSnapshot = RightyConfig.default
+            var overrideSnapshot = snapshot
             overrideSnapshot.terminalOpenModes["terminal"] = mode
             openTerminal(cmd, snapshot: overrideSnapshot)
             return
@@ -142,12 +150,19 @@ extension AppModel {
             if let encoded = directory.path.addingPercentEncoding(withAllowedCharacters: allowed) {
                 let action = (mode == .newWindow) ? "new_window" : "new_tab"
                 let urlStr = "warp://action/\(action)?path=\(encoded)"
-                let res = Shell.run("/usr/bin/open", [urlStr])
+                let res = Shell.run("/usr/bin/open", [urlStr], lang: lang)
                 if res.status == 0 {
                     AppLog.write("\(displayName): mode=\(mode.rawValue) url=\(urlStr) status=0")
                     return
                 }
             }
+        }
+
+        func failLaunch(_ output: String) {
+            showErrorAlert(
+                title: L10n.t("\(displayName)失败", "\(displayName) Failed", lang: lang),
+                message: output.isEmpty ? L10n.t("无法启动 \(appURL.lastPathComponent)", "Could not launch \(appURL.lastPathComponent)", lang: lang) : output
+            )
         }
 
         // Ghostty：已运行时用 open -a 复用单实例避免 Dock 出现重复图标
@@ -163,11 +178,11 @@ extension AppModel {
             } else {
                 args = ["-a", appURL.path, directory.path]
             }
-            let res = Shell.run("/usr/bin/open", args)
+            let res = Shell.run("/usr/bin/open", args, lang: lang)
             let output = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.write("\(displayName): mode=\(mode.rawValue) running=\(isRunning) path=\(directory.path) status=\(res.status) out=\(output)")
             if res.status != 0 {
-                showErrorAlert(title: "\(displayName)失败", message: output.isEmpty ? "无法启动 \(appURL.lastPathComponent)" : output)
+                failLaunch(output)
             }
             return
         }
@@ -180,18 +195,19 @@ extension AppModel {
             let kittyBin = appURL.appendingPathComponent("Contents/MacOS/kitty").path
             if isRunning && FileManager.default.isExecutableFile(atPath: kittyBin) {
                 let cliArgs = ["-1", "--detach", "-d", directory.path]
-                let cliRes = Shell.run(kittyBin, cliArgs, timeout: 10)
+                let cliRes = Shell.run(kittyBin, cliArgs, timeout: 10, lang: lang)
                 if cliRes.status == 0 {
+                    _ = Shell.run("/usr/bin/open", ["-a", appURL.path], timeout: 10, lang: lang)
                     AppLog.write("\(displayName)(cli): mode=\(mode.rawValue) path=\(directory.path) status=0")
                     return
                 }
             }
             let args = ["-na", appURL.path, "--args", "--directory", directory.path]
-            let res = Shell.run("/usr/bin/open", args)
+            let res = Shell.run("/usr/bin/open", args, lang: lang)
             let output = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.write("\(displayName): mode=\(mode.rawValue) path=\(directory.path) status=\(res.status) out=\(output)")
             if res.status != 0 {
-                showErrorAlert(title: "\(displayName)失败", message: output.isEmpty ? "无法启动 \(appURL.lastPathComponent)" : output)
+                failLaunch(output)
             }
             return
         }
@@ -206,38 +222,42 @@ extension AppModel {
                 let spawnArgs = (mode == .newWindow)
                     ? ["cli", "spawn", "--new-window", "--cwd", directory.path]
                     : ["cli", "spawn", "--cwd", directory.path]
-                let cliRes = Shell.run(wezBin, spawnArgs, timeout: 10)
+                let cliRes = Shell.run(wezBin, spawnArgs, timeout: 10, lang: lang)
                 if cliRes.status == 0 {
-                    _ = Shell.run("/usr/bin/open", ["-a", appURL.path], timeout: 10)
+                    _ = Shell.run("/usr/bin/open", ["-a", appURL.path], timeout: 10, lang: lang)
                     AppLog.write("\(displayName)(cli): mode=\(mode.rawValue) path=\(directory.path) status=0")
                     return
                 }
             }
             let args = ["-na", appURL.path, "--args", "start", "--cwd", directory.path]
-            let res = Shell.run("/usr/bin/open", args)
+            let res = Shell.run("/usr/bin/open", args, lang: lang)
             let output = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.write("\(displayName): mode=\(mode.rawValue) path=\(directory.path) status=\(res.status) out=\(output)")
             if res.status != 0 {
-                showErrorAlert(title: "\(displayName)失败", message: output.isEmpty ? "无法启动 \(appURL.lastPathComponent)" : output)
+                failLaunch(output)
             }
             return
         }
 
         // Alacritty：已运行时通过 msg create-window 避免 open -a 吞掉 --args，未运行时直接 -na 启动
         if key == "openAlacritty" || lowerName.contains("alacritty") {
+            let isRunning = NSWorkspace.shared.runningApplications.contains {
+                $0.bundleIdentifier == "org.alacritty" && !$0.isTerminated
+            }
             let alacrittyBin = appURL.appendingPathComponent("Contents/MacOS/alacritty").path
-            if FileManager.default.isExecutableFile(atPath: alacrittyBin) {
-                let msgRes = Shell.run(alacrittyBin, ["msg", "create-window", "--working-directory", directory.path], timeout: 10)
+            if isRunning && FileManager.default.isExecutableFile(atPath: alacrittyBin) {
+                let msgRes = Shell.run(alacrittyBin, ["msg", "create-window", "--working-directory", directory.path], timeout: 10, lang: lang)
                 if msgRes.status == 0 {
+                    _ = Shell.run("/usr/bin/open", ["-a", appURL.path], timeout: 10, lang: lang)
                     AppLog.write("\(displayName)(msg): path=\(directory.path) status=0")
                     return
                 }
             }
-            let res = Shell.run("/usr/bin/open", ["-na", appURL.path, "--args", "--working-directory", directory.path])
+            let res = Shell.run("/usr/bin/open", ["-na", appURL.path, "--args", "--working-directory", directory.path], lang: lang)
             let output = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.write("\(displayName): mode=\(mode.rawValue) path=\(directory.path) status=\(res.status) out=\(output)")
             if res.status != 0 {
-                showErrorAlert(title: "\(displayName)失败", message: output.isEmpty ? "无法启动 \(appURL.lastPathComponent)" : output)
+                failLaunch(output)
             }
             return
         }
@@ -249,29 +269,46 @@ extension AppModel {
         } else {
             args = ["-a", appURL.path, directory.path]
         }
-        let result = Shell.run("/usr/bin/open", args)
+        let result = Shell.run("/usr/bin/open", args, lang: lang)
         let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
         AppLog.write("\(displayName): mode=\(mode.rawValue) path=\(directory.path) status=\(result.status) out=\(output)")
         if result.status != 0 {
-            showErrorAlert(title: "\(displayName)失败", message: output.isEmpty ? "无法启动 \(appURL.lastPathComponent)" : output)
+            failLaunch(output)
         }
     }
 
     func openInApp(_ descriptor: ToolboxDescriptor, command: PendingCommand, snapshot: RightyConfig) {
+        let lang = snapshot.language
+        let displayName: String = {
+            if let item = snapshot.toolboxItems.first(where: { $0.key == descriptor.key }) {
+                return L10n.toolboxName(for: item, descriptor: descriptor, lang: lang)
+            }
+            return L10n.toolboxName(for: ToolboxItem(key: descriptor.key, name: descriptor.name), descriptor: descriptor, lang: lang)
+        }()
         guard let appURL = ToolboxCatalog.appURL(for: descriptor) else {
             AppLog.write("\(descriptor.name)失败: 没有找到应用")
-            showErrorAlert(title: "\(descriptor.name)失败", message: "未找到已安装的 \(descriptor.appName ?? descriptor.name)。")
+            showErrorAlert(
+                title: L10n.t("\(displayName)失败", "\(displayName) Failed", lang: lang),
+                message: L10n.t(
+                    "未找到已安装的 \(descriptor.appName ?? descriptor.name)。",
+                    "Could not find installed app \(descriptor.appName ?? displayName).",
+                    lang: lang
+                )
+            )
             return
         }
         let urls = selectedURLs(command)
         if descriptor.isTerminalApp {
             guard let dir = resolveWorkDirectory(command) ?? urls.first?.deletingLastPathComponent() else {
                 AppLog.write("\(descriptor.name)失败: 没有目标目录")
-                showErrorAlert(title: "\(descriptor.name)失败", message: "无法确定目标目录，请确认已允许小右键控制访达。")
+                showErrorAlert(
+                    title: L10n.t("\(displayName)失败", "\(displayName) Failed", lang: lang),
+                    message: L10n.t("无法确定目标目录，请确认已允许小右键控制访达。", "Unable to determine target folder. Allow Righty to control Finder in Automation settings.", lang: lang)
+                )
                 return
             }
             let mode = snapshot.terminalOpenMode(for: descriptor.key)
-            openTerminalApp(key: descriptor.key, appURL: appURL, directory: dir, mode: mode, displayName: descriptor.name)
+            openTerminalApp(key: descriptor.key, appURL: appURL, directory: dir, mode: mode, displayName: displayName, snapshot: snapshot)
             return
         }
 
@@ -285,35 +322,48 @@ extension AppModel {
         }
         guard !targets.isEmpty else {
             AppLog.write("\(descriptor.name)失败: 没有目标路径")
-            showErrorAlert(title: "\(descriptor.name)失败", message: "无法确定目标文件或目录，请确认已允许小右键控制访达。")
+            showErrorAlert(
+                title: L10n.t("\(displayName)失败", "\(displayName) Failed", lang: lang),
+                message: L10n.t("无法确定目标文件或目录，请确认已允许小右键控制访达。", "Unable to determine target file or folder. Allow Righty to control Finder in Automation settings.", lang: lang)
+            )
             return
         }
-        let result = Shell.run("/usr/bin/open", ["-a", appURL.path] + targets.map(\.path))
+        let result = Shell.run("/usr/bin/open", ["-a", appURL.path] + targets.map(\.path), lang: lang)
         let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
         AppLog.write("\(descriptor.name): paths=\(AppLog.summarize(paths: targets.map(\.path))) status=\(result.status) out=\(output)")
         if result.status != 0 {
-            showErrorAlert(title: "\(descriptor.name)失败", message: output.isEmpty ? "无法启动 \(appURL.lastPathComponent)" : output)
+            showErrorAlert(
+                title: L10n.t("\(displayName)失败", "\(displayName) Failed", lang: lang),
+                message: output.isEmpty ? L10n.t("无法启动 \(appURL.lastPathComponent)", "Could not launch \(appURL.lastPathComponent)", lang: lang) : output
+            )
         }
     }
 
     func openCustomApp(appPath: String, isTerminal: Bool, command: PendingCommand, snapshot: RightyConfig) {
+        let lang = snapshot.language
         guard FileManager.default.fileExists(atPath: appPath) else {
             AppLog.write("自定义 App 失败: 应用不存在 \(appPath)")
-            showErrorAlert(title: "无法打开应用", message: "未找到已配置的应用程序：\n\(appPath)")
+            showErrorAlert(
+                title: L10n.t("无法打开应用", "Unable to Open App", lang: lang),
+                message: L10n.t("未找到已配置的应用程序：\n\(appPath)", "Configured application not found:\n\(appPath)", lang: lang)
+            )
             return
         }
         let urls = selectedURLs(command)
         if isTerminal {
             guard let dir = resolveWorkDirectory(command) ?? urls.first?.deletingLastPathComponent() else {
                 AppLog.write("自定义终端失败: 没有目标目录 \(appPath)")
-                showErrorAlert(title: "打开终端失败", message: "无法确定目标目录，请确认已允许小右键控制访达。")
+                showErrorAlert(
+                    title: L10n.t("打开终端失败", "Failed to Open Terminal", lang: lang),
+                    message: L10n.t("无法确定目标目录，请确认已允许小右键控制访达。", "Unable to determine target folder. Allow Righty to control Finder in Automation settings.", lang: lang)
+                )
                 return
             }
             let appURL = URL(fileURLWithPath: appPath)
             let customConfig = snapshot.customOpenApps.first { $0.appPath == appPath }
             let mode = customConfig?.terminalOpenMode ?? .newTab
             let displayName = customConfig?.name ?? appURL.deletingPathExtension().lastPathComponent
-            openTerminalApp(appURL: appURL, directory: dir, mode: mode, displayName: displayName)
+            openTerminalApp(appURL: appURL, directory: dir, mode: mode, displayName: displayName, snapshot: snapshot)
             return
         }
         let targets: [URL]
@@ -326,14 +376,20 @@ extension AppModel {
         }
         guard !targets.isEmpty else {
             AppLog.write("自定义 App 失败: 没有目标路径 \(appPath)")
-            showErrorAlert(title: "打开应用失败", message: "无法确定目标文件或目录，请确认已允许小右键控制访达。")
+            showErrorAlert(
+                title: L10n.t("打开应用失败", "Failed to Open App", lang: lang),
+                message: L10n.t("无法确定目标文件或目录，请确认已允许小右键控制访达。", "Unable to determine target file or folder. Allow Righty to control Finder in Automation settings.", lang: lang)
+            )
             return
         }
-        let result = Shell.run("/usr/bin/open", ["-a", appPath] + targets.map(\.path))
+        let result = Shell.run("/usr/bin/open", ["-a", appPath] + targets.map(\.path), lang: lang)
         let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
         AppLog.write("自定义 App(\(URL(fileURLWithPath: appPath).lastPathComponent)): paths=\(AppLog.summarize(paths: targets.map(\.path))) status=\(result.status)")
         if result.status != 0 {
-            showErrorAlert(title: "打开应用失败", message: output.isEmpty ? appPath : output)
+            showErrorAlert(
+                title: L10n.t("打开应用失败", "Failed to Open App", lang: lang),
+                message: output.isEmpty ? appPath : output
+            )
         }
     }
 }

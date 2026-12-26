@@ -136,6 +136,7 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         rebuildStatusMenu()
         updateStatusItemAppearance(activeTasks: model.activeBackgroundTasks)
         FileInfoWindowPresenter.shared.applyLanguage(lang)
+        QRCodeWindowPresenter.shared.applyLanguage(lang)
     }
 
     private func updateStatusItemAppearance(activeTasks: [(id: UUID, label: String)]) {
@@ -215,10 +216,11 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
-            let image = NSImage(systemSymbolName: "cursorarrow.click.2", accessibilityDescription: "小右键")
+            let appName = L10n.appName(lang: model.config.language)
+            let image = NSImage(systemSymbolName: "cursorarrow.click.2", accessibilityDescription: appName)
             image?.isTemplate = true
             button.image = image
-            button.toolTip = "小右键"
+            button.toolTip = appName
         }
 
         let menu = NSMenu()

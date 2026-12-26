@@ -6,6 +6,7 @@
 
 **轻量、原生、开源的 macOS 访达右键菜单增强工具。**
 
+[![CI](https://github.com/dzwin/righty/actions/workflows/ci.yml/badge.svg)](https://github.com/dzwin/righty/actions/workflows/ci.yml)
 [![macOS](https://img.shields.io/badge/macOS-14.0%2B-007AFF?style=flat-square&logo=apple&logoColor=white)](https://github.com/dzwin/righty/releases)
 [![Architecture](https://img.shields.io/badge/架构-Apple%20Silicon%20%26%20Intel-34C759?style=flat-square)](https://github.com/dzwin/righty/releases)
 [![Swift](https://img.shields.io/badge/Swift-5-F05138?style=flat-square&logo=swift&logoColor=white)](https://swift.org)
@@ -29,7 +30,7 @@ macOS 原生访达右键缺少不少日常高频功能——新建文件、直�
 
 - **纯原生、极轻快** — Swift + AppKit + SwiftUI 原生开发，常驻顶部菜单栏，**待机 0% CPU**（基于 `kqueue` 内核目录监听，无定时轮询）；轻量操作与耗时压缩/解压/图片转换分队列并行，大文件处理不阻塞日常右键点击。
 - **零广告、零账号、默认零联网** — 不夹带截图或清理插件，仅提供手动点击的 **检查更新**（GitHub Releases）；所有配置均保存在本地 JSON 并支持一键**导出 / 导入**。
-- **中英文双语原生支持** — 物理包名为 `Righty.app`（中文 macOS 显示为 **小右键**，英文系统显示为 **Righty**），支持应用内切换「跟随系统 / 简体中文 / English」，设置界面与访达右键菜单即时同步切换。
+- **中英文双语原生支持** — 物理包名为 `Righty.app`（中文 macOS 显示为 **小右键**，英文系统显示为 **Righty**），支持应用内切换「跟随系统 / 简体中文 / English」，设置界面、弹窗面板、系统服务菜单与访达右键菜单即时同步切换。
 - **全场景覆盖** — 支持系统盘、外接移动硬盘，也支持在 **iCloud 桌面/文稿与 OneDrive** 目录中通过快捷键或鼠标中键呼出完整菜单。
 - **默认安全克制 + 悬浮反馈** — 全新安装默认折叠分组保持右键清爽；「隐藏所有文件」增加二次确认与系统目录保护；解压校验 Zip Slip 与符号链接越界；提供不抢焦点的液态玻璃 **操作悬浮提示（HUD）** 与菜单栏忙碌状态指示。
 
@@ -42,7 +43,7 @@ macOS 原生访达右键缺少不少日常高频功能——新建文件、直�
     <td align="center" width="50%">
       <img src="docs/screenshots/general.png" alt="通用设置（深色模式）" />
       <br />
-      <sub><b>通用设置</b> — 外观切换、磁盘范围、云盘快捷菜单与目录黑名单</sub>
+      <sub><b>通用设置</b> — 双语切换、外观模式、操作 HUD、云盘快捷菜单与黑名单</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshots/new-files-light.png" alt="新建文件（浅色模式）" />
@@ -66,10 +67,24 @@ macOS 原生访达右键缺少不少日常高频功能——新建文件、直�
 
 ---
 
+## 与常见收费右键工具对比
+
+| 维度 | 小右键 Righty | 常见收费闭源工具 |
+| :--- | :--- | :--- |
+| **价格与开源** | 完全免费，MIT 开源 | 订阅制或一次性付费闭源 |
+| **功能边界** | 专注访达右键效率增强 | 常捆绑截图、磁盘清理等推广功能 |
+| **隐私与联网** | 纯本地运行，仅手动检查更新 | 账号登录、埋点统计、静默联网 |
+| **待机资源占用** | `kqueue` 内核事件监听（0% CPU） | 常见轮询守护进程 |
+| **解压安全性** | 校验 Zip Slip 与符号链接越界 | 少有明确说明 |
+| **多语言体验** | 中英双语完整同步（含弹窗/服务菜单） | 常只支持单一语言或汉化不全 |
+| **配置迁移** | 本地明文 JSON，一键导出 / 导入 | 私有格式或依赖账号同步 |
+
+---
+
 ## 核心功能
 
 ### 1. 新建文件与模板
-- 在当前访达目录直接创建 `未命名.后缀`，重名自动顺延编号（`未命名 2.txt`）。
+- 在当前访达目录直接创建 `未命名.后缀`（英文模式自动生成 `Untitled.ext`），重名自动顺延编号。
 - **内置 22 种常用类型**（TXT、RTF、XML、Word、Excel、PPT、Markdown、CSV、JSON、YAML、HTML、JS/TS、Python、Swift、Shell 等），自带合法空白 Office / RTF 模板。
 - 支持绑定任意本地文件作为模板、拖拽排序，并可选择创建后行为：**仅创建**、**自动打开**或**自动进入重命名**。
 
@@ -86,7 +101,7 @@ macOS 原生访达右键缺少不少日常高频功能——新建文件、直�
 - **智能锁定 / 取消锁定** — 自动识别选中项状态单行切换（`chflags -h uchg`），空白处也可锁定当前目录。
 - **隐藏 / 取消隐藏** — 单独或批量切换隐藏标记，无需重启访达，也不会误暴露 `Icon\r` 图标元数据。
 - **解散文件夹** — 把文件夹内容提至上级并安全移除空目录（非递归 `rmdir`，自动跳过 `.DS_Store` 和 `Icon\r`）。
-- **更多实用操作** — **独立文件信息检查器**（异步统计目录体积、图片像素尺寸、流式 **SHA-256 / MD5** 校验值与一键复制）、根据文件名新建文件夹、拷贝名称、拷贝路径（原始路径 / 解析真实符号链接路径）、发送快捷方式到桌面、隔空投送、彻底删除（默认二次确认 + 受保护目录拦截）、授予写入权限、隐藏/显示文件扩展名、设置为墙纸、打印、**修复乱码文件名**（GBK / Big5 / Shift-JIS 预览确认后批量修复）、**转换成二维码**（支持全局「服务 → 小右键：转换成二维码」）。
+- **更多实用操作** — **独立文件信息检查器**（异步统计目录体积、图片像素尺寸、流式 **SHA-256 / MD5** 校验值与一键复制）、根据文件名新建文件夹、拷贝名称、拷贝路径（原始路径 / 解析真实符号链接路径）、发送快捷方式到桌面、隔空投送、彻底删除（默认二次确认 + 受保护目录拦截）、授予写入权限、隐藏/显示文件扩展名、设置为墙纸、打印、**修复乱码文件名**（GB18030 / Big5 / Shift-JIS / UTF-8 预览确认后批量修复）、**转换成二维码**（支持全局「服务 → 小右键：转换成二维码」）。
 
 ### 5. 图片与图标集转换
 仅在选中位图图片时自动出现（自动排除矢量 `.svg`）：
@@ -117,7 +132,7 @@ macOS 原生访达右键缺少不少日常高频功能——新建文件、直�
    ```sh
    xattr -cr /Applications/Righty.app
    ```
-4. 打开 **`Righty.app`**，首次启动会静默注册并启用访达扩展（不会突然强制重启访达打断当前操作）；若菜单尚未出现，点击应用或菜单栏的「重启访达」即可生效。
+4. 打开 **`Righty.app`**，首次启动（或覆盖升级更换安装路径后）会静默注册并启用访达扩展，不打断当前操作；若菜单尚未出现，点击应用或菜单栏的「重启访达」即可生效。
 
 ### 可选命令行引擎
 如需使用 `7z` / `RAR` / `xz` 压缩解压或 `WebP` 图片转换，通过 [Homebrew](https://brew.sh) 安装即可（未安装不影响其余全部功能）：
@@ -133,12 +148,25 @@ brew install sevenzip webp
 
 ---
 
+## 常见问题
+
+**1. 安装或更新后右键没有出现菜单？**
+打开小右键 → **状态与说明**（或点击顶部菜单栏图标），选择 **重启访达**。也可以前往 **系统设置 → 通用 → 登录项与扩展 → 访达扩展** 确认已勾选。若之前在 `/Applications` 里留有旧版不同名字的副本，请删除旧版以免系统加载过期扩展路径。
+
+**2. iCloud 桌面/文稿或 OneDrive 目录里不弹出菜单？**
+这是 macOS 14+ 对第三方访达扩展的限制。可以在 **通用设置 → 在 iCloud、OneDrive 文件夹中呼出菜单** 开启「修饰键 + 右键」或「鼠标中键」，授予辅助功能权限后即可在云盘目录正常呼出完整菜单。
+
+**3. 打开时提示「已损坏」或「无法验证开发者」？**
+开源发行包目前使用本地 ad-hoc 签名，未经过付费 Apple 公证。在终端执行一次 `xattr -cr /Applications/Righty.app`，或在访达中右键点击应用选择「打开」（或在 **系统设置 → 隐私与安全性 → 仍要打开** 放行）即可。
+
+---
+
 ## 实现原理
 
 macOS 要求 Finder Sync 扩展必须运行在 App Sandbox 沙盒内，受限于沙盒无法可靠启动外部应用或操作全局文件。因此小右键采用前后端分离的进程协作架构：
 
 - **`RightyExt.appex`（沙盒访达扩展）** — 仅申请全盘只读（查元数据与图标）及 `~/Library/Application Support/Righty/` 读写权限；通过内存缓存快速渲染右键菜单，点击后将动作原子写入 `commands/` 队列。
-- **`Righty`（主菜单栏程序）** — 通过内核 `kqueue`（`DispatchSourceFileSystemObject`）零轮询监听 `commands/`，在后台串行队列执行实际文件操作并负责设置界面与弹窗。
+- **`Righty`（主菜单栏程序）** — 通过内核 `kqueue`（`DispatchSourceFileSystemObject`）零轮询监听 `commands/`。轻量即时操作走快速串行队列，耗时压缩、解压、图片转换与递归授权走独立的并行 `OperationQueue`（最多 2 项并发），避免大文件任务阻塞日常右键操作。
 
 所有配置与运行日志均保存在本地 `~/Library/Application Support/Righty/`。
 
@@ -150,9 +178,9 @@ macOS 要求 Finder Sync 扩展必须运行在 App Sandbox 沙盒内，受限于
 
 ```sh
 # 1. 运行核心与安全自动化测试
-bash scripts/run_tests.sh
+RIGHTY_REPO_ROOT="$PWD" bash scripts/run_tests.sh
 
-# 2. 构建 Release 发行包（DMG + ZIP + SHA256SUMS）
+# 2. 构建 Release 发行包（DMG + ZIP + SHA256SUMS.txt）
 bash scripts/package_release.sh ../outs
 
 # 3. 构建并直接替换安装到 /Applications/Righty.app
@@ -165,16 +193,19 @@ bash scripts/package_release.sh --install ../outs
 
 ```text
 Righty/              主程序（AppKit + SwiftUI）
-  Services/          压缩解压、文件操作、终端启动、图片转换、二维码、kqueue 监听、云盘菜单
+  Services/          压缩解压、文件操作、终端启动、图片转换、二维码、HUD、文件信息、kqueue 监听、云盘菜单
   Views/             7 个设置页、样式定义与资产缓存
   FolderIcons/       16 款 512px 内置文件夹图标
   Templates/         内置空白 RTF / DOCX / XLSX / PPTX 模板
   UIIcons/           主界面 96px 图标
+  Resources/         多语言 InfoPlist.strings 与 ServicesMenu.strings
 RightyExt/           访达扩展（FinderSync，沙盒）
   MenuIcons/         16px / @2x 菜单图标
-Shared/              配置模型、菜单组装、Shell 执行器、解压边界检查、跨进程日志
+  Resources/         多语言 InfoPlist.strings
+Shared/              配置模型、多语言文案、菜单组装、Shell 执行器、解压边界检查、哈希计算、跨进程日志
 Tests/               核心与安全回归测试
 scripts/             图标生成、模板生成、测试脚本与发布打包脚本
+.github/             CI 工作流、Issue 与 PR 模板
 ```
 
 ---

@@ -1,4 +1,3 @@
 CFBundleDisplayName = "小右键";
 CFBundleName = "小右键";
 NSAppleEventsUsageDescription = "小右键需要通过访达获取当前窗口所在目录，用于在右键位置执行新建文件、进入终端等操作。";
-"小右键：转换成二维码" = "小右键：转换成二维码";

@@ -96,17 +96,6 @@ enum UI {
         light: NSColor(srgbRed: 0.08, green: 0.14, blue: 0.26, alpha: 0.08),
         dark: NSColor(white: 0.0, alpha: 0.36)
     )
-
-    // 兼容旧引用别名
-    static let cardBG = glassCardFill
-    static let border = glassStrokeBottom
-    static let buttonBG = glassCardElevated
-    static let buttonHoverBG = glassCardElevated
-    static let selectedRow = accent
-    static let rowEven = Color.clear
-    static let rowAlt = Color.clear
-    static let rowHeight: CGFloat = 52
-    static let headerHeight: CGFloat = 40
 }
 
 // MARK: - 侧边栏导航定义

@@ -88,7 +88,7 @@ struct GeneralPage: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 316)
+                    .frame(width: 328)
                 }
 
                 glassDivider
@@ -254,9 +254,8 @@ struct GeneralPage: View {
                         let lastPath = model.config.blacklistedDirs.last
                         ForEach(model.config.blacklistedDirs, id: \.self) { path in
                             HStack(spacing: 10) {
-                                Image(nsImage: UIAssetCache.shared.icon(forFilePath: MenuModelBuilder.expandTildePath(path)))
+                                Image(nsImage: UIAssetCache.shared.rowIcon(forFilePath: MenuModelBuilder.expandTildePath(path)))
                                     .resizable()
-                                    .interpolation(.high)
                                     .frame(width: 22, height: 22)
                                 Text(path)
                                     .font(.system(size: 12.5, design: .monospaced))

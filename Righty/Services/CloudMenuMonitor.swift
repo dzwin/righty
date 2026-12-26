@@ -168,9 +168,14 @@ final class CloudMenuMonitor: NSObject {
                 guard let self else { return }
                 defer { self.isShowingMenu = false }
                 guard let context else {
+                    let lang = model.config.language
                     model.showErrorAlert(
-                        title: "无法获取访达当前目录",
-                        message: "云盘快捷菜单需要通过自动化读取访达选中项与目录。请在「系统设置 → 隐私与安全性 → 自动化」中允许小右键控制访达。"
+                        title: L10n.t("无法获取访达当前目录", "Unable to Get Active Finder Folder", lang: lang),
+                        message: L10n.t(
+                            "云盘快捷菜单需要通过自动化读取访达选中项与目录。请在「系统设置 → 隐私与安全性 → 自动化」中允许小右键控制访达。",
+                            "The cloud folder shortcut menu needs Automation access to Finder. Allow Righty to control Finder in System Settings → Privacy & Security → Automation.",
+                            lang: lang
+                        )
                     )
                     return
                 }

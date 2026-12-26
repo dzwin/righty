@@ -256,9 +256,6 @@ struct GlassButton: View {
     }
 }
 
-// 兼容别名
-typealias BarButton = GlassButton
-
 // MARK: - 行内点击可编辑文本（非编辑态只渲染 Text，编辑时按需挂载 TextField）
 
 struct EditableGlassTextField: View {

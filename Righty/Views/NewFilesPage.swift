@@ -20,8 +20,8 @@ struct NewFilesPage: View {
         func title(lang: AppLanguage) -> String {
             switch self {
             case .none: return L10n.t("仅创建文件", "Create Only", lang: lang)
-            case .open: return L10n.t("创建后自动打开", "Open After Creating", lang: lang)
-            case .rename: return L10n.t("创建后自动重命名", "Rename After Creating", lang: lang)
+            case .open: return L10n.t("创建后自动打开", "Auto-Open", lang: lang)
+            case .rename: return L10n.t("创建后自动重命名", "Auto-Rename", lang: lang)
             }
         }
     }

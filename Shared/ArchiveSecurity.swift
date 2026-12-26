@@ -10,7 +10,7 @@ enum ArchiveSecurity {
     }
 
     // 检查暂存目录内的所有文件和符号链接是否都留在 stagingDir 里
-    static func validateExtractedDirectory(_ stagingDir: URL) throws {
+    static func validateExtractedDirectory(_ stagingDir: URL, lang: AppLanguage = .system) throws {
         let fm = FileManager.default
         let canonicalRoot = stagingDir.resolvingSymlinksInPath().standardizedFileURL.path
         let canonicalRootURL = URL(fileURLWithPath: canonicalRoot, isDirectory: true)
@@ -26,11 +26,19 @@ enum ArchiveSecurity {
             includingPropertiesForKeys: [.isSymbolicLinkKey],
             options: [],
             errorHandler: { url, error in
-                enumError = securityError("无法审计解压产物「\(url.lastPathComponent)」：\(error.localizedDescription)")
+                enumError = securityError(L10n.t(
+                    "无法审计解压产物「\(url.lastPathComponent)」：\(error.localizedDescription)",
+                    "Could not inspect extracted entry \"\(url.lastPathComponent)\": \(error.localizedDescription)",
+                    lang: lang
+                ))
                 return false
             }
         ) else {
-            throw securityError("无法遍历解压暂存目录进行安全校验。")
+            throw securityError(L10n.t(
+                "无法遍历解压暂存目录进行安全校验。",
+                "Could not scan extraction staging directory for security checks.",
+                lang: lang
+            ))
         }
 
         for case let itemURL as URL in enumerator {
@@ -38,14 +46,22 @@ enum ArchiveSecurity {
 
             let parentResolved = itemURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
             guard isInsideRoot(parentResolved) else {
-                throw securityError("检测到越界路径（\(itemURL.lastPathComponent)），已中止解压以保护系统安全。")
+                throw securityError(L10n.t(
+                    "检测到越界路径（\(itemURL.lastPathComponent)），已中止解压以保护系统安全。",
+                    "Blocked out-of-bounds path (\(itemURL.lastPathComponent)) during extraction.",
+                    lang: lang
+                ))
             }
 
             let values: URLResourceValues
             do {
                 values = try itemURL.resourceValues(forKeys: [.isSymbolicLinkKey])
             } catch {
-                throw securityError("无法读取解压项属性（\(itemURL.lastPathComponent)），已中止解压。")
+                throw securityError(L10n.t(
+                    "无法读取解压项属性（\(itemURL.lastPathComponent)），已中止解压。",
+                    "Could not read attributes for extracted item (\(itemURL.lastPathComponent)). Extraction aborted.",
+                    lang: lang
+                ))
             }
 
             if values.isSymbolicLink == true {
@@ -53,10 +69,18 @@ enum ArchiveSecurity {
                 do {
                     rawDest = try fm.destinationOfSymbolicLink(atPath: itemURL.path)
                 } catch {
-                    throw securityError("无法读取符号链接目标（\(itemURL.lastPathComponent)），已中止解压。")
+                    throw securityError(L10n.t(
+                        "无法读取符号链接目标（\(itemURL.lastPathComponent)），已中止解压。",
+                        "Could not read symlink target (\(itemURL.lastPathComponent)). Extraction aborted.",
+                        lang: lang
+                    ))
                 }
                 guard !rawDest.isEmpty else {
-                    throw securityError("检测到非法空符号链接（\(itemURL.lastPathComponent)），已中止解压。")
+                    throw securityError(L10n.t(
+                        "检测到非法空符号链接（\(itemURL.lastPathComponent)），已中止解压。",
+                        "Blocked empty symlink (\(itemURL.lastPathComponent)). Extraction aborted.",
+                        lang: lang
+                    ))
                 }
 
                 let finalTarget = try resolveWithinBoundary(
@@ -64,22 +88,35 @@ enum ArchiveSecurity {
                     startingDirectory: parentResolved,
                     canonicalRoot: canonicalRoot,
                     rootPrefix: rootPrefix,
-                    linkName: itemURL.lastPathComponent
+                    linkName: itemURL.lastPathComponent,
+                    lang: lang
                 )
                 guard isInsideRoot(finalTarget) else {
-                    throw securityError("压缩包包含指向目录外部的符号链接（\(itemURL.lastPathComponent) → \(rawDest)），已中止解压以保护系统安全。")
+                    throw securityError(L10n.t(
+                        "压缩包包含指向目录外部的符号链接（\(itemURL.lastPathComponent) → \(rawDest)），已中止解压以保护系统安全。",
+                        "Blocked symlink escaping the destination folder (\(itemURL.lastPathComponent) → \(rawDest)).",
+                        lang: lang
+                    ))
                 }
 
                 let sysResolved = itemURL.resolvingSymlinksInPath().standardizedFileURL.path
                 guard isInsideRoot(sysResolved) else {
-                    throw securityError("压缩包包含越界符号链接（\(itemURL.lastPathComponent) → \(rawDest)），已中止解压以保护系统安全。")
+                    throw securityError(L10n.t(
+                        "压缩包包含越界符号链接（\(itemURL.lastPathComponent) → \(rawDest)），已中止解压以保护系统安全。",
+                        "Blocked out-of-bounds symlink (\(itemURL.lastPathComponent) → \(rawDest)).",
+                        lang: lang
+                    ))
                 }
             } else {
                 let canonicalItem = URL(fileURLWithPath: parentResolved)
                     .appendingPathComponent(itemURL.lastPathComponent)
                     .standardizedFileURL.path
                 if !isInsideRoot(canonicalItem) {
-                    throw securityError("检测到非法路径越界（\(itemURL.lastPathComponent)），已中止解压。")
+                    throw securityError(L10n.t(
+                        "检测到非法路径越界（\(itemURL.lastPathComponent)），已中止解压。",
+                        "Blocked illegal path traversal (\(itemURL.lastPathComponent)). Extraction aborted.",
+                        lang: lang
+                    ))
                 }
             }
         }
@@ -92,7 +129,8 @@ enum ArchiveSecurity {
         startingDirectory: String,
         canonicalRoot: String,
         rootPrefix: String,
-        linkName: String
+        linkName: String,
+        lang: AppLanguage
     ) throws -> String {
         let fm = FileManager.default
 
@@ -107,7 +145,11 @@ enum ArchiveSecurity {
             remaining = rawDestination.split(separator: "/").map(String.init)
             let lexicalAbs = URL(fileURLWithPath: rawDestination).standardizedFileURL.path
             if !isInsideRoot(lexicalAbs) {
-                throw securityError("压缩包包含指向绝对外部路径的符号链接（\(linkName) → \(rawDestination)），已中止解压以保护系统安全。")
+                throw securityError(L10n.t(
+                    "压缩包包含指向绝对外部路径的符号链接（\(linkName) → \(rawDestination)），已中止解压以保护系统安全。",
+                    "Blocked symlink targeting an external absolute path (\(linkName) → \(rawDestination)).",
+                    lang: lang
+                ))
             }
         } else {
             currentPath = startingDirectory
@@ -123,7 +165,11 @@ enum ArchiveSecurity {
             if component == ".." {
                 currentPath = URL(fileURLWithPath: currentPath).deletingLastPathComponent().standardizedFileURL.path
                 if !isInsideRoot(currentPath) {
-                    throw securityError("压缩包包含越界父级遍历符号链接（\(linkName) → \(rawDestination)），已中止解压以保护系统安全。")
+                    throw securityError(L10n.t(
+                        "压缩包包含越界父级遍历符号链接（\(linkName) → \(rawDestination)），已中止解压以保护系统安全。",
+                        "Blocked symlink traversing above the destination folder (\(linkName) → \(rawDestination)).",
+                        lang: lang
+                    ))
                 }
                 continue
             }
@@ -133,12 +179,20 @@ enum ArchiveSecurity {
             if let dest = try? fm.destinationOfSymbolicLink(atPath: nextPath) {
                 hops += 1
                 if hops > maxSymlinkHops {
-                    throw securityError("压缩包包含循环或过深嵌套符号链接（\(linkName)），已中止解压。")
+                    throw securityError(L10n.t(
+                        "压缩包包含循环或过深嵌套符号链接（\(linkName)），已中止解压。",
+                        "Blocked cyclic or deeply nested symlink (\(linkName)). Extraction aborted.",
+                        lang: lang
+                    ))
                 }
                 if dest.hasPrefix("/") {
                     let lexicalAbs = URL(fileURLWithPath: dest).standardizedFileURL.path
                     if !isInsideRoot(lexicalAbs) {
-                        throw securityError("压缩包包含链式越界符号链接（\(linkName) → \(dest)），已中止解压以保护系统安全。")
+                        throw securityError(L10n.t(
+                            "压缩包包含链式越界符号链接（\(linkName) → \(dest)），已中止解压以保护系统安全。",
+                            "Blocked chained symlink escaping the destination folder (\(linkName) → \(dest)).",
+                            lang: lang
+                        ))
                     }
                     currentPath = "/"
                     remaining = dest.split(separator: "/").map(String.init) + remaining

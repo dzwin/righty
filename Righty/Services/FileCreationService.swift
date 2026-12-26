@@ -6,13 +6,15 @@ import UniformTypeIdentifiers
 
 extension AppModel {
     func createFile(in directory: URL, ext: String, templatePath: String?, snapshot: RightyConfig) {
+        let lang = snapshot.language
         let fileManager = FileManager.default
         let cleanExt = NewFileType.normalizeExt(ext)
         let suffix = cleanExt.isEmpty ? "" : ".\(cleanExt)"
-        var name = "未命名\(suffix)"
+        let baseName = L10n.t("未命名", "Untitled", lang: lang)
+        var name = "\(baseName)\(suffix)"
         var counter = 2
         while ConfigStore.entryExists(atPath: directory.appendingPathComponent(name).path) {
-            name = "未命名 \(counter)\(suffix)"
+            name = "\(baseName) \(counter)\(suffix)"
             counter += 1
         }
         let destination = directory.appendingPathComponent(name)
@@ -41,7 +43,10 @@ extension AppModel {
             }
         } catch {
             AppLog.write("新建文件失败: \(destination.path) \(error.localizedDescription)")
-            showErrorAlert(title: "新建文件失败", message: "\(destination.lastPathComponent)：\(error.localizedDescription)")
+            showErrorAlert(
+                title: L10n.t("新建文件失败", "Failed to Create File", lang: lang),
+                message: "\(destination.lastPathComponent)：\(error.localizedDescription)"
+            )
         }
     }
 
@@ -112,11 +117,12 @@ extension AppModel {
 
     // 弹出系统存储面板新建文件
     func createFileViaPanel(in directory: URL, snapshot: RightyConfig) {
+        let lang = snapshot.language
         let panel = NSSavePanel()
-        panel.title = "新建文件"
-        panel.prompt = "存储"
+        panel.title = L10n.t("新建文件", "New File", lang: lang)
+        panel.prompt = L10n.t("存储", "Save", lang: lang)
         panel.directoryURL = directory
-        panel.nameFieldStringValue = "未命名"
+        panel.nameFieldStringValue = L10n.t("未命名", "Untitled", lang: lang)
         panel.canCreateDirectories = true
         panel.allowsOtherFileTypes = true
         panel.delegate = savePanelDelegate
@@ -169,7 +175,10 @@ extension AppModel {
         } catch {
             try? fileManager.removeItem(at: tempURL)
             AppLog.writeAsync("新建文件失败: \(url.path) \(error.localizedDescription)")
-            showErrorAlert(title: "新建文件失败", message: "\(url.lastPathComponent)：\(error.localizedDescription)")
+            showErrorAlert(
+                title: L10n.t("新建文件失败", "Failed to Create File", lang: lang),
+                message: "\(url.lastPathComponent)：\(error.localizedDescription)"
+            )
         }
     }
 

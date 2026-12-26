@@ -24,16 +24,6 @@ enum ToolboxGroup: String {
     case archive
     case standalone
 
-    var menuTitle: String {
-        switch self {
-        case .fileOps: return "文件（夹）操作"
-        case .imageConvert: return "图片转换"
-        case .openInApp: return "进入 App"
-        case .archive: return "压缩与解压"
-        case .standalone: return ""
-        }
-    }
-
     var menuSymbol: String {
         switch self {
         case .fileOps: return "folder.badge.gearshape"
@@ -253,15 +243,16 @@ enum ToolboxCatalog {
         return supportedArchiveExtensions.contains(url.pathExtension.lowercased())
     }
 
-    static func archiveBaseName(for url: URL) -> String {
+    static func archiveBaseName(for url: URL, lang: AppLanguage = .system) -> String {
+        let fallback = L10n.t("解压内容", "Extracted", lang: lang)
         let name = url.lastPathComponent
         let lower = name.lowercased()
         for suffix in compoundArchiveSuffixes where lower.hasSuffix(suffix) {
             let trimmed = String(name.dropLast(suffix.count))
-            return trimmed.isEmpty ? "解压内容" : trimmed
+            return trimmed.isEmpty ? fallback : trimmed
         }
         let stem = url.deletingPathExtension().lastPathComponent
-        return stem.isEmpty ? "解压内容" : stem
+        return stem.isEmpty ? fallback : stem
     }
 
     static func appURL(for descriptor: ToolboxDescriptor) -> URL? {

@@ -67,12 +67,15 @@ echo "==> 校验多语言资源、签名、双架构与安全权限"
 for lproj in \
     "$CLEAN_APP/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" \
     "$CLEAN_APP/Contents/Resources/en.lproj/InfoPlist.strings" \
+    "$CLEAN_APP/Contents/Resources/zh-Hans.lproj/ServicesMenu.strings" \
+    "$CLEAN_APP/Contents/Resources/en.lproj/ServicesMenu.strings" \
     "$CLEAN_APP/Contents/PlugIns/RightyExt.appex/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" \
     "$CLEAN_APP/Contents/PlugIns/RightyExt.appex/Contents/Resources/en.lproj/InfoPlist.strings"; do
     if [ ! -f "$lproj" ]; then
         echo "ERROR: 缺少多语言资源文件：$lproj" >&2
         exit 1
     fi
+    plutil -lint "$lproj"
 done
 
 codesign --verify --deep --strict --verbose=2 "$CLEAN_APP"

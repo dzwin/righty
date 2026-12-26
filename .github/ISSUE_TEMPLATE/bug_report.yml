@@ -1,0 +1,59 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Righty
+labels: ["bug"]
+body:
+  - type: input
+    id: macos_version
+    attributes:
+      label: macOS Version
+      placeholder: e.g. macOS 15.2 (Apple Silicon)
+    validations:
+      required: true
+
+  - type: input
+    id: righty_version
+    attributes:
+      label: Righty Version
+      placeholder: e.g. 1.0.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: context
+    attributes:
+      label: Where did this happen?
+      options:
+        - Local disk (APFS / Macintosh HD)
+        - External drive (USB / SSD / SMB)
+        - iCloud Drive / OneDrive (cloud shortcut menu)
+        - Settings window / Menu bar
+        - Archive / Image conversion
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Select a file in Finder
+        2. Right-click -> ...
+        3. See error ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log Excerpt (optional)
+      description: Paste relevant lines from ~/Library/Application Support/Righty/log.txt (redact personal paths if needed).
+      render: text

@@ -47,9 +47,13 @@ final class UIAssetCache {
     func evictFileExists(forPath path: String) {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        fileExistsCache.removeObject(forKey: trimmed as NSString)
-        fileIconCache.removeObject(forKey: trimmed as NSString)
-        rowIconCache.removeObject(forKey: ("file:" + trimmed) as NSString)
+        let expanded = MenuModelBuilder.expandTildePath(trimmed)
+        let keys = expanded == trimmed ? [trimmed] : [trimmed, expanded]
+        for key in keys {
+            fileExistsCache.removeObject(forKey: key as NSString)
+            fileIconCache.removeObject(forKey: key as NSString)
+            rowIconCache.removeObject(forKey: ("file:" + key) as NSString)
+        }
     }
 
     // 后台预热图标和路径检查，完成后回调刷新界面

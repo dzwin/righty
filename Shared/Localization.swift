@@ -41,7 +41,7 @@ enum L10n {
     static func diskScopeTitle(_ scope: DiskScope, lang: AppLanguage) -> String {
         switch scope {
         case .systemOnly: return t("仅系统磁盘", "System Disk Only", lang: lang)
-        case .systemAndExternal: return t("系统磁盘 + 外接磁盘", "System + External Disks", lang: lang)
+        case .systemAndExternal: return t("系统磁盘 + 外接磁盘", "System & External", lang: lang)
         }
     }
 

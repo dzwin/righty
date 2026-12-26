@@ -39,6 +39,8 @@ struct RightyCoreTests {
         run("VersionCompare semantic comparison") { try testVersionCompare() }
         run("FileHash streaming SHA-256 and MD5") { try testFileHashStreaming() }
         run("ToolboxCatalog.isImageURL rejects SVG and accepts raster formats") { try testImageURLFiltering() }
+        run("English localization for errors, security and helpers") { try testEnglishErrorAndHelperLocalization() }
+        run("ToolboxCatalog completeness for English names and icon assets") { try testToolboxDescriptorCompleteness() }
 
         print("\nSummary: \(passed) passed, \(failed) failed")
         if failed > 0 {
@@ -1065,5 +1067,68 @@ struct RightyCoreTests {
         try expect(ToolboxCatalog.isImageURL(URL(fileURLWithPath: "/tmp/photo.heic")), ".heic 应识别为图片")
         try expect(ToolboxCatalog.isImageURL(URL(fileURLWithPath: "/tmp/photo.webp")), ".webp 应识别为图片")
         try expect(ToolboxCatalog.isImageURL(URL(fileURLWithPath: "/tmp/app.icns")), ".icns 应识别为图片")
+    }
+
+    // MARK: - 29. 英文错误提示与辅助文案本地化
+
+    private static func testEnglishErrorAndHelperLocalization() throws {
+        try expectEqual(L10n.diskScopeTitle(.systemAndExternal, lang: .en), "System & External", "英文磁盘范围文案应精简不截断")
+        try expectEqual(ToolboxCatalog.archiveBaseName(for: URL(fileURLWithPath: "/tmp/.tar.gz"), lang: .en), "Extracted", "英文解压默认目录名应为 Extracted")
+
+        do {
+            _ = try ConfigStore.validateAndDecode(Data("[]".utf8), lang: .en)
+            throw AssertionFailure(message: "数组根节点应抛出校验错误")
+        } catch let error as NSError {
+            try expect(error.localizedDescription.contains("JSON root"), "英文 JSON 校验错误应为英文: \(error.localizedDescription)")
+        }
+
+        do {
+            _ = try ConfigStore.validateAndDecode(Data(#"{"foo": 1}"#.utf8), lang: .en)
+            throw AssertionFailure(message: "未知对象应抛出校验错误")
+        } catch let error as NSError {
+            try expect(error.localizedDescription.contains("No recognized"), "英文配置字段校验错误应为英文: \(error.localizedDescription)")
+        }
+
+        let fm = FileManager.default
+        let staging = fm.temporaryDirectory.appendingPathComponent("righty-en-sec-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: staging) }
+        try fm.createSymbolicLink(atPath: staging.appendingPathComponent("escape").path, withDestinationPath: "/etc/hosts")
+        do {
+            try ArchiveSecurity.validateExtractedDirectory(staging, lang: .en)
+            throw AssertionFailure(message: "越界符号链接应被拦截")
+        } catch let error as NSError {
+            try expect(error.localizedDescription.contains("Blocked symlink"), "英文解压安全错误应为英文: \(error.localizedDescription)")
+        }
+
+        let timedOut = Shell.run("/bin/sleep", ["2"], timeout: 0.2, lang: .en)
+        try expect(timedOut.timedOut && timedOut.output.contains("timed out"), "英文超时提示应为英文: \(timedOut.output)")
+    }
+
+    // MARK: - 30. ToolboxCatalog 英文名与图标资源完整性
+
+    private static func testToolboxDescriptorCompleteness() throws {
+        let fm = FileManager.default
+        let cjk = try NSRegularExpression(pattern: "[\\u4e00-\\u9fff]")
+        let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
+        let repoRoot = ProcessInfo.processInfo.environment["RIGHTY_REPO_ROOT"].map { URL(fileURLWithPath: $0) } ?? cwd
+        let uiDir = repoRoot.appendingPathComponent("Righty/UIIcons", isDirectory: true)
+        let menuDir = repoRoot.appendingPathComponent("RightyExt/MenuIcons", isDirectory: true)
+        let checkAssets = fm.fileExists(atPath: uiDir.path) && fm.fileExists(atPath: menuDir.path)
+
+        for desc in ToolboxCatalog.descriptors {
+            let item = ToolboxItem(key: desc.key, name: desc.name, enabled: true)
+            let enName = L10n.toolboxName(for: item, descriptor: desc, lang: .en)
+            let range = NSRange(enName.startIndex..., in: enName)
+            try expect(cjk.firstMatch(in: enName, range: range) == nil, "\(desc.key) 的英文名称不应包含中文: \(enName)")
+
+            if checkAssets {
+                let uiName = desc.customMenuIcon.map { "ui_\($0).png" } ?? "ui_tool_\(desc.key).png"
+                let menuBase = desc.customMenuIcon ?? "tool_\(desc.key)"
+                try expect(fm.fileExists(atPath: uiDir.appendingPathComponent(uiName).path), "缺少 UIIcon: \(uiName)")
+                try expect(fm.fileExists(atPath: menuDir.appendingPathComponent("\(menuBase).png").path), "缺少 MenuIcon @1x: \(menuBase).png")
+                try expect(fm.fileExists(atPath: menuDir.appendingPathComponent("\(menuBase)@2x.png").path), "缺少 MenuIcon @2x: \(menuBase)@2x.png")
+            }
+        }
     }
 }

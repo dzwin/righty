@@ -1,0 +1,17 @@
+name: Feature Request
+description: Suggest an enhancement or a new developer tool to support
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Summary
+      description: What problem does this solve, and how should it behave in Finder or Settings?
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Additional Details (optional)
+      description: Bundle ID, CLI flags, screenshots, or reference behavior if proposing a new app/terminal integration.

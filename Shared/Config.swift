@@ -660,10 +660,10 @@ enum ConfigStore {
     }
 
     // 导入配置前做结构校验，防止误选非配置 JSON 覆盖现有设置
-    static func validateAndDecode(_ data: Data) throws -> RightyConfig {
+    static func validateAndDecode(_ data: Data, lang: AppLanguage = .system) throws -> RightyConfig {
         let raw = try JSONSerialization.jsonObject(with: data)
         guard let dict = raw as? [String: Any] else {
-            throw NSError(domain: "Righty", code: 1, userInfo: [NSLocalizedDescriptionKey: "JSON 根节点必须是对象"])
+            throw NSError(domain: "Righty", code: 1, userInfo: [NSLocalizedDescriptionKey: L10n.t("JSON 根节点必须是对象", "JSON root must be an object", lang: lang)])
         }
         let knownKeys: Set<String> = [
             "commonDirs", "newFileTypes", "toolboxItems", "showMenuIcons", "autoOpenCreatedFile",
@@ -675,7 +675,7 @@ enum ConfigStore {
             "cloudMenu", "appearance", "language",
         ]
         guard !knownKeys.intersection(dict.keys).isEmpty else {
-            throw NSError(domain: "Righty", code: 2, userInfo: [NSLocalizedDescriptionKey: "未识别到 Righty 配置字段"])
+            throw NSError(domain: "Righty", code: 2, userInfo: [NSLocalizedDescriptionKey: L10n.t("未识别到 Righty 配置字段", "No recognized Righty configuration fields found", lang: lang)])
         }
         let decoded = try JSONDecoder().decode(RightyConfig.self, from: data)
         return decoded.mergingNewBuiltinTypes()

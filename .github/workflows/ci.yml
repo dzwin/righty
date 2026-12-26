@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-build:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Run core regression tests
+        run: RIGHTY_REPO_ROOT="$PWD" bash scripts/run_tests.sh
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build Release (arm64 + x86_64)
+        run: |
+          xcodebuild \
+            -project Righty.xcodeproj \
+            -scheme Righty \
+            -configuration Release \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            ARCHS="arm64 x86_64" \
+            ONLY_ACTIVE_ARCH=NO \
+            build
+
+      - name: Lint localization resources
+        run: |
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release/Righty.app"
+          for f in \
+            "$APP/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" \
+            "$APP/Contents/Resources/en.lproj/InfoPlist.strings" \
+            "$APP/Contents/Resources/zh-Hans.lproj/ServicesMenu.strings" \
+            "$APP/Contents/Resources/en.lproj/ServicesMenu.strings" \
+            "$APP/Contents/PlugIns/RightyExt.appex/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" \
+            "$APP/Contents/PlugIns/RightyExt.appex/Contents/Resources/en.lproj/InfoPlist.strings"; do
+            test -f "$f"
+            plutil -lint "$f"
+          done

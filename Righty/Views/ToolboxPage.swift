@@ -344,7 +344,7 @@ struct ToolboxPage: View {
 
     private var groupingStrip: some View {
         let lang = model.config.language
-        return HStack(spacing: 10) {
+        return HStack(spacing: 8) {
             HStack(spacing: 5) {
                 Image(systemName: "rectangle.stack")
                     .font(.system(size: 11.5))

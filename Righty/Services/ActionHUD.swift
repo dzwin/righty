@@ -34,7 +34,8 @@ final class ActionHUDPresenter {
         enabled: Bool = true
     ) {
         guard enabled else { return }
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
             self.generation &+= 1
             let currentGen = self.generation
             self.dismissWorkItem?.cancel()

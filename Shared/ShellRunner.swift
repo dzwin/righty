@@ -47,7 +47,8 @@ enum Shell {
         _ arguments: [String],
         workingDirectory: URL? = nil,
         timeout: TimeInterval = 30,
-        stdinData: Data? = nil
+        stdinData: Data? = nil,
+        lang: AppLanguage = .system
     ) -> ShellResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
@@ -140,7 +141,9 @@ enum Shell {
             }
             let partial = snapshotOutput()
             return ShellResult(
-                output: partial.isEmpty ? "命令执行超时（>\(Int(timeout))s）：\(executable)" : partial,
+                output: partial.isEmpty
+                    ? L10n.t("命令执行超时（>\(Int(timeout))s）：\(executable)", "Command timed out (>\(Int(timeout))s): \(executable)", lang: lang)
+                    : partial,
                 status: -2,
                 timedOut: true
             )
@@ -160,18 +163,25 @@ enum Shell {
         _ executable: String,
         _ arguments: [String],
         outputFile: URL,
-        timeout: TimeInterval = 300
+        timeout: TimeInterval = 300,
+        lang: AppLanguage = .system
     ) -> ShellResult {
         let fm = FileManager.default
         guard fm.createFile(atPath: outputFile.path, contents: nil) else {
-            return ShellResult(output: "无法创建输出文件：\(outputFile.lastPathComponent)", status: -1)
+            return ShellResult(
+                output: L10n.t("无法创建输出文件：\(outputFile.lastPathComponent)", "Could not create output file: \(outputFile.lastPathComponent)", lang: lang),
+                status: -1
+            )
         }
         let outHandle: FileHandle
         do {
             outHandle = try FileHandle(forWritingTo: outputFile)
         } catch {
             try? fm.removeItem(at: outputFile)
-            return ShellResult(output: "无法写入输出文件：\(error.localizedDescription)", status: -1)
+            return ShellResult(
+                output: L10n.t("无法写入输出文件：\(error.localizedDescription)", "Could not write output file: \(error.localizedDescription)", lang: lang),
+                status: -1
+            )
         }
 
         let process = Process()
@@ -240,7 +250,9 @@ enum Shell {
             try? fm.removeItem(at: outputFile)
             let partial = snapshotError()
             return ShellResult(
-                output: partial.isEmpty ? "命令执行超时（>\(Int(timeout))s）：\(executable)" : partial,
+                output: partial.isEmpty
+                    ? L10n.t("命令执行超时（>\(Int(timeout))s）：\(executable)", "Command timed out (>\(Int(timeout))s): \(executable)", lang: lang)
+                    : partial,
                 status: -2,
                 timedOut: true
             )
