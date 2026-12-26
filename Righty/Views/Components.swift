@@ -873,6 +873,61 @@ struct LiquidGlassFrostSlider: View {
     }
 }
 
+// MARK: - 轻量纯 SwiftUI 液态玻璃开关（替代列表内 AppKit NSSwitch，避免滚动卡顿）
+
+struct GlassMiniToggle: View {
+    @Binding var isOn: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let trackW: CGFloat = 30
+        let trackH: CGFloat = 17
+        let knobSize: CGFloat = 13
+
+        ZStack(alignment: isOn ? .trailing : .leading) {
+            Capsule(style: .continuous)
+                .fill(
+                    isOn
+                        ? LinearGradient(
+                            colors: [UI.accent, UI.accentCyan],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        : LinearGradient(
+                            colors: colorScheme == .dark
+                                ? [Color.white.opacity(0.18), Color.white.opacity(0.12)]
+                                : [Color.black.opacity(0.16), Color.black.opacity(0.12)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            isOn ? Color.white.opacity(0.28) : UI.glassStrokeBottom.opacity(0.65),
+                            lineWidth: 0.7
+                        )
+                )
+
+            Circle()
+                .fill(Color.white)
+                .frame(width: knobSize, height: knobSize)
+                .padding(.horizontal, 2)
+                .shadow(color: Color.black.opacity(0.22), radius: 1.5, x: 0, y: 0.8)
+        }
+        .frame(width: trackW, height: trackH)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.80)) {
+                isOn.toggle()
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityValue(isOn ? "On" : "Off")
+    }
+}
+
 // MARK: - 通用交互小组件
 
 enum MasterCheckState {

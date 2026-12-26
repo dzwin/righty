@@ -225,7 +225,9 @@ struct ToolboxPage: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView(.vertical) {
-                        LazyVStack(spacing: 0) {
+                        VStack(spacing: 0) {
+                            let has7z = UIAssetCache.shared.has7zTool()
+                            let hasCWEBP = UIAssetCache.shared.hasCWEBPTool()
                             // 自定义进入 App 列表（已安装优先置顶）
                             let lastCustomID = orderedApps.last?.id
                             let hasVisibleBuiltins = !orderedTools.isEmpty
@@ -247,6 +249,9 @@ struct ToolboxPage: View {
                                 )
                                 CustomAppGlassRow(
                                     app: appBinding,
+                                    lang: lang,
+                                    icon: UIAssetCache.shared.rowIcon(forFilePath: snapshot.appPath),
+                                    exists: UIAssetCache.shared.fileExists(atPath: snapshot.appPath),
                                     canDrag: canReorder,
                                     onDelete: { model.removeCustomOpenApp(id: snapshot.id) }
                                 )
@@ -271,6 +276,22 @@ struct ToolboxPage: View {
                             // 内置工具箱列表（进入 App 分组内已安装应用优先排在前面）
                             let lastVisibleID = orderedTools.last?.id
                             ForEach(orderedTools) { snapshot in
+                                let desc = ToolboxCatalog.descriptor(for: snapshot.key)
+                                let isInstalled: Bool = desc.map { isInstalledApp($0) } ?? false
+                                let rowIconImage: NSImage? = {
+                                    guard let desc else { return nil }
+                                    if (desc.appBundleID != nil || desc.appName != nil),
+                                       let appURL = UIAssetCache.shared.appURL(for: desc) {
+                                        return UIAssetCache.shared.rowIcon(forFilePath: appURL.path)
+                                    }
+                                    if let custom = desc.customMenuIcon,
+                                       let img = UIAssetCache.shared.rowNamedImage("ui_\(custom)") {
+                                        return img
+                                    }
+                                    return UIAssetCache.shared.rowNamedImage("ui_tool_\(snapshot.key)")
+                                }()
+                                let displayName = desc.map { L10n.toolboxName(for: snapshot, descriptor: $0, lang: lang) } ?? snapshot.name
+                                let hint = desc.map { L10n.toolboxHint(for: $0, lang: lang) } ?? ""
                                 let itemBinding = Binding<ToolboxItem>(
                                     get: {
                                         guard let idx = toolboxIndexByID[snapshot.id],
@@ -286,9 +307,25 @@ struct ToolboxPage: View {
                                         }
                                     }
                                 )
+                                let terminalModeBinding = Binding<TerminalOpenMode>(
+                                    get: { model.config.terminalOpenMode(for: snapshot.key) },
+                                    set: { model.config.terminalOpenModes[snapshot.key] = $0 }
+                                )
                                 ToolboxGlassRow(
                                     item: itemBinding,
-                                    canDrag: canReorder
+                                    descriptor: desc,
+                                    lang: lang,
+                                    displayName: displayName,
+                                    hint: hint,
+                                    rowIconImage: rowIconImage,
+                                    isInstalled: isInstalled,
+                                    has7z: has7z,
+                                    hasCWEBP: hasCWEBP,
+                                    canDrag: canReorder,
+                                    terminalOpenMode: terminalModeBinding,
+                                    confirmPermanentDelete: $model.config.confirmPermanentDelete,
+                                    hideFilesWhenCutting: $model.config.hideFilesWhenCutting,
+                                    copyRealPath: $model.config.copyRealPath
                                 )
                                 .conditionalReorderDrag(
                                     enabled: canReorder,
@@ -433,15 +470,12 @@ struct ToolboxPage: View {
 // MARK: - 自定义 App 行
 
 private struct CustomAppGlassRow: View {
-    @EnvironmentObject var model: AppModel
     @Binding var app: CustomOpenApp
+    let lang: AppLanguage
+    let icon: NSImage
+    let exists: Bool
     var canDrag: Bool = true
     let onDelete: () -> Void
-
-    private var exists: Bool {
-        let _ = model.assetRefreshToken
-        return UIAssetCache.shared.fileExists(atPath: app.appPath)
-    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -449,21 +483,18 @@ private struct CustomAppGlassRow: View {
                 DragHandle()
             }
 
-            Toggle("", isOn: $app.enabled)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
+            GlassMiniToggle(isOn: $app.enabled)
 
-            Image(nsImage: UIAssetCache.shared.rowIcon(forFilePath: app.appPath))
+            Image(nsImage: icon)
                 .resizable()
                 .frame(width: 28, height: 28)
                 .opacity(app.enabled ? 1.0 : 0.55)
 
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
-                    EditableGlassTextField(placeholder: L10n.t("显示名称", "Display Name", lang: model.config.language), text: $app.name)
+                    EditableGlassTextField(placeholder: L10n.t("显示名称", "Display Name", lang: lang), text: $app.name)
                         .opacity(app.enabled ? 1.0 : 0.65)
-                    StatusPill(text: L10n.t("自定义 App", "Custom App", lang: model.config.language), tint: UI.accent)
+                    StatusPill(text: L10n.t("自定义 App", "Custom App", lang: lang), tint: UI.accent)
                 }
                 Text(app.appPath)
                     .font(.system(size: 11, design: .monospaced))
@@ -475,34 +506,34 @@ private struct CustomAppGlassRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 8) {
-                Toggle(L10n.t("终端模式", "Terminal", lang: model.config.language), isOn: $app.isTerminal)
+                Toggle(L10n.t("终端模式", "Terminal", lang: lang), isOn: $app.isTerminal)
                     .toggleStyle(.checkbox)
                     .font(.system(size: 11.5))
                     .foregroundStyle(UI.secondary)
-                    .help(L10n.t("开启后总是以目录路径打开", "Always launch with folder path", lang: model.config.language))
+                    .help(L10n.t("开启后总是以目录路径打开", "Always launch with folder path", lang: lang))
 
                 if !exists {
-                    StatusPill(text: L10n.t("路径失效", "Missing", lang: model.config.language), tint: UI.orange, dot: true)
+                    StatusPill(text: L10n.t("路径失效", "Missing", lang: lang), tint: UI.orange, dot: true)
                 }
 
                 if app.isTerminal {
                     Picker("", selection: $app.terminalOpenMode) {
                         ForEach(TerminalOpenMode.allCases) { mode in
-                            Text(L10n.terminalOpenModeTitle(mode, lang: model.config.language)).tag(mode)
+                            Text(L10n.terminalOpenModeTitle(mode, lang: lang)).tag(mode)
                         }
                     }
                     .labelsHidden()
                     .controlSize(.small)
                     .frame(width: 158)
                 } else if exists {
-                    StatusPill(text: L10n.t("已安装", "Installed", lang: model.config.language), tint: UI.green, dot: true)
+                    StatusPill(text: L10n.t("已安装", "Installed", lang: lang), tint: UI.green, dot: true)
                 }
 
                 SubtleIconActionButton(
                     systemImage: "trash",
                     tint: UI.red,
                     hoverFill: UI.red.opacity(0.12),
-                    helpText: L10n.t("删除此自定义 App", "Delete custom app", lang: model.config.language),
+                    helpText: L10n.t("删除此自定义 App", "Delete custom app", lang: lang),
                     action: onDelete
                 )
             }
@@ -516,13 +547,20 @@ private struct CustomAppGlassRow: View {
 // MARK: - 内置工具箱行
 
 private struct ToolboxGlassRow: View {
-    @EnvironmentObject var model: AppModel
     @Binding var item: ToolboxItem
+    let descriptor: ToolboxDescriptor?
+    let lang: AppLanguage
+    let displayName: String
+    let hint: String
+    let rowIconImage: NSImage?
+    let isInstalled: Bool
+    let has7z: Bool
+    let hasCWEBP: Bool
     var canDrag: Bool = true
-
-    private var descriptor: ToolboxDescriptor? {
-        ToolboxCatalog.descriptor(for: item.key)
-    }
+    @Binding var terminalOpenMode: TerminalOpenMode
+    @Binding var confirmPermanentDelete: Bool
+    @Binding var hideFilesWhenCutting: Bool
+    @Binding var copyRealPath: Bool
 
     private var isTerminalItem: Bool {
         descriptor?.isTerminalApp == true
@@ -534,38 +572,46 @@ private struct ToolboxGlassRow: View {
                 DragHandle()
             }
 
-            Toggle("", isOn: $item.enabled)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
+            GlassMiniToggle(isOn: $item.enabled)
 
-            ToolboxRowIcon(key: item.key, refreshToken: model.assetRefreshToken)
-                .opacity(item.enabled ? 1.0 : 0.55)
+            Group {
+                if let rowIconImage {
+                    Image(nsImage: rowIconImage)
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(UI.glassCardElevated)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(UI.glassStrokeBottom, lineWidth: 0.7)
+                            )
+                        Image(systemName: descriptor?.symbol ?? "wrench")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(UI.accent)
+                    }
+                }
+            }
+            .frame(width: 28, height: 28)
+            .opacity(item.enabled ? 1.0 : 0.55)
 
             VStack(alignment: .leading, spacing: 1) {
                 EditableGlassTextField(
-                    placeholder: L10n.t("显示名称", "Display Name", lang: model.config.language),
+                    placeholder: L10n.t("显示名称", "Display Name", lang: lang),
                     text: Binding(
-                        get: {
-                            if let desc = descriptor {
-                                return L10n.toolboxName(for: item, descriptor: desc, lang: model.config.language)
-                            }
-                            return item.name
-                        },
+                        get: { displayName },
                         set: { item.name = $0 }
                     )
                 )
-                    .opacity(item.enabled ? 1.0 : 0.65)
-                if let desc = descriptor {
-                    let hint = L10n.toolboxHint(for: desc, lang: model.config.language)
-                    if !hint.isEmpty {
-                        Text(hint)
-                            .font(.system(size: 11))
-                            .foregroundStyle(UI.tertiary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .padding(.leading, 7)
-                    }
+                .opacity(item.enabled ? 1.0 : 0.65)
+                if !hint.isEmpty {
+                    Text(hint)
+                        .font(.system(size: 11))
+                        .foregroundStyle(UI.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.leading, 7)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -580,19 +626,12 @@ private struct ToolboxGlassRow: View {
 
     @ViewBuilder
     private var optionControl: some View {
-        let lang = model.config.language
         if isTerminalItem {
             HStack(spacing: 8) {
-                if let desc = descriptor, desc.appBundleID != nil || desc.appName != nil {
-                    let installed = UIAssetCache.shared.appURL(for: desc) != nil
-                    if !installed {
-                        StatusPill(text: L10n.t("未安装", "Not installed", lang: lang), tint: UI.tertiary)
-                    }
+                if let desc = descriptor, (desc.appBundleID != nil || desc.appName != nil), !isInstalled {
+                    StatusPill(text: L10n.t("未安装", "Not installed", lang: lang), tint: UI.tertiary)
                 }
-                Picker("", selection: Binding(
-                    get: { model.config.terminalOpenMode(for: item.key) },
-                    set: { model.config.terminalOpenModes[item.key] = $0 }
-                )) {
+                Picker("", selection: $terminalOpenMode) {
                     ForEach(TerminalOpenMode.allCases) { mode in
                         Text(L10n.terminalOpenModeTitle(mode, lang: lang)).tag(mode)
                     }
@@ -602,7 +641,7 @@ private struct ToolboxGlassRow: View {
                 .frame(width: 162)
             }
         } else if item.key == "permanentDelete" {
-            Picker("", selection: $model.config.confirmPermanentDelete) {
+            Picker("", selection: $confirmPermanentDelete) {
                 Text(L10n.t("需要再次确认", "Ask Confirmation", lang: lang)).tag(true)
                 Text(L10n.t("不需要再次确认", "Delete Immediately", lang: lang)).tag(false)
             }
@@ -610,7 +649,7 @@ private struct ToolboxGlassRow: View {
             .controlSize(.small)
             .frame(width: 162)
         } else if item.key == "cut" {
-            Picker("", selection: $model.config.hideFilesWhenCutting) {
+            Picker("", selection: $hideFilesWhenCutting) {
                 Text(L10n.t("剪切时隐藏选中的文件", "Hide items when cut", lang: lang)).tag(true)
                 Text(L10n.t("剪切时不隐藏选中的文件", "Keep items visible", lang: lang)).tag(false)
             }
@@ -618,7 +657,7 @@ private struct ToolboxGlassRow: View {
             .controlSize(.small)
             .frame(width: 186)
         } else if item.key == "copyPath" {
-            Picker("", selection: $model.config.copyRealPath) {
+            Picker("", selection: $copyRealPath) {
                 Text(L10n.t("原始路径", "Original Path", lang: lang)).tag(false)
                 Text(L10n.t("真实路径（解析符号链接）", "Real Path (resolve symlinks)", lang: lang)).tag(true)
             }
@@ -626,25 +665,22 @@ private struct ToolboxGlassRow: View {
             .controlSize(.small)
             .frame(width: 196)
         } else if item.key == "compress7z" || item.key == "compress7zDelete" || item.key == "compressSeparate7z" {
-            let ready = UIAssetCache.shared.has7zTool()
             StatusPill(
-                text: ready ? L10n.t("7zz 已就绪", "7zz Ready", lang: lang) : L10n.t("需安装 7zz", "Requires 7zz", lang: lang),
-                tint: ready ? UI.green : UI.orange,
+                text: has7z ? L10n.t("7zz 已就绪", "7zz Ready", lang: lang) : L10n.t("需安装 7zz", "Requires 7zz", lang: lang),
+                tint: has7z ? UI.green : UI.orange,
                 dot: true
             )
         } else if item.key == "convertWebP" {
-            let ready = UIAssetCache.shared.hasCWEBPTool()
             StatusPill(
-                text: ready ? L10n.t("cwebp 已就绪", "cwebp Ready", lang: lang) : L10n.t("需安装 cwebp", "Requires cwebp", lang: lang),
-                tint: ready ? UI.green : UI.orange,
+                text: hasCWEBP ? L10n.t("cwebp 已就绪", "cwebp Ready", lang: lang) : L10n.t("需安装 cwebp", "Requires cwebp", lang: lang),
+                tint: hasCWEBP ? UI.green : UI.orange,
                 dot: true
             )
         } else if let desc = descriptor, desc.appBundleID != nil || desc.appName != nil {
-            let installed = UIAssetCache.shared.appURL(for: desc) != nil
             StatusPill(
-                text: installed ? L10n.t("已安装", "Installed", lang: lang) : L10n.t("未安装", "Not installed", lang: lang),
-                tint: installed ? UI.green : UI.tertiary,
-                dot: installed
+                text: isInstalled ? L10n.t("已安装", "Installed", lang: lang) : L10n.t("未安装", "Not installed", lang: lang),
+                tint: isInstalled ? UI.green : UI.tertiary,
+                dot: isInstalled
             )
         }
     }

@@ -47,7 +47,7 @@ struct CommonDirsPage: View {
                     .padding(.vertical, 56)
                 } else {
                     ScrollView(.vertical) {
-                        LazyVStack(spacing: 0) {
+                        VStack(spacing: 0) {
                             let lastID = model.config.commonDirs.last?.id
                             ForEach($model.config.commonDirs) { $dir in
                                 let snapshot = dir

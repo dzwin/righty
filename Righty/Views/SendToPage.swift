@@ -95,7 +95,7 @@ struct SendToPage: View {
                     emptyState
                 } else {
                     ScrollView(.vertical) {
-                        LazyVStack(spacing: 0) {
+                        VStack(spacing: 0) {
                             let lastID = dirs.last?.id
                             ForEach(dirsBinding) { $dir in
                                 let snapshot = dir

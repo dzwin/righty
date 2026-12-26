@@ -6,30 +6,25 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test-and-build:
-    runs-on: macos-15
+    runs-on: macos-14
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode
+      - name: Tool versions
         run: |
           xcodebuild -version
           swift --version
 
-      - name: Install XcodeGen
-        run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
-
       - name: Run core regression tests
         run: RIGHTY_REPO_ROOT="$PWD" bash scripts/run_tests.sh
-
-      - name: Generate Xcode project
-        run: xcodegen generate
 
       - name: Build Release (arm64 + x86_64)
         run: |

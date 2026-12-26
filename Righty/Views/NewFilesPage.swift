@@ -138,12 +138,23 @@ struct NewFilesPage: View {
             // 文件类型列表
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
-                    LazyVStack(spacing: 0) {
+                    VStack(spacing: 0) {
                         let lastID = model.config.newFileTypes.last?.id
+                        let lang = model.config.language
                         ForEach($model.config.newFileTypes) { $type in
                             let snapshot = type
+                            let templateMissing: Bool = {
+                                guard let p = snapshot.templatePath, !p.isEmpty, !p.hasPrefix("builtin:") else {
+                                    return false
+                                }
+                                return !UIAssetCache.shared.fileExists(atPath: p)
+                            }()
                             NewFileGlassRow(
                                 type: $type,
+                                lang: lang,
+                                icon: UIAssetCache.shared.rowIcon(forExtension: snapshot.ext),
+                                displayName: L10n.newFileName(for: snapshot, lang: lang),
+                                templateMissing: templateMissing,
                                 onPickTemplate: { model.pickTemplate(for: snapshot.id) },
                                 onClearTemplate: { model.clearTemplate(for: snapshot.id) },
                                 onDelete: { model.removeFileType(id: snapshot.id) }
@@ -187,30 +198,30 @@ struct NewFilesPage: View {
 }
 
 private struct NewFileGlassRow: View {
-    @EnvironmentObject var model: AppModel
     @Binding var type: NewFileType
+    let lang: AppLanguage
+    let icon: NSImage
+    let displayName: String
+    let templateMissing: Bool
     let onPickTemplate: () -> Void
     let onClearTemplate: () -> Void
     let onDelete: () -> Void
-
-    private var lang: AppLanguage { model.config.language }
 
     var body: some View {
         HStack(spacing: 12) {
             DragHandle()
 
-            Toggle("", isOn: $type.enabled)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
+            GlassMiniToggle(isOn: $type.enabled)
 
-            FileTypeIcon(ext: type.ext)
+            Image(nsImage: icon)
+                .resizable()
+                .frame(width: 28, height: 28)
                 .opacity(type.enabled ? 1.0 : 0.52)
 
             EditableGlassTextField(
                 placeholder: L10n.t("显示名称", "Display Name", lang: lang),
                 text: Binding(
-                    get: { L10n.newFileName(for: type, lang: lang) },
+                    get: { displayName },
                     set: { type.name = $0 }
                 )
             )
@@ -261,14 +272,9 @@ private struct NewFileGlassRow: View {
         return URL(fileURLWithPath: path).lastPathComponent
     }
 
-    private func isTemplateMissing(_ path: String) -> Bool {
-        if path.hasPrefix("builtin:") { return false }
-        return !UIAssetCache.shared.fileExists(atPath: path)
-    }
-
     @ViewBuilder private var templateCell: some View {
         if let path = type.templatePath, !path.isEmpty {
-            let missing = isTemplateMissing(path)
+            let missing = templateMissing
             HStack(spacing: 5) {
                 Image(systemName: missing ? "exclamationmark.triangle.fill" : "doc.fill")
                     .font(.system(size: 10))

@@ -16,7 +16,7 @@
 
 <br />
 
-<img src="docs/screenshots/toolbox.png" width="840" alt="Righty Toolbox Settings" />
+<img src="docs/screenshots/en/toolbox.png" width="840" alt="Righty Toolbox Settings" />
 
 </div>
 
@@ -41,24 +41,24 @@ macOS Finder's context menu is missing everyday essentials—creating new files,
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/general.png" alt="General Settings (Dark Mode)" />
+      <img src="docs/screenshots/en/general.png" alt="General Settings (Dark Mode)" />
       <br />
       <sub><b>General Settings</b> — Language, appearance, Action HUD, iCloud/OneDrive menu & blacklist</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshots/new-files-light.png" alt="New Files (Light Mode)" />
+      <img src="docs/screenshots/en/new-files-light.png" alt="New Files (Light Mode)" />
       <br />
       <sub><b>New Files (Light Mode)</b> — 22 built-in types, custom templates & post-create actions</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/file-icons.png" alt="Folder Icon Gallery" />
+      <img src="docs/screenshots/en/file-icons.png" alt="Folder Icon Gallery" />
       <br />
       <sub><b>Folder Icons</b> — 16 built-in icons + custom PNG/ICNS/JPG import</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshots/toolbox.png" alt="Toolbox" />
+      <img src="docs/screenshots/en/toolbox.png" alt="Toolbox" />
       <br />
       <sub><b>Toolbox</b> — Category filters, submenu folding & 36 built-in terminals/editors</sub>
     </td>

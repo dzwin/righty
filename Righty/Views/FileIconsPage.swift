@@ -148,10 +148,7 @@ private struct FolderIconGalleryCard: View {
                     )
                 }
 
-                Toggle("", isOn: $item.enabled)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
+                GlassMiniToggle(isOn: $item.enabled)
             }
 
             // 居中文件夹预览图
