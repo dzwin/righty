@@ -121,7 +121,6 @@ private struct FolderIconGalleryCard: View {
     @Binding var item: FolderIconItem
     let previewImage: NSImage?
     let onDelete: (() -> Void)?
-    @State private var hovering = false
 
     var body: some View {
         let lang = model.config.language
@@ -138,17 +137,15 @@ private struct FolderIconGalleryCard: View {
                 Spacer(minLength: 4)
 
                 if let onDelete {
-                    Button(action: onDelete) {
-                        Image(systemName: "trash")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(UI.red)
-                            .frame(width: 22, height: 22)
-                            .background(Circle().fill(UI.red.opacity(0.14)))
-                    }
-                    .buttonStyle(.plain)
-                    .opacity(hovering ? 1 : 0)
-                    .allowsHitTesting(hovering)
-                    .help(L10n.t("删除此自定义图标", "Delete custom icon", lang: lang))
+                    SubtleIconActionButton(
+                        systemImage: "trash",
+                        tint: UI.red,
+                        hoverFill: UI.red.opacity(0.14),
+                        size: 22,
+                        iconSize: 10.5,
+                        helpText: L10n.t("删除此自定义图标", "Delete custom icon", lang: lang),
+                        action: onDelete
+                    )
                 }
 
                 Toggle("", isOn: $item.enabled)
@@ -188,11 +185,6 @@ private struct FolderIconGalleryCard: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity)
-        .liquidGlassCard(cornerRadius: 15, elevated: hovering)
-        .overlay(
-            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .strokeBorder(item.enabled && hovering ? UI.accent.opacity(0.45) : Color.clear, lineWidth: 1.2)
-        )
-        .onHover { hovering = $0 }
+        .liquidGlassCard(cornerRadius: 15)
     }
 }

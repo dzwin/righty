@@ -92,7 +92,6 @@ struct DirectoryGlassRow: View {
     @EnvironmentObject var model: AppModel
     @Binding var dir: CommonDir
     let onDelete: () -> Void
-    @State private var hovering = false
 
     private var trimmedPath: String {
         MenuModelBuilder.expandTildePath(dir.path)
@@ -107,7 +106,6 @@ struct DirectoryGlassRow: View {
         let refreshToken = model.assetRefreshToken
         HStack(spacing: 12) {
             DragHandle()
-                .opacity(hovering ? 0.9 : 0.35)
 
             DirIcon(path: trimmedPath, refreshToken: refreshToken)
 
@@ -142,38 +140,28 @@ struct DirectoryGlassRow: View {
             }
 
             HStack(spacing: 4) {
-                Button {
-                    let url = URL(fileURLWithPath: trimmedPath)
-                    NSWorkspace.shared.open(url)
-                } label: {
-                    Image(systemName: "arrow.up.forward.square")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(UI.secondary)
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(hovering ? UI.rowHover : Color.clear))
+                SubtleIconActionButton(
+                    systemImage: "arrow.up.forward.square",
+                    tint: UI.secondary,
+                    iconSize: 12.5,
+                    disabled: !exists,
+                    helpText: L10n.t("在访达中打开目录", "Reveal in Finder", lang: model.config.language)
+                ) {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: trimmedPath))
                 }
-                .buttonStyle(.plain)
-                .disabled(!exists)
-                .help("在访达中打开目录")
 
-                Button(action: onDelete) {
-                    Image(systemName: "trash")
-                        .font(.system(size: 12))
-                        .foregroundStyle(UI.red.opacity(0.85))
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(hovering ? UI.red.opacity(0.12) : Color.clear))
-                }
-                .buttonStyle(.plain)
-                .help("移除此目录")
+                SubtleIconActionButton(
+                    systemImage: "trash",
+                    tint: UI.red,
+                    hoverFill: UI.red.opacity(0.12),
+                    helpText: L10n.t("移除此目录", "Remove folder", lang: model.config.language),
+                    action: onDelete
+                )
             }
-            .opacity(hovering ? 1 : 0)
-            .allowsHitTesting(hovering)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(hovering ? UI.rowHover : Color.clear)
+        .frame(height: 54)
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
     }
 }
 
@@ -185,15 +173,14 @@ struct DirIcon: View {
         let _ = refreshToken
         let trimmed = MenuModelBuilder.expandTildePath(path)
         if !trimmed.isEmpty, UIAssetCache.shared.fileExists(atPath: trimmed) {
-            return UIAssetCache.shared.icon(forFilePath: trimmed)
+            return UIAssetCache.shared.rowIcon(forFilePath: trimmed)
         }
-        return UIAssetCache.shared.namedImage("ui_folder") ?? UIAssetCache.shared.icon(forFilePath: "/System/Library/CoreServices")
+        return UIAssetCache.shared.rowNamedImage("ui_folder") ?? UIAssetCache.shared.rowIcon(forFilePath: "/System/Library/CoreServices")
     }
 
     var body: some View {
         Image(nsImage: image)
             .resizable()
-            .interpolation(.high)
             .frame(width: 30, height: 30)
     }
 }

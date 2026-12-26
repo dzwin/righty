@@ -194,14 +194,12 @@ private struct NewFileGlassRow: View {
     let onPickTemplate: () -> Void
     let onClearTemplate: () -> Void
     let onDelete: () -> Void
-    @State private var hovering = false
 
     private var lang: AppLanguage { model.config.language }
 
     var body: some View {
         HStack(spacing: 12) {
             DragHandle()
-                .opacity(hovering ? 0.9 : 0.35)
 
             Toggle("", isOn: $type.enabled)
                 .labelsHidden()
@@ -247,24 +245,17 @@ private struct NewFileGlassRow: View {
             templateCell
                 .frame(width: 174, alignment: .trailing)
 
-            // 悬停显示的删除按钮
-            Button(action: onDelete) {
-                Image(systemName: "trash")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(UI.red.opacity(0.85))
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill(hovering ? UI.red.opacity(0.12) : Color.clear))
-            }
-            .buttonStyle(.plain)
-            .opacity(hovering ? 1 : 0)
-            .allowsHitTesting(hovering)
-            .help("删除此文件类型")
+            SubtleIconActionButton(
+                systemImage: "trash",
+                tint: UI.red,
+                hoverFill: UI.red.opacity(0.12),
+                helpText: L10n.t("删除此文件类型", "Delete file type", lang: lang),
+                action: onDelete
+            )
         }
         .padding(.horizontal, 14)
         .frame(height: 52)
-        .background(hovering ? UI.rowHover : Color.clear)
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
     }
 
     private func templateDisplayName(_ path: String) -> String {
@@ -312,7 +303,7 @@ private struct NewFileGlassRow: View {
                 .foregroundStyle(UI.link)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
-                .background(Capsule().fill(UI.accent.opacity(hovering ? 0.16 : 0.10)))
+                .background(Capsule().fill(UI.accent.opacity(0.12)))
             }
             .buttonStyle(.plain)
         }
@@ -323,9 +314,8 @@ struct FileTypeIcon: View {
     let ext: String
 
     var body: some View {
-        Image(nsImage: UIAssetCache.shared.icon(forExtension: ext))
+        Image(nsImage: UIAssetCache.shared.rowIcon(forExtension: ext))
             .resizable()
-            .interpolation(.high)
             .frame(width: 28, height: 28)
     }
 }

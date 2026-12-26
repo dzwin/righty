@@ -201,9 +201,12 @@ struct LiquidGlassCardModifier: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let specularOpacity = colorScheme == .dark ? 0.055 : 0.14
         content
+            .clipShape(shape)
             .background(
                 ZStack {
-                    shape.fill(elevated ? UI.glassCardElevated : UI.glassCardFill)
+                    shape
+                        .fill(elevated ? UI.glassCardElevated : UI.glassCardFill)
+                        .shadow(color: UI.shadow, radius: elevated ? 10 : 6, x: 0, y: elevated ? 4 : 2)
                     shape.fill(
                         LinearGradient(
                             colors: [Color.white.opacity(specularOpacity), Color.white.opacity(0.0)],
@@ -213,7 +216,6 @@ struct LiquidGlassCardModifier: ViewModifier {
                     )
                 }
             )
-            .clipShape(shape)
             .overlay(
                 shape.strokeBorder(
                     LinearGradient(
@@ -223,8 +225,8 @@ struct LiquidGlassCardModifier: ViewModifier {
                     ),
                     lineWidth: 1
                 )
+                .allowsHitTesting(false)
             )
-            .shadow(color: UI.shadow, radius: elevated ? 10 : 6, x: 0, y: elevated ? 4 : 2)
     }
 }
 

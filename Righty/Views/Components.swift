@@ -12,19 +12,23 @@ struct LiquidGlassCanvasBackground: View {
         let glowSecondary = colorScheme == .dark ? 0.08 : 0.06
         ZStack {
             VisualEffectSurface(material: .underWindowBackground, blendingMode: .behindWindow)
-            UI.canvasTint
-            RadialGradient(
-                colors: [UI.accent.opacity(glowPrimary), Color.clear],
-                center: UnitPoint(x: 0.86, y: 0.08),
-                startRadius: 20,
-                endRadius: 520
-            )
-            RadialGradient(
-                colors: [UI.accentCyan.opacity(glowSecondary), Color.clear],
-                center: UnitPoint(x: 0.14, y: 0.92),
-                startRadius: 20,
-                endRadius: 460
-            )
+            // 静态渐变底图栅格化为单张纹理，避免列表滚动时逐帧重算两层大半径渐变
+            ZStack {
+                UI.canvasTint
+                RadialGradient(
+                    colors: [UI.accent.opacity(glowPrimary), Color.clear],
+                    center: UnitPoint(x: 0.86, y: 0.08),
+                    startRadius: 20,
+                    endRadius: 520
+                )
+                RadialGradient(
+                    colors: [UI.accentCyan.opacity(glowSecondary), Color.clear],
+                    center: UnitPoint(x: 0.14, y: 0.92),
+                    startRadius: 20,
+                    endRadius: 460
+                )
+            }
+            .drawingGroup()
         }
         .ignoresSafeArea()
     }
@@ -267,7 +271,6 @@ struct EditableGlassTextField: View {
     var allowEmpty: Bool = false
     var sanitize: ((String) -> String)? = nil
 
-    @State private var hovering = false
     @State private var isEditing = false
     @State private var draft = ""
     @FocusState private var focused: Bool
@@ -317,6 +320,9 @@ struct EditableGlassTextField: View {
                             commitEditing()
                         }
                     }
+                    .onReceive(NotificationCenter.default.publisher(for: .rightyCommitInlineEdits)) { _ in
+                        commitEditing()
+                    }
             } else {
                 Text(text.isEmpty ? placeholder : text)
                     .font(font)
@@ -330,12 +336,12 @@ struct EditableGlassTextField: View {
         .frame(width: width, alignment: alignment)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isEditing ? UI.glassInputFill : (hovering ? UI.rowHover : Color.clear))
+                .fill(isEditing ? UI.glassInputFill : Color.clear)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(
-                    isEditing ? UI.accent.opacity(0.68) : (hovering ? UI.glassStrokeBottom : Color.clear),
+                    isEditing ? UI.accent.opacity(0.68) : Color.clear,
                     lineWidth: isEditing ? 1.2 : 0.8
                 )
         )
@@ -343,12 +349,6 @@ struct EditableGlassTextField: View {
         .onTapGesture {
             if !isEditing {
                 beginEditing()
-            }
-        }
-        .onHover { hovering = $0 }
-        .onReceive(NotificationCenter.default.publisher(for: .rightyCommitInlineEdits)) { _ in
-            if isEditing {
-                commitEditing()
             }
         }
         .onDisappear {
@@ -465,15 +465,41 @@ struct MasterTogglePill: View {
 }
 
 struct DragHandle: View {
-    @EnvironmentObject var model: AppModel
     var isSelected: Bool = false
 
     var body: some View {
         Image(systemName: "line.3.horizontal")
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(isSelected ? UI.accent : UI.tertiary)
+            .opacity(isSelected ? 1.0 : 0.48)
             .frame(width: 18, height: 22)
-            .help(L10n.t("按住拖动排序", "Drag to reorder", lang: model.config.language))
+    }
+}
+
+// 列表行内轻量操作按钮（仅按钮自身响应悬停，避免整行触发 onHover 重排）
+struct SubtleIconActionButton: View {
+    let systemImage: String
+    var tint: Color = UI.secondary
+    var hoverFill: Color = UI.rowHover
+    var size: CGFloat = 26
+    var iconSize: CGFloat = 12
+    var disabled: Bool = false
+    var helpText: String? = nil
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: iconSize, weight: .medium))
+                .foregroundStyle(tint.opacity(disabled ? 0.35 : (hovering ? 1.0 : 0.62)))
+                .frame(width: size, height: size)
+                .background(Circle().fill(hovering && !disabled ? hoverFill : Color.clear))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .onHover { hovering = $0 }
+        .help(helpText ?? "")
     }
 }
 

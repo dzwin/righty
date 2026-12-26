@@ -12,6 +12,7 @@ final class UIAssetCache {
     private var appURLCache: [String: URL?] = [:]
     private let fileIconCache = NSCache<NSString, NSImage>()
     private let extIconCache = NSCache<NSString, NSImage>()
+    private let rowIconCache = NSCache<NSString, NSImage>()
     private let folderPreviewCache = NSCache<NSString, NSImage>()
     private let namedUIIconCache = NSCache<NSString, NSImage>()
     private let fileExistsCache = NSCache<NSString, NSNumber>()
@@ -21,6 +22,7 @@ final class UIAssetCache {
     private init() {
         fileIconCache.countLimit = 256
         extIconCache.countLimit = 128
+        rowIconCache.countLimit = 512
         folderPreviewCache.countLimit = 128
         namedUIIconCache.countLimit = 128
         fileExistsCache.countLimit = 512
@@ -35,6 +37,7 @@ final class UIAssetCache {
         lock.unlock()
         fileExistsCache.removeAllObjects()
         fileIconCache.removeAllObjects()
+        rowIconCache.removeAllObjects()
     }
 
     func evictFolderIconPreview(for imagePath: String) {
@@ -46,6 +49,7 @@ final class UIAssetCache {
         guard !trimmed.isEmpty else { return }
         fileExistsCache.removeObject(forKey: trimmed as NSString)
         fileIconCache.removeObject(forKey: trimmed as NSString)
+        rowIconCache.removeObject(forKey: ("file:" + trimmed) as NSString)
     }
 
     // 后台预热图标和路径检查，完成后回调刷新界面
@@ -55,17 +59,27 @@ final class UIAssetCache {
             _ = self.has7zTool()
             _ = self.hasCWEBPTool()
             for desc in ToolboxCatalog.descriptors {
-                if desc.appBundleID != nil || desc.appName != nil {
-                    _ = self.appURL(for: desc)
+                if desc.appBundleID != nil || desc.appName != nil,
+                   let appURL = self.appURL(for: desc) {
+                    _ = self.rowIcon(forFilePath: appURL.path)
                 }
                 if let custom = desc.customMenuIcon {
-                    _ = self.namedImage("ui_\(custom)")
+                    _ = self.rowNamedImage("ui_\(custom)")
                 } else {
-                    _ = self.namedImage("ui_tool_\(desc.key)")
+                    _ = self.rowNamedImage("ui_tool_\(desc.key)")
                 }
             }
+            for type in config.newFileTypes {
+                _ = self.rowIcon(forExtension: type.ext)
+            }
+            for app in config.customOpenApps {
+                _ = self.fileExists(atPath: app.appPath)
+                _ = self.rowIcon(forFilePath: app.appPath)
+            }
             for dir in config.commonDirs + config.copyToDirs + config.moveToDirs {
-                _ = self.fileExists(atPath: dir.path)
+                let expanded = MenuModelBuilder.expandTildePath(dir.path)
+                _ = self.fileExists(atPath: expanded)
+                _ = self.rowIcon(forFilePath: expanded)
             }
             for icon in config.folderIcons {
                 _ = self.folderIconPreview(for: icon.imagePath)
@@ -149,6 +163,65 @@ final class UIAssetCache {
         let img = NSWorkspace.shared.icon(for: type)
         extIconCache.setObject(img, forKey: key)
         return img
+    }
+
+    // 预烘焙 56x56px（28pt @2x）单帧位图，滚动时避免主线程实时缩放 1024px 图标
+    private static func rasterizeRowIcon(_ source: NSImage, pixelSize: Int = 56) -> NSImage {
+        var proposed = NSRect(x: 0, y: 0, width: pixelSize, height: pixelSize)
+        guard let cg = source.cgImage(forProposedRect: &proposed, context: nil, hints: nil),
+              cg.width > 0, cg.height > 0,
+              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil,
+                  width: pixelSize,
+                  height: pixelSize,
+                  bitsPerComponent: 8,
+                  bytesPerRow: 0,
+                  space: colorSpace,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            return source
+        }
+        ctx.interpolationQuality = .high
+        let scale = CGFloat(pixelSize) / CGFloat(max(cg.width, cg.height))
+        let drawW = CGFloat(cg.width) * scale
+        let drawH = CGFloat(cg.height) * scale
+        ctx.draw(cg, in: CGRect(x: (CGFloat(pixelSize) - drawW) / 2, y: (CGFloat(pixelSize) - drawH) / 2, width: drawW, height: drawH))
+        guard let baked = ctx.makeImage() else { return source }
+        return NSImage(cgImage: baked, size: NSSize(width: CGFloat(pixelSize) / 2, height: CGFloat(pixelSize) / 2))
+    }
+
+    func rowIcon(forFilePath path: String) -> NSImage {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = ("file:" + trimmed) as NSString
+        if let cached = rowIconCache.object(forKey: key) {
+            return cached
+        }
+        let baked = Self.rasterizeRowIcon(icon(forFilePath: trimmed))
+        rowIconCache.setObject(baked, forKey: key)
+        return baked
+    }
+
+    func rowIcon(forExtension ext: String) -> NSImage {
+        let normalized = NewFileType.normalizeExt(ext).lowercased()
+        let key = ("ext:" + normalized) as NSString
+        if let cached = rowIconCache.object(forKey: key) {
+            return cached
+        }
+        let baked = Self.rasterizeRowIcon(icon(forExtension: normalized))
+        rowIconCache.setObject(baked, forKey: key)
+        return baked
+    }
+
+    func rowNamedImage(_ name: String) -> NSImage? {
+        let key = ("named:" + name) as NSString
+        if let cached = rowIconCache.object(forKey: key) {
+            return cached
+        }
+        guard let raw = namedImage(name) else { return nil }
+        let baked = Self.rasterizeRowIcon(raw)
+        rowIconCache.setObject(baked, forKey: key)
+        return baked
     }
 
     // 直接按 Bundle 资源 URL 读取 PNG，避免在后台线程触碰 NSImage(named:)

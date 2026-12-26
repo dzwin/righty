@@ -416,7 +416,6 @@ private struct CustomAppGlassRow: View {
     @Binding var app: CustomOpenApp
     var canDrag: Bool = true
     let onDelete: () -> Void
-    @State private var hovering = false
 
     private var exists: Bool {
         let _ = model.assetRefreshToken
@@ -427,7 +426,6 @@ private struct CustomAppGlassRow: View {
         HStack(spacing: 12) {
             if canDrag {
                 DragHandle()
-                    .opacity(hovering ? 0.9 : 0.35)
             }
 
             Toggle("", isOn: $app.enabled)
@@ -435,9 +433,8 @@ private struct CustomAppGlassRow: View {
                 .toggleStyle(.switch)
                 .controlSize(.mini)
 
-            Image(nsImage: UIAssetCache.shared.icon(forFilePath: app.appPath))
+            Image(nsImage: UIAssetCache.shared.rowIcon(forFilePath: app.appPath))
                 .resizable()
-                .interpolation(.high)
                 .frame(width: 28, height: 28)
                 .opacity(app.enabled ? 1.0 : 0.55)
 
@@ -480,24 +477,18 @@ private struct CustomAppGlassRow: View {
                     StatusPill(text: L10n.t("已安装", "Installed", lang: model.config.language), tint: UI.green, dot: true)
                 }
 
-                Button(action: onDelete) {
-                    Image(systemName: "trash")
-                        .font(.system(size: 12))
-                        .foregroundStyle(UI.red.opacity(0.85))
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(hovering ? UI.red.opacity(0.12) : Color.clear))
-                }
-                .buttonStyle(.plain)
-                .opacity(hovering ? 1 : 0)
-                .allowsHitTesting(hovering)
-                .help("删除此自定义 App")
+                SubtleIconActionButton(
+                    systemImage: "trash",
+                    tint: UI.red,
+                    hoverFill: UI.red.opacity(0.12),
+                    helpText: L10n.t("删除此自定义 App", "Delete custom app", lang: model.config.language),
+                    action: onDelete
+                )
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(hovering ? UI.rowHover : Color.clear)
+        .frame(height: 54)
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
     }
 }
 
@@ -507,7 +498,6 @@ private struct ToolboxGlassRow: View {
     @EnvironmentObject var model: AppModel
     @Binding var item: ToolboxItem
     var canDrag: Bool = true
-    @State private var hovering = false
 
     private var descriptor: ToolboxDescriptor? {
         ToolboxCatalog.descriptor(for: item.key)
@@ -521,7 +511,6 @@ private struct ToolboxGlassRow: View {
         HStack(spacing: 12) {
             if canDrag {
                 DragHandle()
-                    .opacity(hovering ? 0.9 : 0.32)
             }
 
             Toggle("", isOn: $item.enabled)
@@ -564,10 +553,8 @@ private struct ToolboxGlassRow: View {
                 .frame(minWidth: 110, alignment: .trailing)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background(hovering ? UI.rowHover : Color.clear)
+        .frame(height: 52)
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
     }
 
     @ViewBuilder
@@ -651,21 +638,18 @@ struct ToolboxRowIcon: View {
         if let descriptor = ToolboxCatalog.descriptor(for: key),
            descriptor.appBundleID != nil || descriptor.appName != nil,
            let appURL = UIAssetCache.shared.appURL(for: descriptor) {
-            Image(nsImage: UIAssetCache.shared.icon(forFilePath: appURL.path))
+            Image(nsImage: UIAssetCache.shared.rowIcon(forFilePath: appURL.path))
                 .resizable()
-                .interpolation(.high)
                 .frame(width: 28, height: 28)
         } else if let custom = ToolboxCatalog.descriptor(for: key)?.customMenuIcon,
-                  let image = UIAssetCache.shared.namedImage("ui_\(custom)") {
+                  let image = UIAssetCache.shared.rowNamedImage("ui_\(custom)") {
             Image(nsImage: image)
                 .resizable()
-                .interpolation(.high)
                 .scaledToFit()
                 .frame(width: 28, height: 28)
-        } else if let image = UIAssetCache.shared.namedImage("ui_tool_\(key)") {
+        } else if let image = UIAssetCache.shared.rowNamedImage("ui_tool_\(key)") {
             Image(nsImage: image)
                 .resizable()
-                .interpolation(.high)
                 .scaledToFit()
                 .frame(width: 28, height: 28)
         } else {
