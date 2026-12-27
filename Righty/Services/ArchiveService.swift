@@ -146,6 +146,7 @@ extension AppModel {
                 do {
                     try fm.moveItem(at: tempDest, to: dest)
                     AppLog.write("压缩为 zip: \(dest.path) delete=\(deleteOriginal) status=0 out=\(output)")
+                    if Shell.isCancelled(taskID: taskID) { return }
                     if deleteOriginal {
                         for u in urls {
                             if MenuModelBuilder.isProtectedCriticalPath(u) {
@@ -353,6 +354,7 @@ extension AppModel {
                 do {
                     try fm.moveItem(at: tempDest, to: dest)
                     AppLog.write("压缩为 7z: \(dest.path) encrypted=\(password != nil) delete=\(deleteOriginal) status=0")
+                    if Shell.isCancelled(taskID: taskID) { return }
                     if deleteOriginal {
                         for u in urls {
                             if MenuModelBuilder.isProtectedCriticalPath(u) {
@@ -561,6 +563,7 @@ extension AppModel {
                 do {
                     try fm.moveItem(at: tempDest, to: dest)
                     AppLog.write("加密压缩 zip: \(dest.path) delete=\(deleteOriginal) status=0")
+                    if Shell.isCancelled(taskID: taskID) { return }
                     if deleteOriginal {
                         for u in urls {
                             if MenuModelBuilder.isProtectedCriticalPath(u) {
@@ -630,6 +633,7 @@ extension AppModel {
                 )
                 extractedCount += 1
                 AppLog.write("解压: \(archive.path) -> \(extracted.path)")
+                if Shell.isCancelled(taskID: taskID) { return }
                 if deleteOriginal {
                     do {
                         try fm.removeItem(at: archive)
@@ -707,10 +711,16 @@ extension AppModel {
                 var lastError: Error = error
                 var succeeded = false
                 for attempt in 1...3 {
+                    if Shell.isCancelled(taskID: taskID) {
+                        throw Self.cancelledError(lang: lang)
+                    }
                     let promptHint = attempt == 1
                         ? L10n.t("「\(archive.lastPathComponent)」已加密，请输入密码继续解压：", "\"\(archive.lastPathComponent)\" is encrypted. Enter password to extract:", lang: lang)
                         : L10n.t("密码错误，请重新输入「\(archive.lastPathComponent)」的解压密码（第 \(attempt)/3 次）：", "Wrong password. Re-enter password for \"\(archive.lastPathComponent)\" (attempt \(attempt)/3):", lang: lang)
                     guard let password = promptArchivePassword(message: promptHint, lang: lang) else {
+                        throw Self.cancelledError(lang: lang)
+                    }
+                    if Shell.isCancelled(taskID: taskID) {
                         throw Self.cancelledError(lang: lang)
                     }
                     Self.clearDirectoryContents(stagingDir)

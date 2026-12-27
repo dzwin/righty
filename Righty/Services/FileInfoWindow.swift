@@ -155,7 +155,8 @@ final class FileInfoState: ObservableObject {
             let dims: String? = (!isSymlink && !isDirOrPkg) ? Self.imageDimensions(for: url) : nil
             let modified = (attrs?[.modificationDate] as? Date).map { df.string(from: $0) } ?? "—"
             let created = (attrs?[.creationDate] as? Date).map { df.string(from: $0) } ?? "—"
-            let hidden = (try? url.resourceValues(forKeys: [.isHiddenKey]).isHidden) ?? false
+            let hidden = ((try? url.resourceValues(forKeys: [.isHiddenKey]).isHidden) ?? false)
+                || MenuModelBuilder.isHiddenEntry(atPath: url.path)
             let locked = MenuModelBuilder.isLockedEntry(atPath: url.path)
 
             return FileInfoEntry(

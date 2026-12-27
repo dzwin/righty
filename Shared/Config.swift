@@ -232,11 +232,24 @@ struct NewFileType: Codable, Identifiable, Hashable {
     }
 
     static func normalizeExt(_ raw: String) -> String {
-        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasPrefix(".") {
-            trimmed.removeFirst()
+        var cleaned = raw
+            .replacingOccurrences(of: "/", with: "")
+            .replacingOccurrences(of: "\\", with: "")
+            .replacingOccurrences(of: ":", with: "")
+            .replacingOccurrences(of: "\0", with: "")
+            .components(separatedBy: .whitespacesAndNewlines)
+            .joined()
+        while cleaned.hasPrefix(".") {
+            cleaned.removeFirst()
         }
-        return trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.contains("..") {
+            cleaned = cleaned.replacingOccurrences(of: "..", with: ".")
+        }
+        while cleaned.hasPrefix(".") || cleaned.hasSuffix(".") {
+            if cleaned.hasPrefix(".") { cleaned.removeFirst() }
+            if cleaned.hasSuffix(".") { cleaned.removeLast() }
+        }
+        return cleaned
     }
 }
 

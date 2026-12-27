@@ -158,6 +158,29 @@ enum MenuModelBuilder {
         return candidate
     }
 
+    // 从文件名推导同名文件夹名，保留复合后缀主干并去除前导点避免生成隐藏目录
+    static func folderNameFromFileName(_ fileName: String, lang: AppLanguage = .system) -> String {
+        let lower = fileName.lowercased()
+        var derived: String
+        if let compound = ToolboxCatalog.compoundArchiveSuffixes.first(where: { lower.hasSuffix($0) }) {
+            let stem = String(fileName.dropLast(compound.count))
+            derived = stem.isEmpty ? (fileName as NSString).deletingPathExtension : stem
+        } else {
+            let pathExt = (fileName as NSString).pathExtension
+            let isPureDotfile = fileName.hasPrefix(".") && !fileName.dropFirst().contains(".")
+            if !pathExt.isEmpty && !isPureDotfile {
+                derived = (fileName as NSString).deletingPathExtension
+            } else {
+                derived = fileName
+            }
+        }
+        while derived.hasPrefix(".") {
+            derived.removeFirst()
+        }
+        derived = derived.trimmingCharacters(in: .whitespacesAndNewlines)
+        return derived.isEmpty ? L10n.t("新建文件夹", "New Folder", lang: lang) : derived
+    }
+
     // 用 lstat 读取 UF_IMMUTABLE 标记，不跟随符号链接，与 chflags -h 保持一致
     static func isLockedEntry(atPath path: String) -> Bool {
         guard !path.isEmpty else { return false }

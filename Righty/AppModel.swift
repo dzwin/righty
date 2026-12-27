@@ -586,9 +586,8 @@ final class AppModel: ObservableObject {
         for command: PendingCommand,
         snapshot: RightyConfig
     ) -> (label: String, detail: String, systemImage: String, work: (UUID) -> Void)? {
-        guard command.action == .toolbox, let key = command.toolboxKey else { return nil }
         let lang = snapshot.language
-        let selectedPaths = command.selectedPaths ?? []
+        let selectedPaths = (command.isContainer == true) ? [] : (command.selectedPaths ?? [])
         let detailSummary: String = {
             if selectedPaths.count == 1 {
                 return URL(fileURLWithPath: selectedPaths[0]).lastPathComponent
@@ -610,6 +609,24 @@ final class AppModel: ObservableObject {
                 }
             )
         }
+
+        if command.action == .copyToDirectory || command.action == .moveToDirectory,
+           let destPath = command.path, !destPath.isEmpty {
+            let isMove = (command.action == .moveToDirectory)
+            let expanded = MenuModelBuilder.expandTildePath(destPath)
+            let destURL = URL(fileURLWithPath: expanded, isDirectory: true)
+            return make(
+                isMove ? "正在移动文件…" : "正在复制文件…",
+                isMove ? "Moving files…" : "Copying files…",
+                isMove ? "arrow.right.doc.on.clipboard" : "doc.on.doc.fill"
+            ) { model, taskID in
+                let urls = model.selectedURLs(command)
+                guard !urls.isEmpty else { return }
+                _ = model.performTransfer(urls: urls, to: destURL, isMove: isMove, snapshot: snapshot, taskID: taskID)
+            }
+        }
+
+        guard command.action == .toolbox, let key = command.toolboxKey else { return nil }
 
         switch key {
         case "grantWrite":
@@ -845,7 +862,8 @@ final class AppModel: ObservableObject {
     // MARK: - 路径与目录解析
 
     func selectedURLs(_ command: PendingCommand) -> [URL] {
-        (command.selectedPaths ?? [])
+        guard command.isContainer != true else { return [] }
+        return (command.selectedPaths ?? [])
             .filter { ConfigStore.entryExists(atPath: $0) }
             .map { URL(fileURLWithPath: $0) }
     }

@@ -48,6 +48,11 @@ struct RightyCoreTests {
         run("Shell staging registry and quit cleanup") { try testStagingRegistryAndQuitCleanup() }
         run("Shell.drainPipe real-time streaming and 7zz banner percent parsing") { try testShellStreamingAndBannerPercentParsing() }
         run("BackgroundTaskQueue concurrency, queued visibility, cancel and cancelAll") { try testBackgroundTaskQueueConcurrencyAndCancel() }
+        run("NewFileType.normalizeExt security and MenuModelBuilder.folderNameFromFileName") { try testNormalizeExtAndFolderName() }
+        run("CutClipboardStore hiddenPaths subset preservation and legacy decode") { try testCutHiddenPathsSubsetAndLegacyDecode() }
+        run("End-to-end archive pack, extract, password and security matrix") { try testEndToEndArchiveMatrix() }
+        run("End-to-end image and icon conversion toolchain matrix") { try testEndToEndImageConversionMatrix() }
+        run("Bundled assets, templates and FileWithExtension consistency") { try testBundledAssetsAndExtensionConsistency() }
 
         print("\nSummary: \(passed) passed, \(failed) failed")
         if failed > 0 {
@@ -1595,5 +1600,403 @@ struct RightyCoreTests {
         let secondCancel = queueC.cancelAll()
         try expectEqual(secondCancel.totalCancelled, 0, "重复 cancelAll 应去重返回 0")
         try expect(waitUntil { queueC.snapshot.isEmpty }, "高频取消后队列应彻底清空")
+    }
+
+    // MARK: - 38. NewFileType.normalizeExt 安全清洗与 folderNameFromFileName 推导
+
+    private static func testNormalizeExtAndFolderName() throws {
+        try expectEqual(NewFileType.normalizeExt("../../etc/passwd"), "etcpasswd", "normalizeExt 必须移除路径分隔符与 ..")
+        try expectEqual(NewFileType.normalizeExt(" .md "), "md", "normalizeExt 应去除空白与前导点")
+        try expectEqual(NewFileType.normalizeExt("tar.gz"), "tar.gz", "normalizeExt 应保留合法复合扩展名")
+        try expectEqual(NewFileType.normalizeExt("a/b:c\0"), "abc", "normalizeExt 应移除非法路径字符与 NUL")
+        try expectEqual(NewFileType.normalizeExt("..."), "", "纯点号扩展名应清洗为空字符串")
+
+        try expectEqual(MenuModelBuilder.folderNameFromFileName(".env"), "env", ".env 不应生成隐藏目录")
+        try expectEqual(MenuModelBuilder.folderNameFromFileName(".bashrc.bak"), "bashrc", ".bashrc.bak 应去掉前导点与后缀")
+        try expectEqual(MenuModelBuilder.folderNameFromFileName("archive.tar.gz"), "archive", "复合后缀压缩包应提取主干名")
+        try expectEqual(MenuModelBuilder.folderNameFromFileName("Makefile"), "Makefile", "无后缀文件应保留原名")
+        try expectEqual(MenuModelBuilder.folderNameFromFileName("report.pdf"), "report", "普通文件应去掉后缀")
+        try expectEqual(MenuModelBuilder.folderNameFromFileName("...", lang: .en), "New Folder", "纯点号文件名应回退默认英文名")
+    }
+
+    // MARK: - 39. CutClipboardStore hiddenPaths 子集保留与旧 JSON 兼容解码
+
+    private static func testCutHiddenPathsSubsetAndLegacyDecode() throws {
+        defer { CutClipboardStore.clear() }
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-cut-subset-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+
+        let alreadyHidden = base.appendingPathComponent("already_hidden.txt")
+        let newlyHidden = base.appendingPathComponent("newly_hidden.txt")
+        try Data("old".utf8).write(to: alreadyHidden)
+        try Data("new".utf8).write(to: newlyHidden)
+
+        CutClipboardStore.save(
+            paths: [alreadyHidden.path, newlyHidden.path],
+            pasteboardChangeCount: 9101,
+            hiddenByCut: true,
+            hiddenPaths: [newlyHidden.path]
+        )
+        try expectEqual(
+            CutClipboardStore.allHiddenCutPaths(),
+            [newlyHidden.path],
+            "allHiddenCutPaths 应只返回本次剪切新隐藏的文件"
+        )
+        let abandoned = CutClipboardStore.abandonedHiddenState(currentPasteboardChangeCount: 9102)
+        try expectEqual(
+            abandoned?.paths,
+            [newlyHidden.path],
+            "abandonedHiddenState 应只恢复本次剪切新隐藏的文件"
+        )
+
+        let legacyHidden = try JSONDecoder().decode(
+            CutClipboardState.self,
+            from: Data(#"{"paths":["/a","/b"],"pasteboardChangeCount":123,"hiddenByCut":true}"#.utf8)
+        )
+        try expectEqual(legacyHidden.effectiveHiddenPaths, ["/a", "/b"], "旧版 hiddenByCut=true 应回退为全部 paths")
+
+        let legacyVisible = try JSONDecoder().decode(
+            CutClipboardState.self,
+            from: Data(#"{"paths":["/a"],"pasteboardChangeCount":123,"hiddenByCut":false}"#.utf8)
+        )
+        try expectEqual(legacyVisible.effectiveHiddenPaths, [], "旧版 hiddenByCut=false 应回退为空")
+    }
+
+    // MARK: - 40. 端到端压缩/解压/加密/特殊文件名/安全边界矩阵
+
+    private static func testEndToEndArchiveMatrix() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-e2e-arch-\(UUID().uuidString)", isDirectory: true)
+        let srcDir = base.appendingPathComponent("src", isDirectory: true)
+        let stagingDir = base.appendingPathComponent("staging", isDirectory: true)
+        try fm.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        defer { Shell.removePathForcefully(base) }
+
+        let helloContent = Data("hello righty 中文内容\n".utf8)
+        let dashContent = Data("dash file\n".utf8)
+        let atContent = Data("at file\n".utf8)
+        let bracketContent = Data("bracket file\n".utf8)
+        let nestedContent = Data("nested item\n".utf8)
+
+        let helloFile = srcDir.appendingPathComponent("hello.txt")
+        let dashFile = srcDir.appendingPathComponent("-dash.txt")
+        let atFile = srcDir.appendingPathComponent("@at.txt")
+        let bracketFile = srcDir.appendingPathComponent("[bracket] 中文 空格.txt")
+        let nestedDir = srcDir.appendingPathComponent("nested", isDirectory: true)
+        let nestedSub = nestedDir.appendingPathComponent("sub", isDirectory: true)
+        let nestedFile = nestedSub.appendingPathComponent("item.txt")
+        let emptyDir = srcDir.appendingPathComponent("empty_dir", isDirectory: true)
+        let withSymDir = srcDir.appendingPathComponent("with_sym", isDirectory: true)
+
+        try fm.createDirectory(at: nestedSub, withIntermediateDirectories: true)
+        try fm.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: withSymDir, withIntermediateDirectories: true)
+        try helloContent.write(to: helloFile)
+        try dashContent.write(to: dashFile)
+        try atContent.write(to: atFile)
+        try bracketContent.write(to: bracketFile)
+        try nestedContent.write(to: nestedFile)
+        try fm.createSymbolicLink(atPath: withSymDir.appendingPathComponent("broken_link").path, withDestinationPath: "/nonexistent/righty-target")
+
+        // 40a. 单项 ditto zip（嵌套目录、空目录、含悬空链接目录）
+        let nestedZip = base.appendingPathComponent("nested.zip")
+        try expectEqual(Shell.run("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", nestedDir.path, nestedZip.path], timeout: 30).status, 0, "ditto 打包 nested 应成功")
+        let outNested = base.appendingPathComponent("out_nested", isDirectory: true)
+        try fm.createDirectory(at: outNested, withIntermediateDirectories: true)
+        try expectEqual(Shell.run("/usr/bin/ditto", ["-x", "-k", nestedZip.path, outNested.path], timeout: 30).status, 0, "ditto 解压 nested 应成功")
+        try ArchiveSecurity.validateExtractedDirectory(outNested, lang: .en)
+        try expectEqual(try Data(contentsOf: outNested.appendingPathComponent("nested/sub/item.txt")), nestedContent, "nested 解压内容应一致")
+
+        let emptyZip = base.appendingPathComponent("empty_dir.zip")
+        try expectEqual(Shell.run("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", emptyDir.path, emptyZip.path], timeout: 30).status, 0, "ditto 打包空目录应成功")
+        let outEmpty = base.appendingPathComponent("out_empty", isDirectory: true)
+        try fm.createDirectory(at: outEmpty, withIntermediateDirectories: true)
+        try expectEqual(Shell.run("/usr/bin/ditto", ["-x", "-k", emptyZip.path, outEmpty.path], timeout: 30).status, 0, "ditto 解压空目录应成功")
+        try ArchiveSecurity.validateExtractedDirectory(outEmpty, lang: .en)
+        try expect(fm.fileExists(atPath: outEmpty.appendingPathComponent("empty_dir").path), "空目录解压后应存在")
+
+        let symZip = base.appendingPathComponent("with_sym.zip")
+        try expectEqual(Shell.run("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", withSymDir.path, symZip.path], timeout: 30).status, 0, "ditto 打包含悬空链接目录应成功")
+        let outSym = base.appendingPathComponent("out_sym", isDirectory: true)
+        try fm.createDirectory(at: outSym, withIntermediateDirectories: true)
+        try expectEqual(Shell.run("/usr/bin/ditto", ["-x", "-k", symZip.path, outSym.path], timeout: 30).status, 0, "ditto 解压含悬空链接目录应成功")
+        var symBlocked = false
+        do {
+            try ArchiveSecurity.validateExtractedDirectory(outSym, lang: .en)
+        } catch {
+            symBlocked = true
+        }
+        try expect(symBlocked, "ArchiveSecurity 必须拦截指向外部绝对路径的悬空符号链接")
+
+        // 40b. 多项 zip（含 -dash / @at / [bracket] 中文 空格）
+        let multiZip = base.appendingPathComponent("multi.zip")
+        let multiPack = Shell.run("/usr/bin/zip", ["-r", "-y", "-q", "-b", stagingDir.path, multiZip.path, "--", "-dash.txt", "@at.txt", "[bracket] 中文 空格.txt", "hello.txt"], workingDirectory: srcDir, timeout: 30)
+        try expectEqual(multiPack.status, 0, "多项 zip 打包应成功: \(multiPack.output)")
+        let outMulti = base.appendingPathComponent("out_multi", isDirectory: true)
+        try fm.createDirectory(at: outMulti, withIntermediateDirectories: true)
+        try expectEqual(Shell.run("/usr/bin/ditto", ["-x", "-k", multiZip.path, outMulti.path], timeout: 30).status, 0, "多项 zip 解压应成功")
+        try ArchiveSecurity.validateExtractedDirectory(outMulti, lang: .en)
+        try expectEqual(try Data(contentsOf: outMulti.appendingPathComponent("-dash.txt")), dashContent, "-dash.txt 内容应一致")
+        try expectEqual(try Data(contentsOf: outMulti.appendingPathComponent("@at.txt")), atContent, "@at.txt 内容应一致")
+        try expectEqual(try Data(contentsOf: outMulti.appendingPathComponent("[bracket] 中文 空格.txt")), bracketContent, "特殊字符文件名内容应一致")
+        try expectEqual(try Data(contentsOf: outMulti.appendingPathComponent("hello.txt")), helloContent, "hello.txt 内容应一致")
+
+        // 40c. 加密 zip：错密码返回 82，对密码解压一致
+        let encZip = base.appendingPathComponent("enc.zip")
+        let encPack = Shell.run("/usr/bin/zip", ["-r", "-y", "-q", "-b", stagingDir.path, "-P", "p@ss!123", encZip.path, "--", "hello.txt"], workingDirectory: srcDir, timeout: 30)
+        try expectEqual(encPack.status, 0, "加密 zip 打包应成功")
+        let outEncBad = base.appendingPathComponent("out_enc_bad", isDirectory: true)
+        try fm.createDirectory(at: outEncBad, withIntermediateDirectories: true)
+        let badUnzip = Shell.run("/usr/bin/unzip", ["-P", "wrong", "-o", "-q", encZip.path, "-d", outEncBad.path], timeout: 30)
+        try expectEqual(badUnzip.status, 82, "unzip 错密码在静默模式下应返回 82")
+        let outEncOk = base.appendingPathComponent("out_enc_ok", isDirectory: true)
+        try fm.createDirectory(at: outEncOk, withIntermediateDirectories: true)
+        let okUnzip = Shell.run("/usr/bin/unzip", ["-P", "p@ss!123", "-o", "-q", encZip.path, "-d", outEncOk.path], timeout: 30)
+        try expectEqual(okUnzip.status, 0, "unzip 正确密码应成功")
+        try ArchiveSecurity.validateExtractedDirectory(outEncOk, lang: .en)
+        try expectEqual(try Data(contentsOf: outEncOk.appendingPathComponent("hello.txt")), helloContent, "加密 zip 解压内容应一致")
+
+        // 40d. tar.gz（./@ 前缀与 -dash）
+        let tgz = base.appendingPathComponent("special.tar.gz")
+        let tarPack = Shell.run("/usr/bin/bsdtar", ["-czf", tgz.path, "-C", srcDir.path, "--", "./@at.txt", "-dash.txt"], timeout: 30)
+        try expectEqual(tarPack.status, 0, "tar.gz 打包应成功: \(tarPack.output)")
+        let outTar = base.appendingPathComponent("out_tar", isDirectory: true)
+        try fm.createDirectory(at: outTar, withIntermediateDirectories: true)
+        try expectEqual(Shell.run("/usr/bin/bsdtar", ["--no-same-owner", "-xf", tgz.path, "-C", outTar.path], timeout: 30).status, 0, "tar.gz 解压应成功")
+        try ArchiveSecurity.validateExtractedDirectory(outTar, lang: .en)
+        try expectEqual(try Data(contentsOf: outTar.appendingPathComponent("@at.txt")), atContent, "tar.gz @at.txt 内容应一致")
+        try expectEqual(try Data(contentsOf: outTar.appendingPathComponent("-dash.txt")), dashContent, "tar.gz -dash.txt 内容应一致")
+
+        // 40e. .gz 与 .bz2 流式解压
+        let gzFile = base.appendingPathComponent("hello.txt.gz")
+        try expectEqual(Shell.runToFile("/usr/bin/gzip", ["-c", "--", helloFile.path], outputFile: gzFile, timeout: 30).status, 0, "gzip 压缩应成功")
+        let gzOut = base.appendingPathComponent("hello_from_gz.txt")
+        try expectEqual(Shell.runToFile("/usr/bin/gunzip", ["-c", "--", gzFile.path], outputFile: gzOut, timeout: 30).status, 0, "gunzip 流式解压应成功")
+        try expectEqual(try Data(contentsOf: gzOut), helloContent, "gz 解压内容应一致")
+
+        let bz2File = base.appendingPathComponent("hello.txt.bz2")
+        try expectEqual(Shell.runToFile("/usr/bin/bzip2", ["-c", "--", helloFile.path], outputFile: bz2File, timeout: 30).status, 0, "bzip2 压缩应成功")
+        let bz2Out = base.appendingPathComponent("hello_from_bz2.txt")
+        try expectEqual(Shell.runToFile("/usr/bin/bunzip2", ["-c", "--", bz2File.path], outputFile: bz2Out, timeout: 30).status, 0, "bunzip2 流式解压应成功")
+        try expectEqual(try Data(contentsOf: bz2Out), helloContent, "bz2 解压内容应一致")
+
+        // 40f. 7zz（若本机已安装）：普通 7z、-mhe=on 加密 7z 及 -bsp1 流式输出
+        let sevenZ = ["/opt/homebrew/bin/7zz", "/usr/local/bin/7zz", "/opt/homebrew/bin/7z", "/usr/local/bin/7z"]
+            .first { fm.isExecutableFile(atPath: $0) }
+        if let sevenZ {
+            let plain7z = base.appendingPathComponent("plain.7z")
+            var receivedBytes = 0
+            let chunkLock = NSLock()
+            let pack7 = Shell.run(sevenZ, ["a", "-t7z", "-mx=3", "-mmt=on", "-bsp1", "-y", "-spd", "-snl", "-w\(stagingDir.path)", plain7z.path, "--", "hello.txt", "-dash.txt", "@at.txt"], workingDirectory: srcDir, timeout: 30) { data in
+                chunkLock.lock()
+                receivedBytes += data.count
+                chunkLock.unlock()
+            }
+            try expectEqual(pack7.status, 0, "7zz 普通打包应成功: \(pack7.output)")
+            try expect(receivedBytes > 0, "7zz -bsp1 应触发实时输出回调")
+            let out7z = base.appendingPathComponent("out_7z", isDirectory: true)
+            try fm.createDirectory(at: out7z, withIntermediateDirectories: true)
+            try expectEqual(Shell.run(sevenZ, ["x", "-bsp1", "-y", "-spd", "-p", "-o\(out7z.path)", plain7z.path], timeout: 30).status, 0, "7zz 解压应成功")
+            try ArchiveSecurity.validateExtractedDirectory(out7z, lang: .en)
+            try expectEqual(try Data(contentsOf: out7z.appendingPathComponent("hello.txt")), helloContent, "7z hello.txt 内容应一致")
+
+            let enc7z = base.appendingPathComponent("enc.7z")
+            let encPack7 = Shell.run(sevenZ, ["a", "-t7z", "-mx=3", "-mmt=on", "-bsp1", "-y", "-spd", "-snl", "-ps3cr3t!@#", "-mhe=on", "-w\(stagingDir.path)", enc7z.path, "--", "hello.txt"], workingDirectory: srcDir, timeout: 30)
+            try expectEqual(encPack7.status, 0, "7zz -mhe=on 加密打包应成功")
+            let outEnc7Bad = base.appendingPathComponent("out_enc7_bad", isDirectory: true)
+            try fm.createDirectory(at: outEnc7Bad, withIntermediateDirectories: true)
+            let bad7 = Shell.run(sevenZ, ["x", "-bsp1", "-y", "-spd", "-p", "-o\(outEnc7Bad.path)", enc7z.path], timeout: 30)
+            let badOutLower = bad7.output.lowercased()
+            try expect(bad7.status != 0 && (badOutLower.contains("wrong password") || badOutLower.contains("encrypted")), "7zz 错密码应失败并包含密码错误提示: \(bad7.output)")
+            let outEnc7Ok = base.appendingPathComponent("out_enc7_ok", isDirectory: true)
+            try fm.createDirectory(at: outEnc7Ok, withIntermediateDirectories: true)
+            try expectEqual(Shell.run(sevenZ, ["x", "-bsp1", "-y", "-spd", "-ps3cr3t!@#", "-o\(outEnc7Ok.path)", enc7z.path], timeout: 30).status, 0, "7zz 正确密码应解压成功")
+            try ArchiveSecurity.validateExtractedDirectory(outEnc7Ok, lang: .en)
+            try expectEqual(try Data(contentsOf: outEnc7Ok.appendingPathComponent("hello.txt")), helloContent, "加密 7z 解压内容应一致")
+        }
+
+        // 40g. ArchiveSecurity 放行合法内部相对符号链接，拦截越界与循环链接
+        let validRoot = base.appendingPathComponent("valid_root", isDirectory: true)
+        let insideDir = validRoot.appendingPathComponent("inside", isDirectory: true)
+        try fm.createDirectory(at: insideDir, withIntermediateDirectories: true)
+        try Data("ok".utf8).write(to: insideDir.appendingPathComponent("target.txt"))
+        try fm.createSymbolicLink(atPath: insideDir.appendingPathComponent("link").path, withDestinationPath: "target.txt")
+        try ArchiveSecurity.validateExtractedDirectory(validRoot, lang: .en)
+
+        let escRoot = base.appendingPathComponent("esc_root", isDirectory: true)
+        try fm.createDirectory(at: escRoot, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: escRoot.appendingPathComponent("escape").path, withDestinationPath: "../../etc/passwd")
+        var escBlocked = false
+        do { try ArchiveSecurity.validateExtractedDirectory(escRoot, lang: .en) } catch { escBlocked = true }
+        try expect(escBlocked, "ArchiveSecurity 必须拦截越界相对符号链接")
+
+        let cycRoot = base.appendingPathComponent("cyc_root", isDirectory: true)
+        try fm.createDirectory(at: cycRoot, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: cycRoot.appendingPathComponent("loopA").path, withDestinationPath: "loopB")
+        try fm.createSymbolicLink(atPath: cycRoot.appendingPathComponent("loopB").path, withDestinationPath: "loopA")
+        var cycBlocked = false
+        do { try ArchiveSecurity.validateExtractedDirectory(cycRoot, lang: .en) } catch { cycBlocked = true }
+        try expect(cycBlocked, "ArchiveSecurity 必须拦截循环符号链接")
+    }
+
+    // MARK: - 41. 端到端图片与图标集转换工具链矩阵
+
+    private static func testEndToEndImageConversionMatrix() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-e2e-img-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { Shell.removePathForcefully(base) }
+
+        func writeSamplePNG(to url: URL, width: Int, height: Int) throws {
+            guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+                  let ctx = CGContext(
+                      data: nil,
+                      width: width,
+                      height: height,
+                      bitsPerComponent: 8,
+                      bytesPerRow: 0,
+                      space: colorSpace,
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) else {
+                throw AssertionFailure(message: "无法创建 CGContext")
+            }
+            ctx.setFillColor(CGColor(red: 0.15, green: 0.55, blue: 0.95, alpha: 0.9))
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            guard let cg = ctx.makeImage(),
+                  let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else {
+                throw AssertionFailure(message: "无法创建 PNG 输出")
+            }
+            CGImageDestinationAddImage(dest, cg, nil)
+            try expect(CGImageDestinationFinalize(dest), "写入测试 PNG 应成功")
+        }
+
+        let srcPNG = base.appendingPathComponent("sample.png")
+        try writeSamplePNG(to: srcPNG, width: 64, height: 32)
+
+        for ext in ["png", "jpg", "heic", "icns"] {
+            try expect(ToolboxCatalog.isImageURL(base.appendingPathComponent("x.\(ext)")), ".\(ext) 应被识别为图片")
+        }
+        for ext in ["svg", "svgz"] {
+            try expect(!ToolboxCatalog.isImageURL(base.appendingPathComponent("x.\(ext)")), ".\(ext) 不应被识别为可转换位图")
+        }
+
+        for (ext, sipsFmt) in [("jpg", "jpeg"), ("heic", "heic"), ("png", "png"), ("gif", "gif"), ("bmp", "bmp")] {
+            let out = base.appendingPathComponent("out.\(ext)")
+            var args = ["-s", "format", sipsFmt]
+            if sipsFmt == "jpeg" { args += ["-s", "formatOptions", "90"] }
+            args += [srcPNG.path, "--out", out.path]
+            let res = Shell.run("/usr/bin/sips", args, timeout: 30)
+            try expectEqual(res.status, 0, "sips 转换 \(ext) 应成功: \(res.output)")
+            guard let imgSrc = CGImageSourceCreateWithURL(out as CFURL, nil),
+                  let props = CGImageSourceCopyPropertiesAtIndex(imgSrc, 0, nil) as? [CFString: Any],
+                  let w = props[kCGImagePropertyPixelWidth] as? Int,
+                  let h = props[kCGImagePropertyPixelHeight] as? Int else {
+                throw AssertionFailure(message: "转换产物 \(ext) 无法解析图像尺寸")
+            }
+            try expectEqual(w, 64, "\(ext) 宽度应为 64")
+            try expectEqual(h, 32, "\(ext) 高度应为 32")
+        }
+
+        if let cwebp = ["/opt/homebrew/bin/cwebp", "/usr/local/bin/cwebp"].first(where: { fm.isExecutableFile(atPath: $0) }) {
+            func verifyWebPMagic(_ url: URL, label: String) throws {
+                let data = try Data(contentsOf: url)
+                try expect(data.count >= 12, "\(label) WebP 输出过小")
+                let riff = String(decoding: data[0..<4], as: UTF8.self)
+                let webp = String(decoding: data[8..<12], as: UTF8.self)
+                try expectEqual(riff, "RIFF", "\(label) 魔数应以 RIFF 开头")
+                try expectEqual(webp, "WEBP", "\(label) 魔数应包含 WEBP")
+            }
+
+            let outWebP1 = base.appendingPathComponent("from_png.webp")
+            try expectEqual(Shell.run(cwebp, ["-q", "88", srcPNG.path, "-quiet", "-o", outWebP1.path], timeout: 30).status, 0, "cwebp 直接转 PNG 应成功")
+            try verifyWebPMagic(outWebP1, label: "PNG->WebP")
+
+            let tmpPNG = base.appendingPathComponent("from_heic_tmp.png")
+            try expectEqual(Shell.run("/usr/bin/sips", ["-s", "format", "png", base.appendingPathComponent("out.heic").path, "--out", tmpPNG.path], timeout: 30).status, 0, "HEIC->PNG 临时转换应成功")
+            let outWebP2 = base.appendingPathComponent("from_heic.webp")
+            try expectEqual(Shell.run(cwebp, ["-q", "88", tmpPNG.path, "-quiet", "-o", outWebP2.path], timeout: 30).status, 0, "cwebp 转 HEIC 临时 PNG 应成功")
+            try verifyWebPMagic(outWebP2, label: "HEIC->WebP")
+        }
+
+        // iconset -> iconutil -> icns 魔数校验
+        let iconset = base.appendingPathComponent("demo.iconset", isDirectory: true)
+        try fm.createDirectory(at: iconset, withIntermediateDirectories: true)
+        let sizes: [(String, Int)] = [
+            ("icon_16x16.png", 16), ("icon_16x16@2x.png", 32),
+            ("icon_32x32.png", 32), ("icon_32x32@2x.png", 64),
+            ("icon_128x128.png", 128), ("icon_128x128@2x.png", 256),
+            ("icon_256x256.png", 256), ("icon_256x256@2x.png", 512),
+            ("icon_512x512.png", 512), ("icon_512x512@2x.png", 1024),
+        ]
+        for (name, px) in sizes {
+            try writeSamplePNG(to: iconset.appendingPathComponent(name), width: px, height: px)
+        }
+        let icnsOut = base.appendingPathComponent("demo.icns")
+        let iconRes = Shell.run("/usr/bin/iconutil", ["-c", "icns", iconset.path, "-o", icnsOut.path], timeout: 30)
+        try expectEqual(iconRes.status, 0, "iconutil 生成 .icns 应成功: \(iconRes.output)")
+        let icnsData = try Data(contentsOf: icnsOut)
+        try expect(icnsData.count >= 8, ".icns 文件过小")
+        try expectEqual(String(decoding: icnsData[0..<4], as: UTF8.self), "icns", ".icns 文件魔数应为 icns")
+    }
+
+    // MARK: - 42. 内置模板、文件夹图标资源与扩展名判定一致性
+
+    private static func testBundledAssetsAndExtensionConsistency() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-ext-check-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+
+        let makefile = base.appendingPathComponent("Makefile")
+        let dotEnv = base.appendingPathComponent(".env")
+        let reportPDF = base.appendingPathComponent("report.pdf")
+        let bashrcBak = base.appendingPathComponent(".bashrc.bak")
+        for f in [makefile, dotEnv, reportPDF, bashrcBak] {
+            try Data("x".utf8).write(to: f)
+        }
+
+        try expect(!MenuModelBuilder.isFileWithExtensionEntry(makefile), "Makefile 无扩展名")
+        try expect(!MenuModelBuilder.isFileWithExtensionEntry(dotEnv), ".env 纯点文件不应视为带扩展名")
+        try expect(MenuModelBuilder.isFileWithExtensionEntry(reportPDF), "report.pdf 应识别为带扩展名文件")
+        try expect(MenuModelBuilder.isFileWithExtensionEntry(bashrcBak), ".bashrc.bak 应识别为带扩展名文件")
+
+        let plan = MenuModelBuilder.buildPlan(
+            config: .default,
+            isItemContext: true,
+            selected: [makefile, dotEnv],
+            targeted: base,
+            appURLResolver: { _ in nil },
+            customAppExists: { _ in false }
+        )
+        let keys = plan.entries.compactMap { entry -> String? in
+            if case .builtin(let item, _) = entry { return item.key }
+            return nil
+        }
+        try expect(!keys.contains("toggleFileExtension"), "仅选 Makefile 和 .env 时不应显示切换扩展名")
+
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let resDir = repoRoot.appendingPathComponent("Righty/Templates", isDirectory: true)
+        let folderIconsDir = repoRoot.appendingPathComponent("Righty/FolderIcons", isDirectory: true)
+        let menuIconsDir = repoRoot.appendingPathComponent("RightyExt/MenuIcons", isDirectory: true)
+
+        func expectNonEmpty(_ url: URL, _ label: String) throws {
+            let attrs = try fm.attributesOfItem(atPath: url.path)
+            let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
+            try expect(size > 0, "\(label) 必须存在且非空: \(url.lastPathComponent)")
+        }
+
+        for tpl in ["Blank.docx", "Blank.xlsx", "Blank.pptx", "Blank.rtf"] {
+            try expectNonEmpty(resDir.appendingPathComponent(tpl), "内置模板")
+        }
+        for (key, _) in BuiltinFolderIcons.all {
+            try expectNonEmpty(folderIconsDir.appendingPathComponent("\(key).png"), "文件夹图标 \(key)")
+            try expectNonEmpty(menuIconsDir.appendingPathComponent("folder_\(key).png"), "菜单文件夹图标 @1x \(key)")
+            try expectNonEmpty(menuIconsDir.appendingPathComponent("folder_\(key)@2x.png"), "菜单文件夹图标 @2x \(key)")
+        }
     }
 }

@@ -364,7 +364,9 @@ final class FinderSync: FIFinderSync {
             showIcons ? menuCopy(menuIcon(name)) : nil
         }
         let controller = FIFinderSyncController.default()
-        let selected = controller.selectedItemURLs() ?? []
+        let isContainer = (menuKind == .contextualMenuForContainer)
+        // 分栏视图空白处右键时 Finder 仍可能返回父目录作为 selectedItemURLs，容器菜单只认 targetedURL
+        let selected = isContainer ? [] : (controller.selectedItemURLs() ?? [])
         let targeted = controller.targetedURL()
 
         // 仅系统盘模式下忽略外接磁盘
@@ -389,11 +391,11 @@ final class FinderSync: FIFinderSync {
         let context: [String: Any] = [
             "selected": selectedPaths,
             "targeted": targeted?.path ?? "",
-            "isContainer": menuKind == .contextualMenuForContainer,
+            "isContainer": isContainer,
         ]
-        logAsync("右键菜单: container=\(menuKind == .contextualMenuForContainer) selected=\(AppLog.summarize(paths: selectedPaths)) targeted=\(targeted?.path ?? "nil")")
+        logAsync("右键菜单: container=\(isContainer) selected=\(AppLog.summarize(paths: selectedPaths)) targeted=\(targeted?.path ?? "nil")")
 
-        let isItemContext = menuKind == .contextualMenuForItems && !selected.isEmpty
+        let isItemContext = !isContainer && !selected.isEmpty
         let plan = MenuModelBuilder.buildPlan(
             config: config,
             isItemContext: isItemContext,

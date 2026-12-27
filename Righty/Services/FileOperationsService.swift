@@ -88,7 +88,7 @@ extension AppModel {
     }
 
     func copyPath(_ command: PendingCommand, snapshot: RightyConfig) {
-        var paths = (command.selectedPaths ?? []).filter { !$0.isEmpty }
+        var paths = (command.isContainer == true) ? [] : (command.selectedPaths ?? []).filter { !$0.isEmpty }
         if paths.isEmpty, let directory = resolveWorkDirectory(command) {
             paths = [directory.path]
         }
@@ -156,8 +156,7 @@ extension AppModel {
         for url in selectedURLs(command) {
             if ToolboxCatalog.isDirectoryURL(url) { continue }
             let parent = url.deletingLastPathComponent()
-            let base = url.deletingPathExtension().lastPathComponent
-            let name = base.isEmpty ? url.lastPathComponent : base
+            let name = MenuModelBuilder.folderNameFromFileName(url.lastPathComponent, lang: snapshot.language)
             // 无后缀文件（如 Makefile）同名目录会先与文件自身冲突，先建临时目录移入后再精确改名
             let exactFolder = parent.appendingPathComponent(name)
             let collidesWithSelf = exactFolder.standardizedFileURL.path == url.standardizedFileURL.path
@@ -224,9 +223,10 @@ extension AppModel {
                 for child in children {
                     let childName = child.lastPathComponent
                     if childName == ".DS_Store" || childName == "Icon\r" { continue }
-                    let rv = try? child.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
-                    let childIsDir = rv?.isDirectory == true
-                    let childIsPkg = rv?.isPackage == true
+                    let childIsSymlink = MenuModelBuilder.isSymbolicLinkEntry(atPath: child.path)
+                    let rv = childIsSymlink ? nil : (try? child.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]))
+                    let childIsDir = !childIsSymlink && rv?.isDirectory == true
+                    let childIsPkg = !childIsSymlink && rv?.isPackage == true
                     let target = uniqueURL(
                         in: parent,
                         name: childName,
@@ -279,6 +279,15 @@ extension AppModel {
         }
     }
 
+    private static func isSameVolume(source: URL, destination: URL) -> Bool {
+        var stSrc = stat()
+        var stDst = stat()
+        let srcParent = source.deletingLastPathComponent().path
+        return stat(srcParent, &stSrc) == 0
+            && stat(destination.path, &stDst) == 0
+            && stSrc.st_dev == stDst.st_dev
+    }
+
     func transferFiles(isMove: Bool, destinationPath: String?, command: PendingCommand, snapshot: RightyConfig) {
         let lang = snapshot.language
         let urls = selectedURLs(command)
@@ -286,10 +295,11 @@ extension AppModel {
 
         if let destinationPath, !destinationPath.isEmpty {
             let expanded = MenuModelBuilder.expandTildePath(destinationPath)
-            _ = performTransfer(urls: urls, to: URL(fileURLWithPath: expanded, isDirectory: true), isMove: isMove, snapshot: snapshot)
+            _ = performTransfer(urls: urls, to: URL(fileURLWithPath: expanded, isDirectory: true), isMove: isMove, snapshot: snapshot, taskID: nil)
             return
         }
 
+        let detail = urls.count == 1 ? urls[0].lastPathComponent : L10n.t("\(urls.count) 项", "\(urls.count) items", lang: lang)
         DispatchQueue.main.async {
             let panel = NSOpenPanel()
             self.applyAppearance(to: panel, mode: snapshot.appearance)
@@ -304,14 +314,18 @@ extension AppModel {
                 AppLog.write("\(isMove ? "移动" : "复制")文件到: 已取消")
                 return
             }
-            self.commandQueue.async {
-                _ = self.performTransfer(urls: urls, to: destDir, isMove: isMove, snapshot: snapshot)
+            self.enqueueHeavyTask(
+                label: isMove ? L10n.t("正在移动文件…", "Moving files…", lang: lang) : L10n.t("正在复制文件…", "Copying files…", lang: lang),
+                detail: detail,
+                systemImage: isMove ? "arrow.right.doc.on.clipboard" : "doc.on.doc.fill"
+            ) { taskID in
+                _ = self.performTransfer(urls: urls, to: destDir, isMove: isMove, snapshot: snapshot, taskID: taskID)
             }
         }
     }
 
     @discardableResult
-    func performTransfer(urls: [URL], to destination: URL, isMove: Bool, snapshot: RightyConfig) -> Bool {
+    func performTransfer(urls: [URL], to destination: URL, isMove: Bool, snapshot: RightyConfig, taskID: UUID? = nil) -> Bool {
         let lang = snapshot.language
         let actionLabel = isMove ? "移动文件到" : "复制文件到"
         let localizedActionTitle = isMove
@@ -330,7 +344,8 @@ extension AppModel {
 
         let destLower = MenuModelBuilder.normalizedPath(destination.path).lowercased()
         var failures: [String] = []
-        for source in urls {
+        for (idx, source) in urls.enumerated() {
+            if Shell.isCancelled(taskID: taskID) { return false }
             if MenuModelBuilder.wouldTransferIntoSelf(source: source, destination: destination) {
                 failures.append(L10n.t(
                     "\(source.lastPathComponent)：不能\(isMove ? "移动" : "复制")到自身或其子目录内",
@@ -341,6 +356,9 @@ extension AppModel {
             }
             let srcParentLower = MenuModelBuilder.normalizedPath(source.deletingLastPathComponent().path).lowercased()
             if isMove && srcParentLower == destLower {
+                if let taskID, urls.count > 1 {
+                    updateBackgroundTaskProgress(taskID, percent: Int(Double(idx + 1) / Double(urls.count) * 100))
+                }
                 continue
             }
             let srcIsSymlink = MenuModelBuilder.isSymbolicLinkEntry(atPath: source.path)
@@ -353,18 +371,71 @@ extension AppModel {
                 isDirectory: srcIsDir,
                 preservePackageExtension: srcIsPkg
             )
-            do {
-                if isMove {
-                    try fm.moveItem(at: source, to: target)
-                } else {
-                    try fm.copyItem(at: source, to: target)
+            if !srcIsSymlink && !Self.isSameVolume(source: source, destination: destination) {
+                // 跨卷拷贝/移动改用可中断 ditto 写入同卷隐藏暂存目录，再原子改名落盘，杜绝半成品与不可取消阻塞
+                let stagingDir = destination.appendingPathComponent(".righty-transfer-\(UUID().uuidString)", isDirectory: true)
+                do {
+                    try fm.createDirectory(at: stagingDir, withIntermediateDirectories: false)
+                } catch {
+                    failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
+                    continue
                 }
-                AppLog.write("\(actionLabel): \(source.path) -> \(target.path)")
-            } catch {
-                AppLog.write("\(actionLabel)失败: \(source.path) \(error.localizedDescription)")
-                failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
+                Shell.registerStagingURL(stagingDir, for: taskID)
+                setBackgroundTaskStagingDir(taskID, url: stagingDir)
+                defer {
+                    setBackgroundTaskStagingDir(taskID, url: nil)
+                    Shell.unregisterStagingURL(stagingDir, for: taskID)
+                    Shell.removePathForcefully(stagingDir)
+                }
+                let stagedTarget = stagingDir.appendingPathComponent(source.lastPathComponent)
+                let res = Shell.run("/usr/bin/ditto", [source.path, stagedTarget.path], timeout: 3600, lang: lang, taskID: taskID)
+                if res.cancelled || Shell.isCancelled(taskID: taskID) {
+                    AppLog.write("\(actionLabel)已取消: \(source.path)")
+                    return false
+                }
+                guard res.status == 0 else {
+                    let output = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    AppLog.write("\(actionLabel)跨卷失败: \(source.path) status=\(res.status) out=\(output)")
+                    failures.append("\(source.lastPathComponent)：\(output.isEmpty ? L10n.t("跨磁盘复制失败", "Cross-volume copy failed", lang: lang) : output)")
+                    continue
+                }
+                if Shell.isCancelled(taskID: taskID) { return false }
+                do {
+                    try fm.moveItem(at: stagedTarget, to: target)
+                    if isMove {
+                        if MenuModelBuilder.isProtectedCriticalPath(source) {
+                            failures.append(L10n.t(
+                                "已复制到目标目录，但「\(source.lastPathComponent)」属于受保护目录，已保留原目录",
+                                "Copied to destination, but \"\(source.lastPathComponent)\" is a protected folder and was kept",
+                                lang: lang
+                            ))
+                        } else {
+                            try fm.removeItem(at: source)
+                        }
+                    }
+                    AppLog.write("\(actionLabel)(跨卷): \(source.path) -> \(target.path)")
+                } catch {
+                    AppLog.write("\(actionLabel)跨卷落盘失败: \(source.path) \(error.localizedDescription)")
+                    failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
+                }
+            } else {
+                do {
+                    if isMove {
+                        try fm.moveItem(at: source, to: target)
+                    } else {
+                        try fm.copyItem(at: source, to: target)
+                    }
+                    AppLog.write("\(actionLabel): \(source.path) -> \(target.path)")
+                } catch {
+                    AppLog.write("\(actionLabel)失败: \(source.path) \(error.localizedDescription)")
+                    failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
+                }
+            }
+            if let taskID, urls.count > 1 {
+                updateBackgroundTaskProgress(taskID, percent: Int(Double(idx + 1) / Double(urls.count) * 100))
             }
         }
+        if Shell.isCancelled(taskID: taskID) { return false }
         if !failures.isEmpty {
             showErrorAlert(title: localizedActionTitle, message: failures.prefix(5).joined(separator: "\n"))
             return false
@@ -400,18 +471,19 @@ extension AppModel {
         let urls = selectedURLs(command)
         guard !urls.isEmpty else { return }
 
-        // 先还原上一次未粘贴就被新剪切覆盖的隐藏文件
-        if let prev = CutClipboardStore.load(), prev.hiddenByCut {
-            let prevExisting = prev.paths.filter { ConfigStore.entryExists(atPath: $0) }
-            if !prevExisting.isEmpty {
-                _ = setHiddenFlag(false, paths: prevExisting)
+        // 先还原上一次未粘贴就被新剪切覆盖的隐藏文件（仅还原由小右键隐藏的子集）
+        if let prev = CutClipboardStore.load() {
+            let prevHidden = prev.effectiveHiddenPaths.filter { ConfigStore.entryExists(atPath: $0) }
+            if !prevHidden.isEmpty {
+                _ = setHiddenFlag(false, paths: prevHidden)
             }
         }
 
         let paths = urls.map(\.path)
         let shouldHide = snapshot.hideFilesWhenCutting
-        if shouldHide {
-            _ = setHiddenFlag(true, paths: paths)
+        let pathsToHide = shouldHide ? paths.filter { !MenuModelBuilder.isHiddenEntry(atPath: $0) } : []
+        if !pathsToHide.isEmpty {
+            _ = setHiddenFlag(true, paths: pathsToHide)
         }
 
         let changeCount: Int = DispatchQueue.main.sync {
@@ -421,8 +493,13 @@ extension AppModel {
             pasteboard.setData(Data(), forType: NSPasteboard.PasteboardType("com.dzwin.righty.cut"))
             return pasteboard.changeCount
         }
-        CutClipboardStore.save(paths: paths, pasteboardChangeCount: changeCount, hiddenByCut: shouldHide)
-        if shouldHide {
+        CutClipboardStore.save(
+            paths: paths,
+            pasteboardChangeCount: changeCount,
+            hiddenByCut: !pathsToHide.isEmpty,
+            hiddenPaths: pathsToHide
+        )
+        if !pathsToHide.isEmpty {
             startCutHiddenMonitorIfNeeded()
         } else {
             stopCutHiddenMonitor()
@@ -432,7 +509,7 @@ extension AppModel {
             systemImage: "scissors",
             snapshot: snapshot
         )
-        AppLog.write("剪切: \(AppLog.summarize(paths: paths)) hide=\(shouldHide) changeCount=\(changeCount)")
+        AppLog.write("剪切: \(AppLog.summarize(paths: paths)) hide=\(!pathsToHide.isEmpty) hiddenCount=\(pathsToHide.count) changeCount=\(changeCount)")
     }
 
     func pasteCutFiles(_ command: PendingCommand, snapshot: RightyConfig) {
@@ -463,11 +540,15 @@ extension AppModel {
         }
 
         let urls = state.paths.map { URL(fileURLWithPath: $0) }
-        if state.hiddenByCut {
-            _ = setHiddenFlag(false, paths: state.paths)
+        let destLower = MenuModelBuilder.normalizedPath(destination.path).lowercased()
+        let allInSameDir = urls.allSatisfy {
+            MenuModelBuilder.normalizedPath($0.deletingLastPathComponent().path).lowercased() == destLower
         }
-        let succeeded = performTransfer(urls: urls, to: destination, isMove: true, snapshot: snapshot)
-        if succeeded {
+        let hiddenToRestore = state.effectiveHiddenPaths
+        if allInSameDir {
+            if !hiddenToRestore.isEmpty {
+                _ = setHiddenFlag(false, paths: hiddenToRestore)
+            }
             CutClipboardStore.clear()
             stopCutHiddenMonitor()
             DispatchQueue.main.async {
@@ -475,15 +556,43 @@ extension AppModel {
                     NSPasteboard.general.clearContents()
                 }
             }
-        } else {
-            // 移动失败时保留剪切状态以便用户改贴到其他目录；原文件已恢复可见，因此同步标记 hiddenByCut = false
-            let remaining = state.paths.filter { ConfigStore.entryExists(atPath: $0) }
-            if remaining.isEmpty {
-                CutClipboardStore.clear()
-            } else {
-                CutClipboardStore.save(paths: remaining, pasteboardChangeCount: changeCount, hiddenByCut: false)
+            showHUD(
+                L10n.t("文件已在当前目录", "Items already in this folder", lang: lang),
+                systemImage: "checkmark.circle",
+                snapshot: snapshot
+            )
+            return
+        }
+
+        let detail = urls.count == 1 ? urls[0].lastPathComponent : L10n.t("\(urls.count) 项", "\(urls.count) items", lang: lang)
+        enqueueHeavyTask(
+            label: L10n.t("正在移动剪切项…", "Moving cut items…", lang: lang),
+            detail: detail,
+            systemImage: "scissors"
+        ) { [weak self] taskID in
+            guard let self else { return }
+            if !hiddenToRestore.isEmpty {
+                _ = self.setHiddenFlag(false, paths: hiddenToRestore)
             }
-            stopCutHiddenMonitor()
+            let succeeded = self.performTransfer(urls: urls, to: destination, isMove: true, snapshot: snapshot, taskID: taskID)
+            if succeeded {
+                CutClipboardStore.clear()
+                self.stopCutHiddenMonitor()
+                DispatchQueue.main.async {
+                    if NSPasteboard.general.changeCount == changeCount {
+                        NSPasteboard.general.clearContents()
+                    }
+                }
+            } else {
+                // 移动失败或中途取消时保留仍在原处的剪切状态，并同步清掉隐藏标记
+                let remaining = state.paths.filter { ConfigStore.entryExists(atPath: $0) }
+                if remaining.isEmpty {
+                    CutClipboardStore.clear()
+                } else {
+                    CutClipboardStore.save(paths: remaining, pasteboardChangeCount: changeCount, hiddenByCut: false, hiddenPaths: [])
+                }
+                self.stopCutHiddenMonitor()
+            }
         }
     }
 
@@ -539,10 +648,16 @@ extension AppModel {
                     return
                 }
             }
-            self.commandQueue.async {
+            let detail = urls.count == 1 ? urls[0].lastPathComponent : L10n.t("\(urls.count) 项", "\(urls.count) items", lang: lang)
+            self.enqueueHeavyTask(
+                label: L10n.t("正在彻底删除…", "Deleting permanently…", lang: lang),
+                detail: detail,
+                systemImage: "trash.fill"
+            ) { taskID in
                 let fm = FileManager.default
                 var failures: [String] = []
-                for url in urls {
+                for (idx, url) in urls.enumerated() {
+                    if Shell.isCancelled(taskID: taskID) { return }
                     do {
                         try fm.removeItem(at: url)
                         AppLog.write("彻底删除: \(url.path)")
@@ -550,7 +665,11 @@ extension AppModel {
                         AppLog.write("彻底删除失败: \(url.path) \(error.localizedDescription)")
                         failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
                     }
+                    if urls.count > 1 {
+                        self.updateBackgroundTaskProgress(taskID, percent: Int(Double(idx + 1) / Double(urls.count) * 100))
+                    }
                 }
+                if Shell.isCancelled(taskID: taskID) { return }
                 if !failures.isEmpty {
                     var message = failures.prefix(5).joined(separator: "\n")
                     if !blocked.isEmpty && !snapshot.confirmPermanentDelete {
@@ -654,7 +773,16 @@ extension AppModel {
             let paths = names
                 .filter { !Self.systemMetadataFileNames.contains($0) }
                 .map { directory.appendingPathComponent($0).path }
-            if hidden && !paths.isEmpty {
+            if paths.isEmpty {
+                showHUD(
+                    L10n.t("当前目录为空", "Folder is Empty", lang: lang),
+                    systemImage: "folder",
+                    style: .warning,
+                    snapshot: snapshot
+                )
+                return
+            }
+            if hidden {
                 var confirmed = false
                 DispatchQueue.main.sync {
                     let alert = NSAlert()
@@ -767,7 +895,7 @@ extension AppModel {
     }
 
     func toggleFileExtensions(_ command: PendingCommand, snapshot: RightyConfig) {
-        let urls = selectedURLs(command).filter { !ToolboxCatalog.isDirectoryURL($0) }
+        let urls = selectedURLs(command).filter { MenuModelBuilder.isFileWithExtensionEntry($0) }
         guard !urls.isEmpty else {
             AppLog.write("隐藏/显示扩展名: 没有选中文件")
             return
@@ -932,7 +1060,8 @@ extension AppModel {
                    size > 0 && size <= 2900,
                    let data = try? Data(contentsOf: resolved),
                    let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !text.isEmpty {
+                   !text.isEmpty,
+                   !text.contains("\0") {
                     alternateContent = text
                 }
             }

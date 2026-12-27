@@ -5,7 +5,39 @@ struct CutClipboardState: Codable, Equatable {
     var paths: [String]
     var pasteboardChangeCount: Int
     var hiddenByCut: Bool
+    var hiddenPaths: [String]? = nil
     var createdAt: TimeInterval = Date().timeIntervalSince1970
+
+    var effectiveHiddenPaths: [String] {
+        hiddenPaths ?? (hiddenByCut ? paths : [])
+    }
+
+    init(
+        paths: [String],
+        pasteboardChangeCount: Int,
+        hiddenByCut: Bool,
+        hiddenPaths: [String]? = nil,
+        createdAt: TimeInterval = Date().timeIntervalSince1970
+    ) {
+        self.paths = paths
+        self.pasteboardChangeCount = pasteboardChangeCount
+        self.hiddenByCut = hiddenByCut
+        self.hiddenPaths = hiddenPaths
+        self.createdAt = createdAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case paths, pasteboardChangeCount, hiddenByCut, hiddenPaths, createdAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        paths = try c.decode([String].self, forKey: .paths)
+        pasteboardChangeCount = try c.decode(Int.self, forKey: .pasteboardChangeCount)
+        hiddenByCut = try c.decodeIfPresent(Bool.self, forKey: .hiddenByCut) ?? false
+        hiddenPaths = try c.decodeIfPresent([String].self, forKey: .hiddenPaths)
+        createdAt = try c.decodeIfPresent(TimeInterval.self, forKey: .createdAt) ?? Date().timeIntervalSince1970
+    }
 }
 
 // 跨进程共享的剪切板状态（主程序写入、访达扩展读取以决定是否展示「粘贴」）
@@ -16,13 +48,14 @@ enum CutClipboardStore {
         ConfigStore.directoryURL.appendingPathComponent("cut_state.json")
     }
 
-    static func save(paths: [String], pasteboardChangeCount: Int, hiddenByCut: Bool) {
+    static func save(paths: [String], pasteboardChangeCount: Int, hiddenByCut: Bool, hiddenPaths: [String]? = nil) {
         lock.lock()
         defer { lock.unlock() }
         let state = CutClipboardState(
             paths: paths,
             pasteboardChangeCount: pasteboardChangeCount,
-            hiddenByCut: hiddenByCut
+            hiddenByCut: hiddenByCut,
+            hiddenPaths: hiddenPaths
         )
         do {
             try FileManager.default.createDirectory(at: ConfigStore.directoryURL, withIntermediateDirectories: true)
@@ -86,8 +119,8 @@ enum CutClipboardStore {
     // 返回当前因剪切被隐藏的路径，退出 App 前用来恢复可见
     static func allHiddenCutPaths() -> [String] {
         guard access(stateFileURL.path, F_OK) == 0 else { return [] }
-        guard let state = load(), state.hiddenByCut else { return [] }
-        return state.paths.filter { ConfigStore.entryExists(atPath: $0) }
+        guard let state = load() else { return [] }
+        return state.effectiveHiddenPaths.filter { ConfigStore.entryExists(atPath: $0) }
     }
 
     // 返回已失效剪切状态对应的原 changeCount 与待恢复的隐藏路径
@@ -100,11 +133,12 @@ enum CutClipboardStore {
         guard state.pasteboardChangeCount != changeCount else {
             return nil
         }
-        if !state.hiddenByCut {
+        let candidates = state.effectiveHiddenPaths
+        if candidates.isEmpty {
             clearIfMatching(pasteboardChangeCount: state.pasteboardChangeCount)
             return nil
         }
-        let existing = state.paths.filter { ConfigStore.entryExists(atPath: $0) }
+        let existing = candidates.filter { ConfigStore.entryExists(atPath: $0) }
         if existing.isEmpty {
             clearIfMatching(pasteboardChangeCount: state.pasteboardChangeCount)
             return nil

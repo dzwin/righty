@@ -190,6 +190,6 @@ extension AppModel {
             let name = String(raw.dropFirst("builtin:".count))
             return Bundle.main.resourceURL?.appendingPathComponent(name)
         }
-        return URL(fileURLWithPath: raw)
+        return URL(fileURLWithPath: MenuModelBuilder.expandTildePath(raw))
     }
 }
