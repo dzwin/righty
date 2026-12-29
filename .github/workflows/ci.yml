@@ -3,9 +3,27 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner label (switch to macos-15-intel if arm64 pool is congested)'
+        required: false
+        default: 'macos-15'
+        type: choice
+        options:
+          - macos-15
+          - macos-15-intel
+          - macos-latest
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -13,7 +31,7 @@ concurrency:
 
 jobs:
   test-and-build:
-    runs-on: macos-latest
+    runs-on: ${{ github.event.inputs.runner || 'macos-15' }}
     timeout-minutes: 20
 
     steps:
