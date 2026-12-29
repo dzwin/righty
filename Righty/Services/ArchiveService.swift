@@ -249,7 +249,8 @@ extension AppModel {
                 continue
             }
             let tempDest = stagingDir.appendingPathComponent("archive.7z")
-            let args = ["a", "-t7z", "-mx=3", "-mmt=on", "-bsp1", "-y", "-spd", "-snl", "-w\(stagingDir.path)", tempDest.path, "--", source.lastPathComponent]
+            let safeName = ToolboxCatalog.safeArchiveOperandName(source.lastPathComponent)
+            let args = ["a", "-t7z", "-mx=3", "-mmt=on", "-bsp1", "-y", "-spd", "-snl", "-w\(stagingDir.path)", tempDest.path, "--", safeName]
             let result = Shell.run(tool, args, workingDirectory: parent, timeout: Self.archiveCommandTimeout, lang: lang, taskID: taskID, onOutputChunk: onChunk)
             if result.cancelled || Shell.isCancelled(taskID: taskID) {
                 finishArchiveStagingDir(stagingDir, taskID: taskID)
@@ -324,7 +325,7 @@ extension AppModel {
             }
             args.append(tempDest.path)
             args.append("--")
-            args.append(contentsOf: urls.map(\.lastPathComponent))
+            args.append(contentsOf: urls.map { ToolboxCatalog.safeArchiveOperandName($0.lastPathComponent) })
 
             let result = Shell.run(tool, args, workingDirectory: parent, timeout: Self.archiveCommandTimeout, lang: lang, taskID: taskID, onOutputChunk: onChunk)
             if result.cancelled || Shell.isCancelled(taskID: taskID) {
@@ -397,11 +398,8 @@ extension AppModel {
             }
             defer { finishArchiveStagingDir(stagingDir, taskID: taskID) }
             let tempDest = stagingDir.appendingPathComponent("archive.tar.gz")
-            // bsdtar 会把以 @ 开头的操作数当成归档合并指令（即使在 -- 之后），前缀 ./ 可安全按普通文件打包
-            let names = urls.map { url -> String in
-                let name = url.lastPathComponent
-                return name.hasPrefix("@") ? "./\(name)" : name
-            }
+            // bsdtar 与 p7zip 即使在 -- 之后也会把以 @ 开头的操作数当成特殊指令，前缀 ./ 可安全按普通文件打包
+            let names = urls.map { ToolboxCatalog.safeArchiveOperandName($0.lastPathComponent) }
             let args = ["-czf", tempDest.path, "-C", parent.path, "--"] + names
             let result = Shell.run("/usr/bin/bsdtar", args, timeout: Self.archiveCommandTimeout, lang: lang, taskID: taskID)
             if result.cancelled || Shell.isCancelled(taskID: taskID) {

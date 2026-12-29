@@ -1762,8 +1762,10 @@ struct RightyCoreTests {
         try expectEqual(try Data(contentsOf: outEncOk.appendingPathComponent("hello.txt")), helloContent, "加密 zip 解压内容应一致")
 
         // 40d. tar.gz（./@ 前缀与 -dash）
+        try expectEqual(ToolboxCatalog.safeArchiveOperandName("@at.txt"), "./@at.txt", "@ 开头文件名应加 ./ 前缀防止被当成控制指令/listfile")
+        try expectEqual(ToolboxCatalog.safeArchiveOperandName("-dash.txt"), "-dash.txt", "非 @ 开头文件名应原样保留")
         let tgz = base.appendingPathComponent("special.tar.gz")
-        let tarPack = Shell.run("/usr/bin/bsdtar", ["-czf", tgz.path, "-C", srcDir.path, "--", "./@at.txt", "-dash.txt"], timeout: 30)
+        let tarPack = Shell.run("/usr/bin/bsdtar", ["-czf", tgz.path, "-C", srcDir.path, "--", ToolboxCatalog.safeArchiveOperandName("@at.txt"), ToolboxCatalog.safeArchiveOperandName("-dash.txt")], timeout: 30)
         try expectEqual(tarPack.status, 0, "tar.gz 打包应成功: \(tarPack.output)")
         let outTar = base.appendingPathComponent("out_tar", isDirectory: true)
         try fm.createDirectory(at: outTar, withIntermediateDirectories: true)
@@ -1792,7 +1794,7 @@ struct RightyCoreTests {
             let plain7z = base.appendingPathComponent("plain.7z")
             var receivedBytes = 0
             let chunkLock = NSLock()
-            let pack7 = Shell.run(sevenZ, ["a", "-t7z", "-mx=3", "-mmt=on", "-bsp1", "-y", "-spd", "-snl", "-w\(stagingDir.path)", plain7z.path, "--", "hello.txt", "-dash.txt", "@at.txt"], workingDirectory: srcDir, timeout: 30) { data in
+            let pack7 = Shell.run(sevenZ, ["a", "-t7z", "-mx=3", "-mmt=on", "-bsp1", "-y", "-spd", "-snl", "-w\(stagingDir.path)", plain7z.path, "--", ToolboxCatalog.safeArchiveOperandName("hello.txt"), ToolboxCatalog.safeArchiveOperandName("-dash.txt"), ToolboxCatalog.safeArchiveOperandName("@at.txt")], workingDirectory: srcDir, timeout: 30) { data in
                 chunkLock.lock()
                 receivedBytes += data.count
                 chunkLock.unlock()
@@ -1804,6 +1806,8 @@ struct RightyCoreTests {
             try expectEqual(Shell.run(sevenZ, ["x", "-bsp1", "-y", "-spd", "-p", "-o\(out7z.path)", plain7z.path], timeout: 30).status, 0, "7zz 解压应成功")
             try ArchiveSecurity.validateExtractedDirectory(out7z, lang: .en)
             try expectEqual(try Data(contentsOf: out7z.appendingPathComponent("hello.txt")), helloContent, "7z hello.txt 内容应一致")
+            try expectEqual(try Data(contentsOf: out7z.appendingPathComponent("-dash.txt")), dashContent, "7z -dash.txt 内容应一致")
+            try expectEqual(try Data(contentsOf: out7z.appendingPathComponent("@at.txt")), atContent, "7z @at.txt 内容应一致")
 
             let enc7z = base.appendingPathComponent("enc.7z")
             let encPack7 = Shell.run(sevenZ, ["a", "-t7z", "-mx=3", "-mmt=on", "-bsp1", "-y", "-spd", "-snl", "-ps3cr3t!@#", "-mhe=on", "-w\(stagingDir.path)", enc7z.path, "--", "hello.txt"], workingDirectory: srcDir, timeout: 30)

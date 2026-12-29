@@ -350,4 +350,9 @@ enum ToolboxCatalog {
     static func isUnsupportedDirectLprFile(_ url: URL) -> Bool {
         nonDirectLprExtensions.contains(url.pathExtension.lowercased())
     }
+
+    /// 避免 bsdtar（@archive 合并）与 p7zip 17.05（@listfile，即使在 `--` 后仍会解析）把以 `@` 开头的文件名误判为控制指令
+    static func safeArchiveOperandName(_ name: String) -> String {
+        name.hasPrefix("@") ? "./\(name)" : name
+    }
 }
