@@ -23,9 +23,61 @@ enum Shell {
         attributes: .concurrent
     )
 
+    private final class StopFlag {
+        private let lock = NSLock()
+        private var stopped = false
+
+        var isStopped: Bool {
+            lock.lock()
+            let v = stopped
+            lock.unlock()
+            return v
+        }
+
+        func set() {
+            lock.lock()
+            stopped = true
+            lock.unlock()
+        }
+    }
+
+    // 用独立锁同步子进程退出状态，避免并发访问非线程安全的 Process.isRunning 以及退出后 PID 复用误杀
+    private final class ManagedProcess {
+        let process: Process
+        private let lock = NSLock()
+        private var exited = false
+
+        init(_ process: Process) {
+            self.process = process
+        }
+
+        var isExited: Bool {
+            lock.lock()
+            let v = exited
+            lock.unlock()
+            return v
+        }
+
+        func markExited() {
+            lock.lock()
+            exited = true
+            lock.unlock()
+        }
+
+        func sendSignalIfRunning(_ signalNumber: Int32) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !exited else { return }
+            let pid = process.processIdentifier
+            if pid > 0 {
+                kill(pid, signalNumber)
+            }
+        }
+    }
+
     private static let maxCapturedBytes = 4 * 1024 * 1024
     private static let registryLock = NSLock()
-    private static var activeProcesses: [UUID: [Process]] = [:]
+    private static var activeProcesses: [UUID: [ManagedProcess]] = [:]
     private static var activeStagingURLs: [UUID: [URL]] = [:]
     private static var cancelledTaskIDs: Set<UUID> = []
 
@@ -60,8 +112,8 @@ enum Shell {
         do {
             try fm.removeItem(at: url)
         } catch {
-            // 压缩包内可能包含 0555/0444 只读目录导致首次删除失败，补写权限后二次清理
-            _ = Shell.run("/bin/chmod", ["-R", "u+rwx", "--", url.path], timeout: 15)
+            // 压缩包内可能包含 0555/0444 只读目录导致首次删除失败，补写权限后二次清理（BSD chmod 要求 -- 在 mode 之前）
+            _ = Shell.run("/bin/chmod", ["-R", "--", "u+rwx", url.path], timeout: 15)
             try? fm.removeItem(at: url)
         }
     }
@@ -111,21 +163,18 @@ enum Shell {
         activeStagingURLs.removeAll()
         registryLock.unlock()
         if !targets.isEmpty {
-            for proc in targets where proc.isRunning {
-                proc.terminate()
+            for proc in targets {
+                proc.sendSignalIfRunning(SIGTERM)
             }
             let deadline = Date().addingTimeInterval(0.25)
             while Date() < deadline {
-                if targets.allSatisfy({ !$0.isRunning }) {
+                if targets.allSatisfy({ $0.isExited }) {
                     break
                 }
                 usleep(20_000)
             }
-            for proc in targets where proc.isRunning {
-                let pid = proc.processIdentifier
-                if pid > 0 {
-                    kill(pid, SIGKILL)
-                }
+            for proc in targets {
+                proc.sendSignalIfRunning(SIGKILL)
             }
         }
         for url in stagingToClean {
@@ -133,35 +182,32 @@ enum Shell {
         }
     }
 
-    private static func terminateProcesses(_ targets: [Process]) {
+    private static func terminateProcesses(_ targets: [ManagedProcess]) {
         guard !targets.isEmpty else { return }
-        for proc in targets where proc.isRunning {
-            proc.terminate()
+        for proc in targets {
+            proc.sendSignalIfRunning(SIGTERM)
         }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.3) {
-            for proc in targets where proc.isRunning {
-                let pid = proc.processIdentifier
-                if pid > 0 {
-                    kill(pid, SIGKILL)
-                }
+            for proc in targets {
+                proc.sendSignalIfRunning(SIGKILL)
             }
         }
     }
 
-    private static func registerProcess(_ process: Process, for key: UUID) {
+    private static func registerProcess(_ managed: ManagedProcess, for key: UUID) {
         registryLock.lock()
-        activeProcesses[key, default: []].append(process)
+        activeProcesses[key, default: []].append(managed)
         let alreadyCancelled = cancelledTaskIDs.contains(key)
         registryLock.unlock()
-        if alreadyCancelled && process.isRunning {
-            terminateProcesses([process])
+        if alreadyCancelled {
+            terminateProcesses([managed])
         }
     }
 
-    private static func unregisterProcess(_ process: Process, for key: UUID) {
+    private static func unregisterProcess(_ managed: ManagedProcess, for key: UUID) {
         registryLock.lock()
         if var list = activeProcesses[key] {
-            list.removeAll { $0 === process }
+            list.removeAll { $0 === managed }
             if list.isEmpty {
                 activeProcesses.removeValue(forKey: key)
             } else {
@@ -212,8 +258,19 @@ enum Shell {
         return nil
     }
 
-    // 用 POSIX read 实时读取管道字节流，避免 FileHandle.read(upToCount:) 攒满 64KB 才回调导致进度卡住
-    static func drainPipe(_ handle: FileHandle, maxBytes: Int = maxCapturedBytes, onChunk: ((Data) -> Void)? = nil) -> Data {
+    // 用 POSIX poll + read 实时读取管道字节流并由读线程唯一负责关闭 fd，彻底避免跨线程 close-while-read 引发的 FD 复用竞态
+    static func drainPipe(
+        _ handle: FileHandle,
+        maxBytes: Int = maxCapturedBytes,
+        shouldStop: (() -> Bool)? = nil,
+        closeOnExit: Bool = false,
+        onChunk: ((Data) -> Void)? = nil
+    ) -> Data {
+        defer {
+            if closeOnExit {
+                try? handle.close()
+            }
+        }
         var collected = Data()
         let fd = handle.fileDescriptor
         guard fd >= 0 else { return collected }
@@ -221,6 +278,19 @@ enum Shell {
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: bufferSize, alignment: 1)
         defer { buffer.deallocate() }
         while true {
+            if let shouldStop {
+                if shouldStop() { break }
+                var pfd = pollfd(fd: fd, events: Int16(POLLIN | POLLHUP), revents: 0)
+                let ready = Darwin.poll(&pfd, 1, 150)
+                if ready == 0 { continue }
+                if ready < 0 {
+                    if errno == EINTR { continue }
+                    break
+                }
+                if (pfd.revents & Int16(POLLNVAL | POLLERR)) != 0 {
+                    break
+                }
+            }
             let n = Darwin.read(fd, buffer, bufferSize)
             if n > 0 {
                 let chunk = Data(bytes: buffer, count: n)
@@ -279,14 +349,17 @@ enum Shell {
             process.standardInput = FileHandle.nullDevice
         }
 
+        let managed = ManagedProcess(process)
         let exitSemaphore = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in
+            managed.markExited()
             exitSemaphore.signal()
         }
 
         do {
             try process.run()
         } catch {
+            managed.markExited()
             try? pipe.fileHandleForReading.close()
             try? pipe.fileHandleForWriting.close()
             if let inPipe {
@@ -297,17 +370,24 @@ enum Shell {
         }
 
         let registryKey = taskID ?? UUID()
-        registerProcess(process, for: registryKey)
-        defer { unregisterProcess(process, for: registryKey) }
+        registerProcess(managed, for: registryKey)
+        defer { unregisterProcess(managed, for: registryKey) }
 
-        // 关闭父进程输出写端并先启动异步读取，避免大 stdin 或大输出互相卡住
+        // 关闭父进程输出写端并先启动异步读取（读端 fd 唯一由读线程持有并关闭）
         try? pipe.fileHandleForWriting.close()
         let readGroup = DispatchGroup()
+        let stopReading = StopFlag()
         let dataLock = NSLock()
         var collectedData = Data()
+        let readHandle = pipe.fileHandleForReading
         readGroup.enter()
         readQueue.async {
-            let chunk = Self.drainPipe(pipe.fileHandleForReading, onChunk: onOutputChunk)
+            let chunk = Self.drainPipe(
+                readHandle,
+                shouldStop: { stopReading.isStopped },
+                closeOnExit: true,
+                onChunk: onOutputChunk
+            )
             dataLock.lock()
             collectedData = chunk
             dataLock.unlock()
@@ -331,6 +411,13 @@ enum Shell {
             return String(decoding: copy, as: UTF8.self)
         }
 
+        func finishReading(graceSeconds: TimeInterval) {
+            if readGroup.wait(timeout: .now() + graceSeconds) == .timedOut {
+                stopReading.set()
+                _ = readGroup.wait(timeout: .now() + 0.6)
+            }
+        }
+
         let waitResult: DispatchTimeoutResult
         if timeout > 0 {
             waitResult = exitSemaphore.wait(timeout: .now() + timeout)
@@ -340,31 +427,24 @@ enum Shell {
         }
 
         if isCancelled(taskID: taskID) {
-            if process.isRunning {
-                let pid = process.processIdentifier
-                process.terminate()
-                if exitSemaphore.wait(timeout: .now() + 0.5) == .timedOut && pid > 0 {
-                    kill(pid, SIGKILL)
+            if !managed.isExited {
+                managed.sendSignalIfRunning(SIGTERM)
+                if exitSemaphore.wait(timeout: .now() + 0.5) == .timedOut {
+                    managed.sendSignalIfRunning(SIGKILL)
                     _ = exitSemaphore.wait(timeout: .now() + 0.5)
                 }
             }
-            _ = readGroup.wait(timeout: .now() + 1.0)
-            try? pipe.fileHandleForReading.close()
+            finishReading(graceSeconds: 0.5)
             return ShellResult(output: snapshotOutput(), status: -3, timedOut: false, cancelled: true)
         }
 
         if waitResult == .timedOut {
-            let pid = process.processIdentifier
-            process.terminate()
-            if exitSemaphore.wait(timeout: .now() + 0.5) == .timedOut && pid > 0 {
-                kill(pid, SIGKILL)
+            managed.sendSignalIfRunning(SIGTERM)
+            if exitSemaphore.wait(timeout: .now() + 0.5) == .timedOut {
+                managed.sendSignalIfRunning(SIGKILL)
                 _ = exitSemaphore.wait(timeout: .now() + 0.5)
             }
-            if readGroup.wait(timeout: .now() + 1.0) == .timedOut {
-                try? pipe.fileHandleForReading.close()
-            } else {
-                try? pipe.fileHandleForReading.close()
-            }
+            finishReading(graceSeconds: 0.5)
             let partial = snapshotOutput()
             return ShellResult(
                 output: partial.isEmpty
@@ -375,8 +455,7 @@ enum Shell {
             )
         }
 
-        _ = readGroup.wait(timeout: .now() + 2.0)
-        try? pipe.fileHandleForReading.close()
+        finishReading(graceSeconds: 2.0)
         if isCancelled(taskID: taskID) {
             return ShellResult(output: snapshotOutput(), status: -3, timedOut: false, cancelled: true)
         }
@@ -426,14 +505,17 @@ enum Shell {
         let errPipe = Pipe()
         process.standardError = errPipe
 
+        let managed = ManagedProcess(process)
         let exitSemaphore = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in
+            managed.markExited()
             exitSemaphore.signal()
         }
 
         do {
             try process.run()
         } catch {
+            managed.markExited()
             try? outHandle.close()
             try? errPipe.fileHandleForReading.close()
             try? errPipe.fileHandleForWriting.close()
@@ -442,19 +524,25 @@ enum Shell {
         }
 
         let registryKey = taskID ?? UUID()
-        registerProcess(process, for: registryKey)
-        defer { unregisterProcess(process, for: registryKey) }
+        registerProcess(managed, for: registryKey)
+        defer { unregisterProcess(managed, for: registryKey) }
 
-        // 子进程已继承 fd，立即关闭父进程侧写端
+        // 子进程已继承 fd，立即关闭父进程侧写端（stderr 读端唯一由读线程持有并关闭）
         try? outHandle.close()
         try? errPipe.fileHandleForWriting.close()
 
         let errLock = NSLock()
         var errData = Data()
         let readGroup = DispatchGroup()
+        let stopReading = StopFlag()
+        let errReadHandle = errPipe.fileHandleForReading
         readGroup.enter()
         readQueue.async {
-            let chunk = Self.drainPipe(errPipe.fileHandleForReading)
+            let chunk = Self.drainPipe(
+                errReadHandle,
+                shouldStop: { stopReading.isStopped },
+                closeOnExit: true
+            )
             errLock.lock()
             errData = chunk
             errLock.unlock()
@@ -468,6 +556,13 @@ enum Shell {
             return String(decoding: copy, as: UTF8.self)
         }
 
+        func finishReading(graceSeconds: TimeInterval) {
+            if readGroup.wait(timeout: .now() + graceSeconds) == .timedOut {
+                stopReading.set()
+                _ = readGroup.wait(timeout: .now() + 0.6)
+            }
+        }
+
         let waitResult: DispatchTimeoutResult
         if timeout > 0 {
             waitResult = exitSemaphore.wait(timeout: .now() + timeout)
@@ -477,29 +572,25 @@ enum Shell {
         }
 
         if isCancelled(taskID: taskID) {
-            if process.isRunning {
-                let pid = process.processIdentifier
-                process.terminate()
-                if exitSemaphore.wait(timeout: .now() + 0.5) == .timedOut && pid > 0 {
-                    kill(pid, SIGKILL)
+            if !managed.isExited {
+                managed.sendSignalIfRunning(SIGTERM)
+                if exitSemaphore.wait(timeout: .now() + 0.5) == .timedOut {
+                    managed.sendSignalIfRunning(SIGKILL)
                     _ = exitSemaphore.wait(timeout: .now() + 0.5)
                 }
             }
-            _ = readGroup.wait(timeout: .now() + 1.0)
-            try? errPipe.fileHandleForReading.close()
+            finishReading(graceSeconds: 0.5)
             try? fm.removeItem(at: outputFile)
             return ShellResult(output: snapshotError(), status: -3, timedOut: false, cancelled: true)
         }
 
         if waitResult == .timedOut {
-            let pid = process.processIdentifier
-            process.terminate()
-            if exitSemaphore.wait(timeout: .now() + 1.5) == .timedOut && pid > 0 {
-                kill(pid, SIGKILL)
+            managed.sendSignalIfRunning(SIGTERM)
+            if exitSemaphore.wait(timeout: .now() + 1.5) == .timedOut {
+                managed.sendSignalIfRunning(SIGKILL)
                 _ = exitSemaphore.wait(timeout: .now() + 1.0)
             }
-            _ = readGroup.wait(timeout: .now() + 1.0)
-            try? errPipe.fileHandleForReading.close()
+            finishReading(graceSeconds: 0.5)
             try? fm.removeItem(at: outputFile)
             let partial = snapshotError()
             return ShellResult(
@@ -511,8 +602,7 @@ enum Shell {
             )
         }
 
-        _ = readGroup.wait(timeout: .now() + 2.0)
-        try? errPipe.fileHandleForReading.close()
+        finishReading(graceSeconds: 2.0)
         if isCancelled(taskID: taskID) {
             try? fm.removeItem(at: outputFile)
             return ShellResult(output: snapshotError(), status: -3, timedOut: false, cancelled: true)

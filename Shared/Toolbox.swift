@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -283,5 +284,70 @@ enum ToolboxCatalog {
             return URL(fileURLWithPath: path)
         }
         return nil
+    }
+
+    // MARK: - 外部 CLI 引擎检测（使用 stat 检查常规文件与可执行位，在沙盒访达扩展内也可准确生效）
+
+    private static func isExecutableBinary(atPath path: String) -> Bool {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return false }
+        return (st.st_mode & S_IFMT) == S_IFREG && (st.st_mode & 0o111) != 0
+    }
+
+    static func find7zTool() -> String? {
+        var candidates: [String] = []
+        if Bundle.main.bundleURL.pathExtension.lowercased() == "appex" {
+            // RightyExt.appex -> PlugIns -> Contents -> Resources/bin/7zz
+            let hostBundled = Bundle.main.bundleURL
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("Resources/bin/7zz").path
+            candidates.append(hostBundled)
+        }
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("bin/7zz").path {
+            candidates.append(bundled)
+        }
+        candidates += [
+            "/opt/homebrew/bin/7zz",
+            "/opt/homebrew/bin/7z",
+            "/usr/local/bin/7zz",
+            "/usr/local/bin/7z",
+            "/opt/homebrew/bin/7za",
+            "/usr/local/bin/7za",
+        ]
+        return candidates.first { isExecutableBinary(atPath: $0) }
+    }
+
+    static func findCWEBPTool() -> String? {
+        let candidates = ["/opt/homebrew/bin/cwebp", "/usr/local/bin/cwebp"]
+        return candidates.first { isExecutableBinary(atPath: $0) }
+    }
+
+    static func findXZTool() -> String? {
+        let candidates = [
+            "/opt/homebrew/bin/xz",
+            "/usr/local/bin/xz",
+            "/usr/bin/xz",
+        ]
+        return candidates.first { isExecutableBinary(atPath: $0) }
+    }
+
+    static let keysRequiring7z: Set<String> = [
+        "compress7z", "compress7zDelete", "compressSeparate7z",
+    ]
+
+    static let keysRequiringCWEBP: Set<String> = [
+        "convertWebP",
+    ]
+
+    // CUPS /usr/bin/lpr 无法直接排版渲染的富文本/办公套件格式（直接发 lpr 会输出 ZIP 源码或乱码）
+    static let nonDirectLprExtensions: Set<String> = [
+        "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+        "odt", "ods", "odp", "pages", "numbers", "key",
+        "rtf", "rtfd", "epub", "mobi",
+    ]
+
+    static func isUnsupportedDirectLprFile(_ url: URL) -> Bool {
+        nonDirectLprExtensions.contains(url.pathExtension.lowercased())
     }
 }

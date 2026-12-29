@@ -576,22 +576,27 @@ extension AppModel {
             }
             let succeeded = self.performTransfer(urls: urls, to: destination, isMove: true, snapshot: snapshot, taskID: taskID)
             if succeeded {
-                CutClipboardStore.clear()
-                self.stopCutHiddenMonitor()
+                CutClipboardStore.clearIfMatching(pasteboardChangeCount: changeCount)
+                if CutClipboardStore.allHiddenCutPaths().isEmpty {
+                    self.stopCutHiddenMonitor()
+                }
                 DispatchQueue.main.async {
                     if NSPasteboard.general.changeCount == changeCount {
                         NSPasteboard.general.clearContents()
                     }
                 }
             } else {
-                // 移动失败或中途取消时保留仍在原处的剪切状态，并同步清掉隐藏标记
+                // 移动失败或中途取消时，仅当剪贴板状态仍属本次剪切才回写，绝不覆盖用户并发发起的新剪切
                 let remaining = state.paths.filter { ConfigStore.entryExists(atPath: $0) }
-                if remaining.isEmpty {
-                    CutClipboardStore.clear()
-                } else {
-                    CutClipboardStore.save(paths: remaining, pasteboardChangeCount: changeCount, hiddenByCut: false, hiddenPaths: [])
+                CutClipboardStore.updateIfMatching(
+                    pasteboardChangeCount: changeCount,
+                    paths: remaining,
+                    hiddenByCut: false,
+                    hiddenPaths: []
+                )
+                if CutClipboardStore.allHiddenCutPaths().isEmpty {
+                    self.stopCutHiddenMonitor()
                 }
-                self.stopCutHiddenMonitor()
             }
         }
     }
@@ -704,7 +709,8 @@ extension AppModel {
         var failures: [String] = []
         for (idx, url) in urls.enumerated() {
             if Shell.isCancelled(taskID: taskID) { return }
-            let result = Shell.run("/bin/chmod", ["-R", "u+w", "--", url.path], timeout: 60, lang: lang, taskID: taskID)
+            // BSD chmod 要求 -- 放在 mode (u+w) 之前，否则会把 -- 当作文件名报错
+            let result = Shell.run("/bin/chmod", ["-R", "--", "u+w", url.path], timeout: 60, lang: lang, taskID: taskID)
             if result.cancelled || Shell.isCancelled(taskID: taskID) { return }
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.write("授予写权限: \(url.path) status=\(result.status) out=\(output)")
@@ -783,8 +789,8 @@ extension AppModel {
                 return
             }
             if hidden {
-                var confirmed = false
-                DispatchQueue.main.sync {
+                // 异步弹窗确认，避免在串行 commandQueue 上调用 main.sync 阻塞全部轻量右键操作
+                DispatchQueue.main.async {
                     let alert = NSAlert()
                     self.applyAppearance(to: alert, mode: snapshot.appearance)
                     alert.alertStyle = .warning
@@ -802,24 +808,32 @@ extension AppModel {
                     alert.addButton(withTitle: L10n.t("取消", "Cancel", lang: lang))
                     if let first = alert.buttons.first { first.hasDestructiveAction = true }
                     NSApp.activate(ignoringOtherApps: true)
-                    confirmed = alert.runModal() == .alertFirstButtonReturn
+                    guard alert.runModal() == .alertFirstButtonReturn else { return }
+                    self.commandQueue.async {
+                        self.applySetAllHidden(true, paths: paths, directory: directory, snapshot: snapshot)
+                    }
                 }
-                guard confirmed else { return }
+                return
             }
-            let errors = setHiddenFlag(hidden, paths: paths, lang: lang)
-            AppLog.write("\(hidden ? "隐藏" : "取消隐藏")所有文件: dir=\(directory.path) count=\(paths.count)")
-            if !errors.isEmpty {
-                showErrorAlert(title: L10n.t("\(hidden ? "隐藏" : "取消隐藏")部分项目失败", "Some Items Failed", lang: lang), message: errors.prefix(3).joined(separator: "\n"))
-            } else {
-                playCompletionSoundIfEnabled(snapshot: snapshot)
-                let msg = hidden
-                    ? L10n.t("已隐藏目录中 \(paths.count) 项", "Hidden \(paths.count) item(s)", lang: lang)
-                    : L10n.t("已取消隐藏 \(paths.count) 项", "Unhidden \(paths.count) item(s)", lang: lang)
-                showHUD(msg, systemImage: hidden ? "eye.slash.fill" : "eye.fill", snapshot: snapshot)
-            }
+            applySetAllHidden(false, paths: paths, directory: directory, snapshot: snapshot)
         } catch {
             AppLog.write("\(hidden ? "隐藏" : "取消隐藏")所有文件失败: \(directory.path) \(error.localizedDescription)")
             showErrorAlert(title: L10n.t("\(hidden ? "隐藏" : "取消隐藏")失败", hidden ? "Hide Failed" : "Unhide Failed", lang: lang), message: error.localizedDescription)
+        }
+    }
+
+    private func applySetAllHidden(_ hidden: Bool, paths: [String], directory: URL, snapshot: RightyConfig) {
+        let lang = snapshot.language
+        let errors = setHiddenFlag(hidden, paths: paths, lang: lang)
+        AppLog.write("\(hidden ? "隐藏" : "取消隐藏")所有文件: dir=\(directory.path) count=\(paths.count)")
+        if !errors.isEmpty {
+            showErrorAlert(title: L10n.t("\(hidden ? "隐藏" : "取消隐藏")部分项目失败", "Some Items Failed", lang: lang), message: errors.prefix(3).joined(separator: "\n"))
+        } else {
+            playCompletionSoundIfEnabled(snapshot: snapshot)
+            let msg = hidden
+                ? L10n.t("已隐藏目录中 \(paths.count) 项", "Hidden \(paths.count) item(s)", lang: lang)
+                : L10n.t("已取消隐藏 \(paths.count) 项", "Unhidden \(paths.count) item(s)", lang: lang)
+            showHUD(msg, systemImage: hidden ? "eye.slash.fill" : "eye.fill", snapshot: snapshot)
         }
     }
 
@@ -960,21 +974,85 @@ extension AppModel {
     }
 
     func printSelectedFiles(_ command: PendingCommand, snapshot: RightyConfig) {
-        let files = selectedURLs(command).filter { !ToolboxCatalog.isDirectoryURL($0) }
+        let lang = snapshot.language
+        let files = selectedURLs(command).filter { MenuModelBuilder.isPrintableFileEntry($0) }
         guard !files.isEmpty else {
             AppLog.write("打印文件: 没有选中可打印的文件")
-            showErrorAlert(title: L10n.t("无法打印", "Cannot Print", lang: snapshot.language), message: L10n.t("请选择文件后再执行打印操作。", "Select one or more files before printing.", lang: snapshot.language))
+            showErrorAlert(title: L10n.t("无法打印", "Cannot Print", lang: lang), message: L10n.t("请选择文件后再执行打印操作。", "Select one or more files before printing.", lang: lang))
             return
         }
-        // 使用 -- 分隔选项与文件路径，避免以 - 开头的文件名被误判为参数
-        let result = Shell.run("/usr/bin/lpr", ["--"] + files.map(\.path), timeout: 30)
-        let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        AppLog.write("打印文件: \(AppLog.summarize(paths: files.map(\.path))) status=\(result.status) out=\(output)")
-        if result.status != 0 {
-            showErrorAlert(title: L10n.t("打印失败", "Print Failed", lang: snapshot.language), message: output.isEmpty ? L10n.t("请检查系统设置中是否已配置默认打印机。", "Check that a default printer is configured in System Settings.", lang: snapshot.language) : output)
-        } else {
-            playCompletionSoundIfEnabled(snapshot: snapshot)
-            showHUD(L10n.t("已发送到打印机", "Sent to Printer", lang: snapshot.language), systemImage: "printer.fill", snapshot: snapshot)
+
+        let unsupported = files.filter { ToolboxCatalog.isUnsupportedDirectLprFile($0) }
+        let directFiles = files.filter { !ToolboxCatalog.isUnsupportedDirectLprFile($0) }
+
+        DispatchQueue.main.async {
+            if directFiles.isEmpty {
+                let alert = NSAlert()
+                self.applyAppearance(to: alert, mode: snapshot.appearance)
+                alert.alertStyle = .informational
+                alert.messageText = L10n.t("此类文档暂不支持直接静默打印", "Direct Silent Printing Unavailable", lang: lang)
+                let names = unsupported.prefix(5).map(\.lastPathComponent).joined(separator: "\n")
+                let more = unsupported.count > 5 ? "\n…" : ""
+                alert.informativeText = L10n.t(
+                    "系统命令行打印（lpr）仅支持 PDF、图片和纯文本。直接打印 Word / Excel / PPT / Pages 等富文本文档可能导致输出乱码。\n\n\(names)\(more)\n\n是否改用默认应用打开后按 ⌘P 打印？",
+                    "System lpr only renders PDF, images, and plain text directly. Sending Office/iWork documents directly can print raw garbage.\n\n\(names)\(more)\n\nOpen with the default app to print via ⌘P instead?",
+                    lang: lang
+                )
+                alert.addButton(withTitle: L10n.t("用默认应用打开", "Open in Default App", lang: lang))
+                alert.addButton(withTitle: L10n.t("取消", "Cancel", lang: lang))
+                NSApp.activate(ignoringOtherApps: true)
+                if alert.runModal() == .alertFirstButtonReturn {
+                    for file in unsupported {
+                        NSWorkspace.shared.open(file)
+                    }
+                }
+                return
+            }
+
+            let alert = NSAlert()
+            self.applyAppearance(to: alert, mode: snapshot.appearance)
+            alert.alertStyle = .informational
+            alert.messageText = L10n.t(
+                "确认打印 \(directFiles.count) 个文件？",
+                "Print \(directFiles.count) file(s)?",
+                lang: lang
+            )
+            var detail = directFiles.prefix(5).map(\.lastPathComponent).joined(separator: "\n")
+            if directFiles.count > 5 { detail += "\n…" }
+            if !unsupported.isEmpty {
+                let skippedNames = unsupported.prefix(3).map(\.lastPathComponent).joined(separator: L10n.t("、", ", ", lang: lang))
+                detail += L10n.t(
+                    "\n\n已自动跳过不支持直接静默打印的办公文档：\(skippedNames)",
+                    "\n\nSkipped Office/rich document(s) that require app printing: \(skippedNames)",
+                    lang: lang
+                )
+            }
+            alert.informativeText = detail + L10n.t(
+                "\n\n将立即发送到系统默认打印机。",
+                "\n\nFiles will be sent immediately to your default printer.",
+                lang: lang
+            )
+            alert.addButton(withTitle: L10n.t("立即打印", "Print", lang: lang))
+            alert.addButton(withTitle: L10n.t("取消", "Cancel", lang: lang))
+            NSApp.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertFirstButtonReturn else {
+                AppLog.writeAsync("打印文件: 用户取消")
+                return
+            }
+
+            self.commandQueue.async {
+                // macOS CUPS lpr 不支持 -- 选项；传入规范化的绝对路径（均以 / 开头，不会误判为选项）
+                let absolutePaths = directFiles.map { $0.standardizedFileURL.path }.filter { $0.hasPrefix("/") }
+                let result = Shell.run("/usr/bin/lpr", absolutePaths, timeout: 30, lang: lang)
+                let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                AppLog.write("打印文件: \(AppLog.summarize(paths: directFiles.map(\.path))) status=\(result.status) out=\(output)")
+                if result.status != 0 {
+                    self.showErrorAlert(title: L10n.t("打印失败", "Print Failed", lang: lang), message: output.isEmpty ? L10n.t("请检查系统设置中是否已配置默认打印机。", "Check that a default printer is configured in System Settings.", lang: lang) : output)
+                } else {
+                    self.playCompletionSoundIfEnabled(snapshot: snapshot)
+                    self.showHUD(L10n.t("已发送到打印机", "Sent to Printer", lang: lang), systemImage: "printer.fill", snapshot: snapshot)
+                }
+            }
         }
     }
 

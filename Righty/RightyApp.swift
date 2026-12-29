@@ -202,13 +202,23 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
 
     // MARK: - 主窗口管理
 
+    private func initialSectionFromArguments() -> SidebarSection {
+        let args = ProcessInfo.processInfo.arguments
+        if let idx = args.firstIndex(of: "--section"),
+           idx + 1 < args.count,
+           let parsed = SidebarSection(rawValue: args[idx + 1]) {
+            return parsed
+        }
+        return .general
+    }
+
     private func ensureMainWindow() -> NSWindow {
         if let existing = mainWindow {
             return existing
         }
 
         let hostingController = NSHostingController(
-            rootView: ContentView().environmentObject(model)
+            rootView: ContentView(initialSection: initialSectionFromArguments()).environmentObject(model)
         )
         hostingController.sizingOptions = []
 

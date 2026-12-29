@@ -231,6 +231,20 @@ struct NewFileType: Codable, Identifiable, Hashable {
         Self.normalizeExt(ext)
     }
 
+    static func builtinTemplatePath(forExt rawExt: String) -> String? {
+        switch normalizeExt(rawExt).lowercased() {
+        case "rtf": return "builtin:Blank.rtf"
+        case "docx": return "builtin:Blank.docx"
+        case "xlsx": return "builtin:Blank.xlsx"
+        case "pptx": return "builtin:Blank.pptx"
+        default: return nil
+        }
+    }
+
+    var builtinTemplatePath: String? {
+        Self.builtinTemplatePath(forExt: ext)
+    }
+
     static func normalizeExt(_ raw: String) -> String {
         var cleaned = raw
             .replacingOccurrences(of: "/", with: "")
@@ -270,6 +284,7 @@ struct RightyConfig: Codable, Equatable {
     var enableMoveToMenu: Bool
     var copyToDirs: [CommonDir]
     var moveToDirs: [CommonDir]
+    var syncSendToWithCommonDirs: Bool
     var enableFileIconMenu: Bool
     var folderIcons: [FolderIconItem]
     var customOpenApps: [CustomOpenApp]
@@ -316,6 +331,7 @@ struct RightyConfig: Codable, Equatable {
         enableMoveToMenu: Bool = true,
         copyToDirs: [CommonDir]? = nil,
         moveToDirs: [CommonDir]? = nil,
+        syncSendToWithCommonDirs: Bool = false,
         enableFileIconMenu: Bool = true,
         folderIcons: [FolderIconItem] = BuiltinFolderIcons.defaultItems,
         customOpenApps: [CustomOpenApp] = [],
@@ -345,6 +361,7 @@ struct RightyConfig: Codable, Equatable {
         self.enableMoveToMenu = enableMoveToMenu
         self.copyToDirs = copyToDirs ?? Self.defaultSendToDirs()
         self.moveToDirs = moveToDirs ?? Self.defaultSendToDirs()
+        self.syncSendToWithCommonDirs = syncSendToWithCommonDirs
         self.enableFileIconMenu = enableFileIconMenu
         self.folderIcons = folderIcons
         self.customOpenApps = customOpenApps
@@ -376,7 +393,7 @@ struct RightyConfig: Codable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case commonDirs, newFileTypes, toolboxItems, showMenuIcons, autoOpenCreatedFile
         case showCommonDirectoryMenu, confirmPermanentDelete, builtinTypesVersion
-        case enableCopyToMenu, enableMoveToMenu, copyToDirs, moveToDirs
+        case enableCopyToMenu, enableMoveToMenu, copyToDirs, moveToDirs, syncSendToWithCommonDirs
         case enableFileIconMenu, folderIcons, customOpenApps, menuGrouping, hideFilesWhenCutting
         case autoRenameCreatedFile, showMenuBarIcon, diskScope, blacklistedDirs
         case terminalOpenModes, copyRealPath, enableSoundFeedback, showActionHUD, cloudMenu, appearance, language
@@ -396,6 +413,7 @@ struct RightyConfig: Codable, Equatable {
         enableMoveToMenu = (try? container.decodeIfPresent(Bool.self, forKey: .enableMoveToMenu)) ?? true
         copyToDirs = (try? container.decodeIfPresent([CommonDir].self, forKey: .copyToDirs)) ?? Self.defaultSendToDirs()
         moveToDirs = (try? container.decodeIfPresent([CommonDir].self, forKey: .moveToDirs)) ?? Self.defaultSendToDirs()
+        syncSendToWithCommonDirs = (try? container.decodeIfPresent(Bool.self, forKey: .syncSendToWithCommonDirs)) ?? false
         enableFileIconMenu = (try? container.decodeIfPresent(Bool.self, forKey: .enableFileIconMenu)) ?? true
         folderIcons = (try? container.decodeIfPresent([FolderIconItem].self, forKey: .folderIcons)) ?? BuiltinFolderIcons.defaultItems
         customOpenApps = (try? container.decodeIfPresent([CustomOpenApp].self, forKey: .customOpenApps)) ?? []
@@ -428,6 +446,7 @@ struct RightyConfig: Codable, Equatable {
         try container.encode(enableMoveToMenu, forKey: .enableMoveToMenu)
         try container.encode(copyToDirs, forKey: .copyToDirs)
         try container.encode(moveToDirs, forKey: .moveToDirs)
+        try container.encode(syncSendToWithCommonDirs, forKey: .syncSendToWithCommonDirs)
         try container.encode(enableFileIconMenu, forKey: .enableFileIconMenu)
         try container.encode(folderIcons, forKey: .folderIcons)
         try container.encode(customOpenApps, forKey: .customOpenApps)
@@ -681,7 +700,7 @@ enum ConfigStore {
         let knownKeys: Set<String> = [
             "commonDirs", "newFileTypes", "toolboxItems", "showMenuIcons", "autoOpenCreatedFile",
             "showCommonDirectoryMenu", "confirmPermanentDelete", "builtinTypesVersion",
-            "enableCopyToMenu", "enableMoveToMenu", "copyToDirs", "moveToDirs",
+            "enableCopyToMenu", "enableMoveToMenu", "copyToDirs", "moveToDirs", "syncSendToWithCommonDirs",
             "enableFileIconMenu", "folderIcons", "customOpenApps", "menuGrouping", "hideFilesWhenCutting",
             "autoRenameCreatedFile", "showMenuBarIcon", "diskScope", "blacklistedDirs",
             "terminalOpenModes", "copyRealPath", "enableSoundFeedback", "showActionHUD",

@@ -29,7 +29,10 @@ enum UpdateChecker {
             } else if let data, let release = try? JSONDecoder().decode(GitHubRelease.self, from: data) {
                 let latestTag = release.tag_name.trimmingCharacters(in: .whitespacesAndNewlines)
                 if VersionCompare.compare(currentVersion, latestTag) == .orderedAscending {
-                    result = .updateAvailable(version: latestTag, url: release.html_url)
+                    result = .updateAvailable(
+                        version: latestTag,
+                        url: VersionCompare.sanitizedReleaseURL(release.html_url)
+                    )
                 } else {
                     result = .upToDate(version: currentVersion)
                 }

@@ -55,7 +55,8 @@ struct SidebarView: View {
                         SidebarNavRow(
                             item: item,
                             selected: section == item,
-                            badgeCount: badgeCount(for: item)
+                            badgeCount: badgeCount(for: item),
+                            badgeHelp: badgeHelp(for: item)
                         ) {
                             NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
                             withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
@@ -111,46 +112,61 @@ struct SidebarView: View {
         }
     }
 
+    private func badgeHelp(for item: SidebarSection) -> String? {
+        guard let count = badgeCount(for: item) else { return nil }
+        let lang = model.config.language
+        switch item {
+        case .newFiles:
+            return L10n.t("已启用 \(count) 种新建文件类型", "\(count) file types enabled", lang: lang)
+        case .toolbox:
+            return L10n.t("已启用 \(count) 项工具箱功能", "\(count) toolbox items enabled", lang: lang)
+        case .fileIcons:
+            return L10n.t("已启用 \(count) 款文件夹图标", "\(count) folder icons enabled", lang: lang)
+        default:
+            return nil
+        }
+    }
+
     private var extensionDock: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let lang = model.config.language
+        let isHealthy = model.extensionEnabled && !model.extensionNeedsRestart
+        let statusTint = isHealthy ? UI.green : UI.orange
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Circle()
-                    .fill(model.extensionEnabled ? UI.green : UI.orange)
+                    .fill(statusTint)
                     .frame(width: 8, height: 8)
-                    .shadow(color: (model.extensionEnabled ? UI.green : UI.orange).opacity(0.65), radius: 4)
+                    .shadow(color: statusTint.opacity(0.65), radius: 4)
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(L10n.t("访达扩展", "Finder Extension", lang: model.config.language))
+                    Text(L10n.t("访达扩展", "Finder Extension", lang: lang))
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(UI.text)
                     Text(model.extensionState)
                         .font(.system(size: 10.5))
-                        .foregroundStyle(model.extensionEnabled ? UI.green : UI.orange)
+                        .foregroundStyle(statusTint)
                 }
 
                 Spacer(minLength: 4)
-
-                Button {
-                    model.restartFinder()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(UI.text)
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(UI.glassCardElevated))
-                        .overlay(Circle().strokeBorder(UI.glassStrokeBottom, lineWidth: 0.7))
-                }
-                .buttonStyle(.plain)
-                .disabled(model.isExtensionBusy)
-                .opacity(model.isExtensionBusy ? 0.45 : 1)
-                .help(L10n.t("重启访达以刷新右键菜单", "Restart Finder to refresh menu", lang: model.config.language))
             }
 
             if !model.extensionEnabled {
-                GlassButton(title: L10n.t("立即启用扩展", "Enable Extension", lang: model.config.language), systemImage: "bolt.fill", role: .primary, disabled: model.isExtensionBusy) {
+                GlassButton(title: L10n.t("启用并重启访达", "Enable & Restart", lang: lang), systemImage: "bolt.fill", role: .primary, disabled: model.isExtensionBusy, fullWidth: true) {
                     model.enableExtension()
                 }
-                .frame(maxWidth: .infinity)
+            } else {
+                GlassButton(
+                    title: model.extensionNeedsRestart
+                        ? L10n.t("重启访达以生效", "Restart Finder", lang: lang)
+                        : L10n.t("重启访达", "Restart Finder", lang: lang),
+                    systemImage: "arrow.clockwise",
+                    role: model.extensionNeedsRestart ? .primary : .normal,
+                    disabled: model.isExtensionBusy,
+                    fullWidth: true
+                ) {
+                    model.restartFinder()
+                }
+                .help(L10n.t("重启访达以刷新右键菜单", "Restart Finder to refresh menu", lang: lang))
             }
         }
         .padding(11)
@@ -163,6 +179,7 @@ private struct SidebarNavRow: View {
     let item: SidebarSection
     let selected: Bool
     let badgeCount: Int?
+    let badgeHelp: String?
     let action: () -> Void
     @State private var hovering = false
 
@@ -191,6 +208,7 @@ private struct SidebarNavRow: View {
                         .background(
                             Capsule().fill(selected ? UI.accent.opacity(0.14) : UI.glassInputFill.opacity(0.75))
                         )
+                        .help(badgeHelp ?? "")
                 }
             }
             .padding(.horizontal, 10)

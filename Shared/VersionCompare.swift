@@ -29,4 +29,18 @@ enum VersionCompare {
         }
         return .orderedSame
     }
+
+    static let fallbackReleasePageURL = "https://github.com/dzwin/righty/releases"
+
+    // 仅允许跳转到官方 HTTPS GitHub 仓库页面，拦截 file:// / smb:// 等恶意 Scheme 注入
+    static func sanitizedReleaseURL(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = URL(string: trimmed),
+              parsed.scheme?.lowercased() == "https",
+              parsed.host?.lowercased() == "github.com",
+              parsed.path.lowercased().hasPrefix("/dzwin/righty/") else {
+            return fallbackReleasePageURL
+        }
+        return parsed.absoluteString
+    }
 }

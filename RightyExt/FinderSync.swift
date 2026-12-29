@@ -46,6 +46,8 @@ final class FinderSync: FIFinderSync {
     private var appURLCache: [String: (url: URL?, ts: TimeInterval)] = [:]
     private var appIconCache: [String: NSImage] = [:]
     private var customAppExistsCache: [String: (exists: Bool, ts: TimeInterval)] = [:]
+    private var has7zCache: (available: Bool, ts: TimeInterval)?
+    private var hasCWEBPCache: (available: Bool, ts: TimeInterval)?
     private let dynamicCacheTTL: TimeInterval = 30
     private let maxCacheEntries = 256
 
@@ -140,12 +142,15 @@ final class FinderSync: FIFinderSync {
             ))
             var folderPaths: [String] = []
             var seenFolderPaths = Set<String>()
-            for dir in config.commonDirs + config.copyToDirs + config.moveToDirs {
+            let sendDirs = MenuModelBuilder.effectiveCopyToDirs(for: config) + MenuModelBuilder.effectiveMoveToDirs(for: config)
+            for dir in config.commonDirs + sendDirs {
                 let expanded = MenuModelBuilder.expandTildePath(dir.path)
                 if !expanded.isEmpty && seenFolderPaths.insert(expanded).inserted {
                     folderPaths.append(expanded)
                 }
             }
+            _ = self.cachedHas7zTool()
+            _ = self.cachedHasCWEBPTool()
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 _ = self.genericDocumentIcon()
@@ -181,6 +186,8 @@ final class FinderSync: FIFinderSync {
         customAppExistsCache.removeAll()
         appIconCache.removeAll()
         folderIconCache.removeAll()
+        has7zCache = nil
+        hasCWEBPCache = nil
         cacheLock.unlock()
     }
 
@@ -242,6 +249,38 @@ final class FinderSync: FIFinderSync {
         customAppExistsCache[path] = (exists, now)
         cacheLock.unlock()
         return exists
+    }
+
+    private func cachedHas7zTool() -> Bool {
+        let now = Date().timeIntervalSinceReferenceDate
+        cacheLock.lock()
+        if let entry = has7zCache, now - entry.ts < dynamicCacheTTL {
+            cacheLock.unlock()
+            return entry.available
+        }
+        cacheLock.unlock()
+
+        let available = ToolboxCatalog.find7zTool() != nil
+        cacheLock.lock()
+        has7zCache = (available, now)
+        cacheLock.unlock()
+        return available
+    }
+
+    private func cachedHasCWEBPTool() -> Bool {
+        let now = Date().timeIntervalSinceReferenceDate
+        cacheLock.lock()
+        if let entry = hasCWEBPCache, now - entry.ts < dynamicCacheTTL {
+            cacheLock.unlock()
+            return entry.available
+        }
+        cacheLock.unlock()
+
+        let available = ToolboxCatalog.findCWEBPTool() != nil
+        cacheLock.lock()
+        hasCWEBPCache = (available, now)
+        cacheLock.unlock()
+        return available
     }
 
     private func menuCopy(_ image: NSImage?) -> NSImage? {
@@ -402,7 +441,9 @@ final class FinderSync: FIFinderSync {
             selected: selected,
             targeted: targeted,
             appURLResolver: { self.cachedAppURL(for: $0) },
-            customAppExists: { self.cachedCustomAppExists(atPath: $0) }
+            customAppExists: { self.cachedCustomAppExists(atPath: $0) },
+            has7zTool: cachedHas7zTool(),
+            hasCWEBPTool: cachedHasCWEBPTool()
         )
 
         // 新建文件（仅空白处）
@@ -412,11 +453,6 @@ final class FinderSync: FIFinderSync {
             newFileItem.image = icon("new_file")
             let newFileMenu = NSMenu(title: newFileTitle)
             newFileMenu.autoenablesItems = false
-            let viaPanelItem = NSMenuItem(title: L10n.t("通过窗口创建新文件", "New File via Save Panel…", lang: lang), action: #selector(createNewFileViaPanel(_:)), keyEquivalent: "")
-            viaPanelItem.target = self
-            viaPanelItem.image = showIcons ? genericDocumentIcon() : nil
-            viaPanelItem.tag = register(context: context)
-            newFileMenu.addItem(viaPanelItem)
 
             let enabledTypes = config.newFileTypes.filter {
                 $0.enabled && !$0.normalizedExt.isEmpty
@@ -434,6 +470,12 @@ final class FinderSync: FIFinderSync {
                 empty.isEnabled = false
                 newFileMenu.addItem(empty)
             }
+            newFileMenu.addItem(.separator())
+            let viaPanelItem = NSMenuItem(title: L10n.t("通过窗口创建新文件…", "New File via Save Panel…", lang: lang), action: #selector(createNewFileViaPanel(_:)), keyEquivalent: "")
+            viaPanelItem.target = self
+            viaPanelItem.image = showIcons ? genericDocumentIcon() : nil
+            viaPanelItem.tag = register(context: context)
+            newFileMenu.addItem(viaPanelItem)
             newFileItem.submenu = newFileMenu
             menu.addItem(newFileItem)
         }
@@ -445,14 +487,15 @@ final class FinderSync: FIFinderSync {
             copyToItem.image = icon("send_to_copy")
             let copyMenu = NSMenu(title: copyTitle)
             copyMenu.autoenablesItems = false
-            for dir in config.copyToDirs {
+            let copyDirs = MenuModelBuilder.effectiveCopyToDirs(for: config)
+            for dir in copyDirs {
                 let item = NSMenuItem(title: L10n.commonDirName(for: dir, lang: lang), action: #selector(copyToDirectory(_:)), keyEquivalent: "")
                 item.target = self
                 item.image = showIcons ? finderFolderIcon(path: dir.path) : nil
                 item.tag = register(context: context, path: dir.path)
                 copyMenu.addItem(item)
             }
-            if !config.copyToDirs.isEmpty {
+            if !copyDirs.isEmpty {
                 copyMenu.addItem(.separator())
             }
             let chooseCopy = NSMenuItem(title: L10n.t("选择文件夹…", "Choose Folder…", lang: lang), action: #selector(copyToDirectory(_:)), keyEquivalent: "")
@@ -470,14 +513,15 @@ final class FinderSync: FIFinderSync {
             moveToItem.image = icon("send_to_move")
             let moveMenu = NSMenu(title: moveTitle)
             moveMenu.autoenablesItems = false
-            for dir in config.moveToDirs {
+            let moveDirs = MenuModelBuilder.effectiveMoveToDirs(for: config)
+            for dir in moveDirs {
                 let item = NSMenuItem(title: L10n.commonDirName(for: dir, lang: lang), action: #selector(moveToDirectory(_:)), keyEquivalent: "")
                 item.target = self
                 item.image = showIcons ? finderFolderIcon(path: dir.path) : nil
                 item.tag = register(context: context, path: dir.path)
                 moveMenu.addItem(item)
             }
-            if !config.moveToDirs.isEmpty {
+            if !moveDirs.isEmpty {
                 moveMenu.addItem(.separator())
             }
             let chooseMove = NSMenuItem(title: L10n.t("选择文件夹…", "Choose Folder…", lang: lang), action: #selector(moveToDirectory(_:)), keyEquivalent: "")

@@ -1,8 +1,18 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
+import Darwin
+import ImageIO
 import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
+
+enum FinderAutomationStatus: Equatable {
+    case granted
+    case notDetermined
+    case denied
+    case unknown
+}
 
 // 主程序状态和命令调度，具体功能实现在 Righty/Services/ 下
 
@@ -13,6 +23,7 @@ final class AppModel: ObservableObject {
             let notifyFinder = oldValue.diskScope != config.diskScope
                 || oldValue.blacklistedDirs != config.blacklistedDirs
                 || oldValue.language != config.language
+                || oldValue.syncSendToWithCommonDirs != config.syncSendToWithCommonDirs
             scheduleConfigSave(config, notifyFinder: notifyFinder)
             if oldValue.cloudMenu != config.cloudMenu {
                 refreshCloudMenuMonitor(promptIfNeeded: config.cloudMenu.isAnyEnabled)
@@ -23,11 +34,15 @@ final class AppModel: ObservableObject {
         }
     }
     @Published var extensionEnabled: Bool = true
+    @Published var extensionNeedsRestart: Bool = false
     @Published var isExtensionBusy: Bool = false
     @Published var lastMessage: String = ""
     @Published var launchAtLogin: Bool = false
     @Published var accessibilityGranted: Bool = CloudMenuMonitor.isAccessibilityGranted
     @Published var fullDiskAccessGranted: Bool = false
+    @Published var automationFinderStatus: FinderAutomationStatus = .unknown
+    @Published var isDesktopOrDocumentsInICloud: Bool = false
+    @Published var readinessBannerDismissed: Bool = UserDefaults.standard.bool(forKey: "readinessBannerDismissed")
     @Published var activeBackgroundTasks: [BackgroundTaskItem] = []
     @Published var updateStatus: UpdateCheckResult?
     @Published var isCheckingUpdate: Bool = false
@@ -41,9 +56,15 @@ final class AppModel: ObservableObject {
     // 扩展的启用状态由 App 自己记住。macOS 15 上 pluginkit -m 会被系统拒绝，
     // 扩展进程又由访达按需加载，靠 pgrep 猜会出现停用后仍显示“运行中”的情况。
     private let extensionEnabledKey = "extensionEnabled"
+    private let extensionNeedsRestartKey = "extensionNeedsRestart"
+    private let readinessBannerDismissedKey = "readinessBannerDismissed"
 
     var extensionState: String {
-        L10n.extensionStateLabel(enabled: extensionEnabled, lang: config.language)
+        L10n.extensionStateLabel(
+            enabled: extensionEnabled,
+            needsRestart: extensionNeedsRestart,
+            lang: config.language
+        )
     }
 
     let extensionBundleID = ConfigStore.extensionBundleID
@@ -84,10 +105,13 @@ final class AppModel: ObservableObject {
         if loadedResult.needsSave {
             ConfigStore.save(loadedResult.config)
         }
+        extensionNeedsRestart = UserDefaults.standard.bool(forKey: extensionNeedsRestartKey)
         refreshExtensionState()
         refreshLaunchAtLoginState()
         refreshAccessibilityState()
         refreshFullDiskAccessState()
+        refreshAutomationFinderStatus()
+        refreshICloudDesktopStatus()
         cloudMenuMonitor = CloudMenuMonitor(model: self)
         cloudMenuMonitor?.update(config: loadedResult.config.cloudMenu)
         prewarmAssetsAndNotify(config: loadedResult.config)
@@ -305,6 +329,95 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func refreshAutomationFinderStatus() {
+        DispatchQueue.global(qos: .utility).async {
+            let descriptor = NSAppleEventDescriptor(bundleIdentifier: "com.apple.finder")
+            let probed: FinderAutomationStatus = withExtendedLifetime(descriptor) {
+                guard let aeDesc = descriptor.aeDesc else { return .unknown }
+                var mutableDesc = aeDesc.pointee
+                let status = AEDeterminePermissionToAutomateTarget(
+                    &mutableDesc,
+                    AEEventClass(typeWildCard),
+                    AEEventID(typeWildCard),
+                    false
+                )
+                switch status {
+                case noErr:
+                    return .granted
+                case OSStatus(errAEEventWouldRequireUserConsent):
+                    return .notDetermined
+                case OSStatus(errAEEventNotPermitted):
+                    return .denied
+                default:
+                    return .unknown
+                }
+            }
+            DispatchQueue.main.async {
+                if self.automationFinderStatus != probed {
+                    self.automationFinderStatus = probed
+                }
+            }
+        }
+    }
+
+    func refreshICloudDesktopStatus() {
+        DispatchQueue.global(qos: .utility).async {
+            let detected = Self.detectDesktopOrDocumentsInICloud()
+            DispatchQueue.main.async {
+                if self.isDesktopOrDocumentsInICloud != detected {
+                    self.isDesktopOrDocumentsInICloud = detected
+                }
+            }
+        }
+    }
+
+    private static func detectDesktopOrDocumentsInICloud() -> Bool {
+        let home = ConfigStore.realHomeDirectory
+        let cloudDocsRoot = home + "/Library/Mobile Documents/com~apple~CloudDocs"
+        for folder in ["Desktop", "Documents"] {
+            let localPath = home + "/" + folder
+            let cloudPath = cloudDocsRoot + "/" + folder
+            var stLocal = stat()
+            var stCloud = stat()
+            if stat(localPath, &stLocal) == 0 && stat(cloudPath, &stCloud) == 0,
+               stLocal.st_dev == stCloud.st_dev && stLocal.st_ino == stCloud.st_ino {
+                return true
+            }
+            let localURL = URL(fileURLWithPath: localPath)
+            if (try? localURL.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem) == true {
+                return true
+            }
+        }
+        return false
+    }
+
+    func dismissReadinessBanner() {
+        readinessBannerDismissed = true
+        UserDefaults.standard.set(true, forKey: readinessBannerDismissedKey)
+    }
+
+    func setShowMenuBarIconWithConfirmation(_ visible: Bool) {
+        if visible {
+            config.showMenuBarIcon = true
+            return
+        }
+        let lang = config.language
+        let alert = NSAlert()
+        applyAppearance(to: alert)
+        alert.alertStyle = .informational
+        alert.messageText = L10n.t("隐藏顶部菜单栏图标？", "Hide Menu Bar Icon?", lang: lang)
+        alert.informativeText = L10n.t(
+            "小右键不在程序坞（Dock）中显示。隐藏菜单栏图标后，关闭主窗口软件将继续在后台响应右键；如需重新打开设置窗口或退出，请前往「应用程序 → 小右键」打开。",
+            "Righty does not appear in the Dock. After hiding the menu bar icon and closing this window, Righty will keep running in the background. Reopen it anytime from /Applications/Righty.app.",
+            lang: lang
+        )
+        alert.addButton(withTitle: L10n.t("隐藏图标", "Hide Icon", lang: lang))
+        alert.addButton(withTitle: L10n.t("取消", "Cancel", lang: lang))
+        if alert.runModal() == .alertFirstButtonReturn {
+            config.showMenuBarIcon = false
+        }
+    }
+
     private func postConfigChangedNotification() {
         postingConfigChangedCount += 1
         DistributedNotificationCenter.default().postNotificationName(
@@ -445,8 +558,16 @@ final class AppModel: ObservableObject {
                     UserDefaults.standard.set(currentAppex, forKey: registeredKey)
                     if !wasExplicitlyDisabled {
                         UserDefaults.standard.set(true, forKey: self.extensionEnabledKey)
+                        UserDefaults.standard.set(true, forKey: self.extensionNeedsRestartKey)
+                        UserDefaults.standard.set(false, forKey: self.readinessBannerDismissedKey)
                         self.extensionEnabled = true
+                        self.extensionNeedsRestart = true
+                        self.readinessBannerDismissed = false
                     }
+                }
+            } else if !wasExplicitlyDisabled {
+                DispatchQueue.main.async {
+                    self.extensionEnabled = false
                 }
             }
         }
@@ -487,6 +608,8 @@ final class AppModel: ObservableObject {
                 self.refreshLaunchAtLoginState()
                 self.refreshAccessibilityState()
                 self.refreshFullDiskAccessState()
+                self.refreshAutomationFinderStatus()
+                self.refreshICloudDesktopStatus()
                 self.reclaimAbandonedCutFilesIfNeeded()
                 let now = Date()
                 if now.timeIntervalSince(self.lastDynamicAssetRefreshAt) >= 30.0 {
@@ -730,6 +853,13 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             let commands = ConfigStore.drainCommands()
             guard !commands.isEmpty else { return }
+            // 收到来自访达扩展的真实命令，说明扩展已在访达中正常生效
+            DispatchQueue.main.async {
+                if self.extensionNeedsRestart {
+                    self.extensionNeedsRestart = false
+                    UserDefaults.standard.set(false, forKey: self.extensionNeedsRestartKey)
+                }
+            }
             for command in commands {
                 self.dispatchCommand(command, snapshot: snapshot, onCommandQueue: true)
             }
@@ -974,6 +1104,10 @@ final class AppModel: ObservableObject {
                     UserDefaults.standard.set(appex, forKey: "lastRegisteredExtensionPath")
                     UserDefaults.standard.set(true, forKey: self.extensionEnabledKey)
                     self.extensionEnabled = true
+                    if restartFinder {
+                        UserDefaults.standard.set(false, forKey: self.extensionNeedsRestartKey)
+                        self.extensionNeedsRestart = false
+                    }
                 }
                 let output = use.output.trimmingCharacters(in: .whitespacesAndNewlines)
                 self.lastMessage = ok
@@ -996,7 +1130,9 @@ final class AppModel: ObservableObject {
                 self.isExtensionBusy = false
                 if ok {
                     UserDefaults.standard.set(false, forKey: self.extensionEnabledKey)
+                    UserDefaults.standard.set(false, forKey: self.extensionNeedsRestartKey)
                     self.extensionEnabled = false
+                    self.extensionNeedsRestart = false
                 }
                 let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
                 self.lastMessage = ok
@@ -1013,6 +1149,10 @@ final class AppModel: ObservableObject {
             _ = Shell.run("/usr/bin/killall", ["Finder"], timeout: 10)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 self.isExtensionBusy = false
+                if self.extensionNeedsRestart {
+                    self.extensionNeedsRestart = false
+                    UserDefaults.standard.set(false, forKey: self.extensionNeedsRestartKey)
+                }
                 self.refreshExtensionState()
             }
         }
@@ -1136,8 +1276,7 @@ final class AppModel: ObservableObject {
             var imported: [FolderIconItem] = []
             var failures: [String] = []
             for url in urls {
-                guard let image = NSImage(contentsOf: url),
-                      let pngData = self.renderSquareIconPNG(from: image, size: 512) else {
+                guard let pngData = self.renderSquareIconPNG(fromURL: url, size: 512) else {
                     failures.append(L10n.t("无法解析图片：\(url.lastPathComponent)", "Could not read image: \(url.lastPathComponent)", lang: lang))
                     continue
                 }
@@ -1242,10 +1381,26 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    func addFileType() -> UUID {
-        let item = NewFileType(name: L10n.t("自定义 (.new)", "Custom (.new)", lang: config.language), ext: "new")
+    func addFileType(name: String? = nil, ext: String = "new", templatePath: String? = nil) -> UUID {
+        let cleanExt = NewFileType.normalizeExt(ext)
+        let finalExt = cleanExt.isEmpty ? "new" : cleanExt
+        let finalName: String = {
+            let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+            return L10n.t("自定义 (.\(finalExt))", "Custom (.\(finalExt))", lang: config.language)
+        }()
+        if let templatePath, !templatePath.isEmpty, !templatePath.hasPrefix("builtin:") {
+            UIAssetCache.shared.evictFileExists(forPath: templatePath)
+        }
+        let item = NewFileType(name: finalName, ext: finalExt, templatePath: templatePath)
         config.newFileTypes.append(item)
         return item.id
+    }
+
+    func restoreBuiltinTemplate(for id: UUID, templatePath: String) {
+        if let index = config.newFileTypes.firstIndex(where: { $0.id == id }) {
+            config.newFileTypes[index].templatePath = templatePath
+        }
     }
 
     func removeFileType(id: UUID) {
@@ -1376,11 +1531,39 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func renderSquareIconPNG(from image: NSImage, size: Int) -> Data? {
-        // 显式请求 512x512 尺寸，避免多分辨率 .icns 误取 16x16 低清图
-        var proposed = NSRect(x: 0, y: 0, width: size, height: size)
-        guard let cg = image.cgImage(forProposedRect: &proposed, context: nil, hints: nil),
-              cg.width > 0, cg.height > 0 else {
+    // 限幅缩略图解码（兼容多帧 .icns 挑最大帧 + 修正 EXIF 方向 + 防止像素炸弹 OOM）
+    private func renderSquareIconPNG(fromURL url: URL, size: Int) -> Data? {
+        var decodedCG: CGImage?
+        if let src = CGImageSourceCreateWithURL(url as CFURL, nil) {
+            let count = CGImageSourceGetCount(src)
+            var bestIndex = 0
+            if count > 1 {
+                var bestArea = 0
+                for idx in 0..<count {
+                    if let props = CGImageSourceCopyPropertiesAtIndex(src, idx, nil) as? [CFString: Any],
+                       let w = props[kCGImagePropertyPixelWidth] as? Int,
+                       let h = props[kCGImagePropertyPixelHeight] as? Int {
+                        let area = w * h
+                        if area > bestArea {
+                            bestArea = area
+                            bestIndex = idx
+                        }
+                    }
+                }
+            }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: size,
+            ]
+            decodedCG = CGImageSourceCreateThumbnailAtIndex(src, bestIndex, options as CFDictionary)
+        }
+        if decodedCG == nil, let image = NSImage(contentsOf: url) {
+            var proposed = NSRect(x: 0, y: 0, width: size, height: size)
+            decodedCG = image.cgImage(forProposedRect: &proposed, context: nil, hints: nil)
+        }
+        guard let cg = decodedCG, cg.width > 0, cg.height > 0 else {
             return nil
         }
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),

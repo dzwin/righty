@@ -184,6 +184,7 @@ struct GlassButton: View {
     var systemImage: String? = nil
     var role: GlassButtonRole = .normal
     var disabled: Bool = false
+    var fullWidth: Bool = false
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @State private var hovering = false
@@ -201,10 +202,10 @@ struct GlassButton: View {
                         .lineLimit(1)
                 }
             }
-            .fixedSize(horizontal: true, vertical: false)
+            .fixedSize(horizontal: !fullWidth, vertical: false)
             .foregroundStyle(foregroundColor)
             .frame(height: 30)
-            .frame(minWidth: title == nil ? 30 : nil)
+            .frame(minWidth: title == nil ? 30 : nil, maxWidth: fullWidth ? .infinity : nil)
             .padding(.horizontal, title == nil ? 0 : 12)
             .background(backgroundView)
             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -286,6 +287,7 @@ struct EditableGlassTextField: View {
     var sanitize: ((String) -> String)? = nil
 
     @State private var isEditing = false
+    @State private var isHovering = false
     @State private var draft = ""
     @FocusState private var focused: Bool
 
@@ -338,11 +340,19 @@ struct EditableGlassTextField: View {
                         commitEditing()
                     }
             } else {
-                Text(text.isEmpty ? placeholder : text)
-                    .font(font)
-                    .foregroundStyle(text.isEmpty ? UI.tertiary : color)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                HStack(spacing: 5) {
+                    Text(text.isEmpty ? placeholder : text)
+                        .font(font)
+                        .foregroundStyle(text.isEmpty ? UI.tertiary : color)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if width == nil && isHovering {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(UI.tertiary)
+                            .transition(.opacity)
+                    }
+                }
             }
         }
         .padding(.horizontal, 7)
@@ -350,16 +360,21 @@ struct EditableGlassTextField: View {
         .frame(width: width, alignment: alignment)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isEditing ? UI.glassInputFill : Color.clear)
+                .fill(isEditing ? UI.glassInputFill : (isHovering ? UI.glassInputFill.opacity(0.55) : Color.clear))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(
-                    isEditing ? UI.accent.opacity(0.68) : Color.clear,
+                    isEditing ? UI.accent.opacity(0.68) : (isHovering ? UI.glassStrokeBottom : Color.clear),
                     lineWidth: isEditing ? 1.2 : 0.8
                 )
         )
         .contentShape(Rectangle())
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovering = hovering
+            }
+        }
         .onTapGesture {
             if !isEditing {
                 beginEditing()
@@ -368,6 +383,7 @@ struct EditableGlassTextField: View {
         .onDisappear {
             // 行被删除或页面重置触发 onDisappear 时仅清理本地编辑态，避免写入已失效的 ForEach 绑定
             isEditing = false
+            isHovering = false
             focused = false
         }
     }
@@ -833,9 +849,8 @@ enum MasterCheckState {
 
     var symbolName: String {
         switch self {
-        case .off: return "circle"
-        case .mixed: return "minus.circle.fill"
-        case .on: return "checkmark.circle.fill"
+        case .off, .mixed: return "checkmark.circle"
+        case .on: return "xmark.circle"
         }
     }
 }

@@ -5,7 +5,11 @@ import AppKit
 
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
-    @State private var section: SidebarSection = .general
+    @State private var section: SidebarSection
+
+    init(initialSection: SidebarSection = .general) {
+        _section = State(initialValue: initialSection)
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -44,7 +48,7 @@ struct ContentView: View {
         switch section {
         case .general: GeneralPage()
         case .newFiles: NewFilesPage()
-        case .sendTo: SendToPage()
+        case .sendTo: SendToPage(onOpenCommonDirs: { section = .commonDirs })
         case .commonDirs: CommonDirsPage()
         case .fileIcons: FileIconsPage()
         case .toolbox: ToolboxPage()

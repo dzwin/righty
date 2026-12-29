@@ -32,7 +32,7 @@ macOS Finder's context menu is missing everyday essentials—creating new files,
 - **Zero Bloat, Zero Telemetry** — No accounts, no ads, no analytics, no automatic network requests (only a manual **Check for Updates** button in About & Status / menu bar). All settings live in a plain local JSON file with one-click **Export / Import**.
 - **Bilingual (English & 简体中文)** — Physical bundle name `Righty.app` (displays as **小右键** on Chinese macOS and **Righty** on English macOS), with an in-app language switcher (`System / 简体中文 / English`) applying immediately to the UI, dialogs, macOS Services entry, and Finder context menu.
 - **Works Everywhere** — Local disks, external drives, and **iCloud Drive / OneDrive** (via optional modifier + right-click or middle-click shortcut menu).
-- **Safe by Default & Crisp Feedback** — Clean folded submenus on fresh installs, confirmation before hiding all files, Zip Slip / symlink-escape extraction guards, protected critical-path checks, and an optional non-focus-stealing **Action Feedback HUD**.
+- **Safe by Default & Crisp Feedback** — Clean folded submenus on fresh installs, a dismissible Quick Setup Check banner (auto-detecting iCloud Desktop/Documents sync with live permission status indicators), automatic hiding of menu items missing optional CLI engines (`7zz`/`cwebp`), confirmation guards before hiding all files or printing (with Office/iWork direct-print protection), Zip Slip / symlink-escape / single-root unwrap extraction guards, protected critical-path checks, and an optional non-focus-stealing **Action Feedback HUD**.
 
 ---
 
@@ -89,7 +89,7 @@ macOS Finder's context menu is missing everyday essentials—creating new files,
 - Bind any local file as a custom template, drag to reorder, and choose what happens after creation: **Create Only**, **Auto-Open**, or **Auto-Rename** in Finder.
 
 ### 2. Send To & Favorite Folders
-- **Copy to… / Move to…** — Preset frequent destination folders plus a built-in *"Choose Folder…"* picker. Never overwrites existing files.
+- **Copy to… / Move to…** — Preset frequent destination folders, toggle **"Use Favorites"** to stay automatically synced with Favorite Folders (or copy from Favorites in one click), plus an always-available *"Choose Folder…"* picker. Never overwrites existing files.
 - **Favorite Folders** — Jump straight to favorite folders from anywhere in Finder, or add the current folder in one click.
 
 ### 3. Folder & File Icons
@@ -101,7 +101,7 @@ macOS Finder's context menu is missing everyday essentials—creating new files,
 - **Smart Lock / Unlock** — Single context-aware menu item that flips between Lock and Unlock (`chflags -h uchg`).
 - **Hide / Unhide** — Toggle hidden flags on selected items or everything in the current directory without restarting Finder.
 - **Dissolve Folder** — Hoist folder contents up to the parent directory and safely remove the empty folder (`rmdir`, skips `.DS_Store` & `Icon\r`).
-- **More Utilities** — **File Info Inspector** (async folder size, image dimensions, streaming **SHA-256 / MD5** checksums), New Folder from Selection, Copy Name, Copy Path (original or symlink-resolved), Send Shortcut to Desktop, AirDrop, Delete Permanently (with confirmation & critical-path guards), Grant Write Permission, Show / Hide Extension, Set as Wallpaper, Print Selected Files, **Fix Garbled Filenames** (GB18030/Big5/Shift-JIS/UTF-8 preview & batch rename), and **Generate QR Code** (plus macOS global Services: *Services → Righty: Generate QR Code*).
+- **More Utilities** — **File Info Inspector** (async folder size, image dimensions, streaming **SHA-256 / MD5** checksums), New Folder from Selection, Copy Name, Copy Path (original or symlink-resolved), Send Shortcut to Desktop, AirDrop, Delete Permanently (with confirmation & critical-path guards), Grant Write Permission, Show / Hide Extension, Set as Wallpaper, Print Selected Files (with confirmation and Office/iWork direct-print guard), **Fix Garbled Filenames** (GB18030/Big5/Shift-JIS/UTF-8 preview & batch rename), and **Generate QR Code** (defaults to text file content when readable, plus macOS global Services: *Services → Righty: Generate QR Code*).
 
 ### 5. Image & Icon Conversion
 Appears automatically when raster images are selected (excludes vector `.svg`):
@@ -135,7 +135,7 @@ Only installed apps appear in your Finder menu—zero clutter.
 4. Open **`Righty.app`**. On first launch (or after upgrading from a different app path), it silently registers and enables the Finder Sync extension without forcibly restarting Finder. If the menu does not appear right away, click **Restart Finder** in the app or menu bar.
 
 ### Optional CLI Engines
-For `7z` / `RAR` / `xz` archive support and `WebP` conversion, install via [Homebrew](https://brew.sh):
+For `7z` / `RAR` / `xz` archive support and `WebP` conversion, install via [Homebrew](https://brew.sh) (items whose CLI engine is not installed are automatically hidden in Finder's menu):
 
 ```sh
 brew install sevenzip webp

@@ -8,17 +8,21 @@ struct ToolboxPage: View {
     @EnvironmentObject var model: AppModel
     @State private var searchText: String = ""
     @State private var selectedFilter: ToolboxFilter = .all
-    @State private var onlyInstalledApps: Bool = false
+    @State private var onlyInstalledApps: Bool = true
     @State private var draggedToolboxID: UUID?
     @State private var draggedAppID: UUID?
     @FocusState private var searchFocused: Bool
 
+    private var isSearchOrCategoryFiltered: Bool {
+        !trimmedSearch.isEmpty || selectedFilter != .all
+    }
+
     private var isFiltered: Bool {
-        !trimmedSearch.isEmpty || selectedFilter != .all || onlyInstalledApps
+        isSearchOrCategoryFiltered || onlyInstalledApps
     }
 
     private var canReorder: Bool {
-        !isFiltered
+        !isSearchOrCategoryFiltered
     }
 
     enum ToolboxFilter: String, CaseIterable, Identifiable {
@@ -143,6 +147,22 @@ struct ToolboxPage: View {
         return installed + missing
     }
 
+    private var hiddenUninstalledAppsCount: Int {
+        guard onlyInstalledApps, selectedFilter == .all || selectedFilter == .openInApp else { return 0 }
+        let hiddenBuiltin = model.config.toolboxItems.filter { item in
+            guard let desc = ToolboxCatalog.descriptor(for: item.key),
+                  desc.group == .openInApp,
+                  !isInstalledApp(desc) else { return false }
+            let localizedName = L10n.toolboxName(for: item, descriptor: desc, lang: model.config.language)
+            let localizedHint = L10n.toolboxHint(for: desc, lang: model.config.language)
+            return matchesSearch(item.name + " " + localizedName, extra: desc.hint + " " + localizedHint + " " + item.key)
+        }.count
+        let hiddenCustom = model.config.customOpenApps.filter { app in
+            !UIAssetCache.shared.fileExists(atPath: app.appPath) && matchesSearch(app.name, extra: app.appPath)
+        }.count
+        return hiddenBuiltin + hiddenCustom
+    }
+
     var body: some View {
         let _ = model.assetRefreshToken
         let lang = model.config.language
@@ -159,7 +179,7 @@ struct ToolboxPage: View {
             GlassPageHeader(section: .toolbox) {
                 MasterTogglePill(
                     state: checkState,
-                    titleOverride: isFiltered
+                    titleOverride: isSearchOrCategoryFiltered
                         ? (checkState == .on
                            ? L10n.t("停用当前筛选", "Disable Filtered", lang: lang)
                            : L10n.t("启用当前筛选", "Enable Filtered", lang: lang))
@@ -206,7 +226,34 @@ struct ToolboxPage: View {
             // 右键子菜单折叠快捷条 + 仅看已安装
             groupingStrip
                 .padding(.horizontal, 26)
-                .padding(.bottom, 12)
+                .padding(.bottom, canReorder ? 12 : 8)
+
+            if !canReorder && !(orderedApps.isEmpty && orderedTools.isEmpty) {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(UI.tertiary)
+                    Text(L10n.t(
+                        "当前处于分类或搜索筛选状态，切回「全部」并清空搜索后可拖拽调整菜单顺序。",
+                        "Drag reordering is paused while filtering or searching. Switch back to All to reorder.",
+                        lang: lang
+                    ))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(UI.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 8)
+                    GlassButton(title: L10n.t("切回全部以排序", "Show All to Reorder", lang: lang), role: .subtle) {
+                        searchText = ""
+                        selectedFilter = .all
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .liquidGlassCard(cornerRadius: 10)
+                .padding(.horizontal, 26)
+                .padding(.bottom, 10)
+            }
 
             // 工具列表（卡片外框固定在 ScrollView 外，滚动时不需要重绘整块背景阴影）
             Group {
@@ -221,6 +268,14 @@ struct ToolboxPage: View {
                         Text(L10n.t("尝试切换分类标签、清空搜索词或关闭「仅看已安装」筛选。", "Try changing the category, clearing search, or turning off Installed Only.", lang: lang))
                             .font(.system(size: 12))
                             .foregroundStyle(UI.secondary)
+                        if isFiltered {
+                            GlassButton(title: L10n.t("重置筛选条件", "Clear Filters", lang: lang), systemImage: "arrow.counterclockwise") {
+                                searchText = ""
+                                selectedFilter = .all
+                                onlyInstalledApps = false
+                            }
+                            .padding(.top, 4)
+                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -349,6 +404,33 @@ struct ToolboxPage: View {
                                         .padding(.leading, 56)
                                 }
                             }
+
+                            let hiddenApps = hiddenUninstalledAppsCount
+                            if hiddenApps > 0 {
+                                Rectangle()
+                                    .fill(UI.hairline)
+                                    .frame(height: 0.7)
+                                HStack(spacing: 8) {
+                                    Image(systemName: "eye.slash")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(UI.tertiary)
+                                    Text(L10n.t(
+                                        "已隐藏 \(hiddenApps) 款本机未安装的终端/编辑器",
+                                        "\(hiddenApps) uninstalled app(s) hidden",
+                                        lang: lang
+                                    ))
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(UI.secondary)
+                                    Spacer()
+                                    GlassButton(title: L10n.t("显示全部", "Show All", lang: lang), role: .subtle) {
+                                        withAnimation(.easeOut(duration: 0.16)) {
+                                            onlyInstalledApps = false
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                            }
                         }
                     }
                 }
@@ -375,9 +457,20 @@ struct ToolboxPage: View {
     private func countForFilter(_ filter: ToolboxFilter) -> Int {
         let builtin = model.config.toolboxItems.filter { item in
             guard let d = ToolboxCatalog.descriptor(for: item.key) else { return false }
-            return filter.matches(d.group)
+            guard filter.matches(d.group) else { return false }
+            if onlyInstalledApps && d.group == .openInApp && !isInstalledApp(d) {
+                return false
+            }
+            return true
         }.count
-        let custom = (filter == .all || filter == .openInApp) ? model.config.customOpenApps.count : 0
+        let custom: Int
+        if filter == .all || filter == .openInApp {
+            custom = onlyInstalledApps
+                ? model.config.customOpenApps.filter { UIAssetCache.shared.fileExists(atPath: $0.appPath) }.count
+                : model.config.customOpenApps.count
+        } else {
+            custom = 0
+        }
         return builtin + custom
     }
 
@@ -514,9 +607,7 @@ private struct CustomAppGlassRow: View {
 
                 if !exists {
                     StatusPill(text: L10n.t("路径失效", "Missing", lang: lang), tint: UI.orange, dot: true)
-                }
-
-                if app.isTerminal {
+                } else if app.isTerminal {
                     Picker("", selection: $app.terminalOpenMode) {
                         ForEach(TerminalOpenMode.allCases) { mode in
                             Text(L10n.terminalOpenModeTitle(mode, lang: lang)).tag(mode)
@@ -525,7 +616,7 @@ private struct CustomAppGlassRow: View {
                     .labelsHidden()
                     .controlSize(.small)
                     .frame(width: 158)
-                } else if exists {
+                } else {
                     StatusPill(text: L10n.t("已安装", "Installed", lang: lang), tint: UI.green, dot: true)
                 }
 
@@ -627,10 +718,9 @@ private struct ToolboxGlassRow: View {
     @ViewBuilder
     private var optionControl: some View {
         if isTerminalItem {
-            HStack(spacing: 8) {
-                if let desc = descriptor, (desc.appBundleID != nil || desc.appName != nil), !isInstalled {
-                    StatusPill(text: L10n.t("未安装", "Not installed", lang: lang), tint: UI.tertiary)
-                }
+            if let desc = descriptor, (desc.appBundleID != nil || desc.appName != nil), !isInstalled {
+                StatusPill(text: L10n.t("未安装", "Not installed", lang: lang), tint: UI.tertiary)
+            } else {
                 Picker("", selection: $terminalOpenMode) {
                     ForEach(TerminalOpenMode.allCases) { mode in
                         Text(L10n.terminalOpenModeTitle(mode, lang: lang)).tag(mode)

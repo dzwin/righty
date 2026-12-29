@@ -53,6 +53,8 @@ struct RightyCoreTests {
         run("End-to-end archive pack, extract, password and security matrix") { try testEndToEndArchiveMatrix() }
         run("End-to-end image and icon conversion toolchain matrix") { try testEndToEndImageConversionMatrix() }
         run("Bundled assets, templates and FileWithExtension consistency") { try testBundledAssetsAndExtensionConsistency() }
+        run("Missing CLI hiding, SendTo sync, template restore and direct lpr guard") { try testUXFixesAndSafetyGuards() }
+        run("Security hardening: single-root unwrap, chmod, cut race, URL whitelist, pipe close") { try testSecurityHardeningAndConcurrencyFixes() }
 
         print("\nSummary: \(passed) passed, \(failed) failed")
         if failed > 0 {
@@ -1997,6 +1999,239 @@ struct RightyCoreTests {
             try expectNonEmpty(folderIconsDir.appendingPathComponent("\(key).png"), "文件夹图标 \(key)")
             try expectNonEmpty(menuIconsDir.appendingPathComponent("folder_\(key).png"), "菜单文件夹图标 @1x \(key)")
             try expectNonEmpty(menuIconsDir.appendingPathComponent("folder_\(key)@2x.png"), "菜单文件夹图标 @2x \(key)")
+        }
+    }
+
+    // MARK: - 43. 缺依赖自动隐藏、发送目录复用、模板恢复与打印格式保护
+
+    private static func testUXFixesAndSafetyGuards() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-ux-guards-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+
+        let img1 = base.appendingPathComponent("shot.png")
+        let img2 = base.appendingPathComponent("shot2.jpg")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: img1)
+        try Data([0xFF, 0xD8, 0xFF]).write(to: img2)
+
+        var cfg = RightyConfig.default
+        for i in cfg.toolboxItems.indices {
+            if ["compress7z", "compress7zDelete", "compressSeparate7z", "convertWebP"].contains(cfg.toolboxItems[i].key) {
+                cfg.toolboxItems[i].enabled = true
+            }
+        }
+
+        // 43a. 缺少 7zz / cwebp 时右键菜单自动隐藏相关项，但不误伤 ZIP / PNG / 加密压缩
+        let hiddenPlan = MenuModelBuilder.buildPlan(
+            config: cfg,
+            isItemContext: true,
+            selected: [img1, img2],
+            targeted: base,
+            appURLResolver: { _ in nil },
+            customAppExists: { _ in false },
+            has7zTool: false,
+            hasCWEBPTool: false
+        )
+        let hiddenKeys = Set(hiddenPlan.entries.compactMap { entry -> String? in
+            if case .builtin(let item, _) = entry { return item.key }
+            return nil
+        })
+        for k in ["compress7z", "compress7zDelete", "compressSeparate7z", "convertWebP"] {
+            try expect(!hiddenKeys.contains(k), "缺少外部引擎时不应在菜单显示 \(k)")
+        }
+        for k in ["compressZip", "compressEncrypted", "convertPNG", "convertJPG"] {
+            try expect(hiddenKeys.contains(k), "缺少 7zz/cwebp 时仍应保留原生支持的 \(k)")
+        }
+
+        // 43b. 外部引擎就绪时正常展示
+        let readyPlan = MenuModelBuilder.buildPlan(
+            config: cfg,
+            isItemContext: true,
+            selected: [img1, img2],
+            targeted: base,
+            appURLResolver: { _ in nil },
+            customAppExists: { _ in false },
+            has7zTool: true,
+            hasCWEBPTool: true
+        )
+        let readyKeys = Set(readyPlan.entries.compactMap { entry -> String? in
+            if case .builtin(let item, _) = entry { return item.key }
+            return nil
+        })
+        for k in ["compress7z", "compress7zDelete", "compressSeparate7z", "convertWebP"] {
+            try expect(readyKeys.contains(k), "外部引擎就绪时应正常显示 \(k)")
+        }
+
+        // 43c. 发送文件到复用常用目录（默认关闭保兼容，开启后实时读取 commonDirs）
+        try expectEqual(RightyConfig.default.syncSendToWithCommonDirs, false, "新配置默认应保持独立列表兼容")
+        let legacyDecoded = try JSONDecoder().decode(RightyConfig.self, from: Data(#"{"showMenuIcons": true}"#.utf8))
+        try expectEqual(legacyDecoded.syncSendToWithCommonDirs, false, "旧配置缺失 syncSendToWithCommonDirs 时应解码为 false")
+
+        var syncCfg = RightyConfig.default
+        syncCfg.commonDirs = [CommonDir(name: "工作区", path: "/tmp/work")]
+        syncCfg.copyToDirs = [CommonDir(name: "仅复制", path: "/tmp/copy")]
+        syncCfg.moveToDirs = [CommonDir(name: "仅移动", path: "/tmp/move")]
+        try expectEqual(MenuModelBuilder.effectiveCopyToDirs(for: syncCfg).map(\.name), ["仅复制"], "未开启复用时应使用独立 copyToDirs")
+        try expectEqual(MenuModelBuilder.effectiveMoveToDirs(for: syncCfg).map(\.name), ["仅移动"], "未开启复用时应使用独立 moveToDirs")
+
+        syncCfg.syncSendToWithCommonDirs = true
+        try expectEqual(MenuModelBuilder.effectiveCopyToDirs(for: syncCfg).map(\.name), ["工作区"], "开启复用后复制到应自动使用 commonDirs")
+        try expectEqual(MenuModelBuilder.effectiveMoveToDirs(for: syncCfg).map(\.name), ["工作区"], "开启复用后移动到应自动使用 commonDirs")
+        let roundTrip = try ConfigStore.validateAndDecode(try JSONEncoder().encode(syncCfg))
+        try expectEqual(roundTrip.syncSendToWithCommonDirs, true, "导出导入应完整保留 syncSendToWithCommonDirs")
+
+        // 43d. 内置空白模板恢复映射
+        try expectEqual(NewFileType.builtinTemplatePath(forExt: ".DOCX"), "builtin:Blank.docx", "docx 应映射内置空白模板")
+        try expectEqual(NewFileType.builtinTemplatePath(forExt: "xlsx"), "builtin:Blank.xlsx", "xlsx 应映射内置空白模板")
+        try expectEqual(NewFileType.builtinTemplatePath(forExt: "pptx"), "builtin:Blank.pptx", "pptx 应映射内置空白模板")
+        try expectEqual(NewFileType.builtinTemplatePath(forExt: "rtf"), "builtin:Blank.rtf", "rtf 应映射内置空白模板")
+        try expectEqual(NewFileType.builtinTemplatePath(forExt: "md"), nil, "md 无内置空白模板")
+
+        // 43e. 打印非直接 lpr 格式保护
+        for name in ["report.docx", "sheet.XLSX", "deck.pptx", "notes.pages", "doc.rtf"] {
+            try expect(ToolboxCatalog.isUnsupportedDirectLprFile(URL(fileURLWithPath: "/tmp/\(name)")), "\(name) 应被识别为不支持直接 lpr 打印")
+        }
+        for name in ["manual.pdf", "photo.png", "readme.txt", "notes.md"] {
+            try expect(!ToolboxCatalog.isUnsupportedDirectLprFile(URL(fileURLWithPath: "/tmp/\(name)")), "\(name) 应允许直接 lpr 打印")
+        }
+
+        // 43f. 扩展三态文案（已启用 / 需重启访达 / 未启用）
+        try expectEqual(L10n.extensionStateLabel(enabled: true, needsRestart: false, lang: .zhHans), "已启用", "正常状态中文应为已启用")
+        try expectEqual(L10n.extensionStateLabel(enabled: true, needsRestart: true, lang: .zhHans), "需重启访达", "待重启状态中文应为需重启访达")
+        try expectEqual(L10n.extensionStateLabel(enabled: true, needsRestart: true, lang: .en), "Restart Finder", "待重启状态英文应为 Restart Finder")
+        try expectEqual(L10n.extensionStateLabel(enabled: false, needsRestart: true, lang: .en), "Disabled", "停用状态英文应为 Disabled")
+    }
+
+    // MARK: - 44. 安全加固与并发竞态回归测试
+
+    private static func testSecurityHardeningAndConcurrencyFixes() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-sec-hardening-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { Shell.removePathForcefully(base) }
+
+        // 44a. 单根防套娃提级绕过防护：bundle/leak -> ../secret.txt 与 bundle/root -> .. 虽在 staging 内合法，但提级前二次校验必须拦截
+        let staging1 = base.appendingPathComponent("staging1", isDirectory: true)
+        let evilBundle = staging1.appendingPathComponent("bundle", isDirectory: true)
+        try fm.createDirectory(at: evilBundle, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: evilBundle.appendingPathComponent("leak").path, withDestinationPath: "../secret.txt")
+        try fm.createSymbolicLink(atPath: evilBundle.appendingPathComponent("root").path, withDestinationPath: "..")
+        try ArchiveSecurity.validateExtractedDirectory(staging1) // 以 staging 为根时该相对链接会逃过第一层检查
+        var blockedSingleRootDir = false
+        do {
+            try ArchiveSecurity.validateSingleRootForUnwrap(evilBundle, lang: .en)
+        } catch let err as NSError {
+            blockedSingleRootDir = (err.code == 403)
+        }
+        try expect(blockedSingleRootDir, "单顶层目录内指向 ../ 的相对符号链接在提级前必须被 validateSingleRootForUnwrap 拦截")
+
+        // 单顶层符号链接 (top_link -> .) 也必须拦截
+        let staging2 = base.appendingPathComponent("staging2", isDirectory: true)
+        try fm.createDirectory(at: staging2, withIntermediateDirectories: true)
+        let topLink = staging2.appendingPathComponent("top_link")
+        try fm.createSymbolicLink(atPath: topLink.path, withDestinationPath: ".")
+        var blockedTopSymlink = false
+        do {
+            try ArchiveSecurity.validateSingleRootForUnwrap(topLink, lang: .en)
+        } catch let err as NSError {
+            blockedTopSymlink = (err.code == 403)
+        }
+        try expect(blockedTopSymlink, "单顶层符号链接在提级前必须被拦截")
+
+        // 合法的单顶层目录内部相对链接（sub/inner -> ../ok.txt）仍须放行
+        let staging3 = base.appendingPathComponent("staging3", isDirectory: true)
+        let safeBundle = staging3.appendingPathComponent("safe_bundle", isDirectory: true)
+        let safeSub = safeBundle.appendingPathComponent("sub", isDirectory: true)
+        try fm.createDirectory(at: safeSub, withIntermediateDirectories: true)
+        try Data("ok".utf8).write(to: safeBundle.appendingPathComponent("ok.txt"))
+        try fm.createSymbolicLink(atPath: safeSub.appendingPathComponent("inner").path, withDestinationPath: "../ok.txt")
+        try ArchiveSecurity.validateSingleRootForUnwrap(safeBundle, lang: .en)
+
+        // 44b. BSD chmod 参数顺序修正（-R -- u+w）对只读文件返回 0 且无错误输出
+        let roFile = base.appendingPathComponent("readonly.txt")
+        try Data("ro".utf8).write(to: roFile)
+        try fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: roFile.path)
+        let chmodRes = Shell.run("/bin/chmod", ["-R", "--", "u+w", roFile.path], timeout: 10)
+        try expectEqual(chmodRes.status, 0, "BSD chmod -R -- u+w 应成功返回 0: \(chmodRes.output)")
+        let perms = (try fm.attributesOfItem(atPath: roFile.path)[.posixPermissions] as? NSNumber)?.uint16Value ?? 0
+        try expect((perms & 0o200) != 0, "chmod 后应已授予拥有者写权限")
+
+        // 44c. CutClipboardStore.updateIfMatching 防止过时粘贴任务覆盖并发新剪切的隐藏记录
+        defer { CutClipboardStore.clear() }
+        let fileA = base.appendingPathComponent("cutA.txt")
+        let fileB = base.appendingPathComponent("cutB.txt")
+        try Data("a".utf8).write(to: fileA)
+        try Data("b".utf8).write(to: fileB)
+        CutClipboardStore.save(paths: [fileB.path], pasteboardChangeCount: 500, hiddenByCut: true, hiddenPaths: [fileB.path])
+        CutClipboardStore.clearIfMatching(pasteboardChangeCount: 499)
+        let staleUpdated = CutClipboardStore.updateIfMatching(
+            pasteboardChangeCount: 499,
+            paths: [fileA.path],
+            hiddenByCut: false,
+            hiddenPaths: []
+        )
+        try expectEqual(staleUpdated, false, "旧粘贴任务的 changeCount 不匹配时不得覆写新剪切状态")
+        try expectEqual(CutClipboardStore.allHiddenCutPaths(), [fileB.path], "新剪切的隐藏文件 B 记录必须完整保留")
+        let matchingUpdated = CutClipboardStore.updateIfMatching(
+            pasteboardChangeCount: 500,
+            paths: [fileB.path],
+            hiddenByCut: false,
+            hiddenPaths: []
+        )
+        try expectEqual(matchingUpdated, true, "匹配的 changeCount 应允许原子更新")
+        try expectEqual(CutClipboardStore.allHiddenCutPaths(), [], "更新后应清除隐藏列表")
+
+        // 44d. VersionCompare.sanitizedReleaseURL 严格白名单拦截恶意 URL Scheme / 非官方域名
+        try expectEqual(
+            VersionCompare.sanitizedReleaseURL("https://github.com/dzwin/righty/releases/tag/v1.2.0"),
+            "https://github.com/dzwin/righty/releases/tag/v1.2.0",
+            "官方 HTTPS GitHub Release 地址应放行"
+        )
+        for badURL in [
+            "file:///System/Applications/Calculator.app",
+            "smb://attacker.local/share",
+            "http://github.com/dzwin/righty/releases",
+            "https://evil.com/dzwin/righty/releases",
+            "https://github.com/other/repo/releases",
+            "javascript:alert(1)",
+        ] {
+            try expectEqual(
+                VersionCompare.sanitizedReleaseURL(badURL),
+                VersionCompare.fallbackReleasePageURL,
+                "非法或非官方更新链接必须回退到安全默认地址: \(badURL)"
+            )
+        }
+
+        // 44e. Shell.run 孙子进程继承 stdout 管道时，经 poll + StopFlag 安全收尾且不阻塞不崩溃
+        let startGrandchild = Date()
+        let grandRes = Shell.run("/bin/sh", ["-c", "sleep 3 & echo parent_ok"], timeout: 10)
+        let grandElapsed = Date().timeIntervalSince(startGrandchild)
+        try expectEqual(grandRes.status, 0, "含后台孙进程的命令主进程退出码应为 0")
+        try expect(grandRes.output.contains("parent_ok"), "应保留主进程输出: \(grandRes.output)")
+        try expect(grandElapsed < 3.0, "读线程应经 StopFlag 及时退出而无需死等孙进程结束，实际 \(grandElapsed)s")
+
+        // 44f. BackgroundTaskQueue.finish 先摘除再清取消表，并发 cancel 后不得残留 cancelledTaskIDs
+        let raceQueue = BackgroundTaskQueue(maxConcurrent: 2)
+        var createdIDs: [UUID] = []
+        for idx in 0..<20 {
+            let id = raceQueue.enqueue(label: "race-\(idx)") { _ in
+                usleep(3_000)
+            }
+            createdIDs.append(id)
+            if idx % 2 == 0 {
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.002) {
+                    _ = raceQueue.cancel(id: id)
+                }
+            }
+        }
+        let deadline = Date().addingTimeInterval(4.0)
+        while Date() < deadline && !raceQueue.snapshot.isEmpty {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        try expect(raceQueue.snapshot.isEmpty, "并发竞态队列应在 4s 内清空")
+        for id in createdIDs {
+            try expect(!Shell.isCancelled(taskID: id), "已结束的任务 UUID 不得残留于 Shell.cancelledTaskIDs")
         }
     }
 }

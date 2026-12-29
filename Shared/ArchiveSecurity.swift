@@ -12,7 +12,8 @@ enum ArchiveSecurity {
     // 检查暂存目录内的所有文件和符号链接是否都留在 stagingDir 里
     static func validateExtractedDirectory(_ stagingDir: URL, lang: AppLanguage = .system) throws {
         let fm = FileManager.default
-        let canonicalRoot = stagingDir.resolvingSymlinksInPath().standardizedFileURL.path
+        // 统一使用 POSIX realpath 归一化，避免 Foundation resolvingSymlinksInPath() 对 /private/var 前缀剥离不一致
+        let canonicalRoot = MenuModelBuilder.normalizedPath(stagingDir.path)
         let canonicalRootURL = URL(fileURLWithPath: canonicalRoot, isDirectory: true)
         let rootPrefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
 
@@ -44,7 +45,7 @@ enum ArchiveSecurity {
         for case let itemURL as URL in enumerator {
             if let enumError { throw enumError }
 
-            let parentResolved = itemURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
+            let parentResolved = MenuModelBuilder.normalizedPath(itemURL.deletingLastPathComponent().path)
             guard isInsideRoot(parentResolved) else {
                 throw securityError(L10n.t(
                     "检测到越界路径（\(itemURL.lastPathComponent)），已中止解压以保护系统安全。",
@@ -99,7 +100,7 @@ enum ArchiveSecurity {
                     ))
                 }
 
-                let sysResolved = itemURL.resolvingSymlinksInPath().standardizedFileURL.path
+                let sysResolved = MenuModelBuilder.normalizedPath(itemURL.path)
                 guard isInsideRoot(sysResolved) else {
                     throw securityError(L10n.t(
                         "压缩包包含越界符号链接（\(itemURL.lastPathComponent) → \(rawDest)），已中止解压以保护系统安全。",
@@ -108,10 +109,9 @@ enum ArchiveSecurity {
                     ))
                 }
             } else {
-                let canonicalItem = URL(fileURLWithPath: parentResolved)
-                    .appendingPathComponent(itemURL.lastPathComponent)
-                    .standardizedFileURL.path
-                if !isInsideRoot(canonicalItem) {
+                let name = itemURL.lastPathComponent
+                let canonicalItem = (parentResolved == "/" ? "/" : parentResolved + "/") + name
+                if name == ".." || !isInsideRoot(canonicalItem) {
                     throw securityError(L10n.t(
                         "检测到非法路径越界（\(itemURL.lastPathComponent)），已中止解压。",
                         "Blocked illegal path traversal (\(itemURL.lastPathComponent)). Extraction aborted.",
@@ -121,6 +121,23 @@ enum ArchiveSecurity {
             }
         }
         if let enumError { throw enumError }
+    }
+
+    // 单顶层条目防套娃移出前的二次边界校验：
+    // 1. 禁止顶层单符号链接直接提级（如 link -> . 移出后将指向外部目标父目录）
+    // 2. 单顶层目录/包目录在移出后成为新根，必须以自身为边界重新校验内部符号链接，防止 ../ 逃逸
+    static func validateSingleRootForUnwrap(_ singleEntry: URL, lang: AppLanguage = .system) throws {
+        if MenuModelBuilder.isSymbolicLinkEntry(atPath: singleEntry.path) {
+            throw securityError(L10n.t(
+                "压缩包顶层包含符号链接（\(singleEntry.lastPathComponent)），已中止解压以保护系统安全。",
+                "Blocked top-level symlink (\(singleEntry.lastPathComponent)) during extraction.",
+                lang: lang
+            ))
+        }
+        let rv = try? singleEntry.resourceValues(forKeys: [.isDirectoryKey])
+        if rv?.isDirectory == true {
+            try validateExtractedDirectory(singleEntry, lang: lang)
+        }
     }
 
     // 按路径段逐级展开中间符号链接，悬空目标也能算准最终位置
@@ -138,12 +155,20 @@ enum ArchiveSecurity {
             path == canonicalRoot || path.hasPrefix(rootPrefix)
         }
 
+        func parentDirectory(of path: String) -> String {
+            var comps = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            if !comps.isEmpty {
+                comps.removeLast()
+            }
+            return comps.isEmpty ? "/" : "/" + comps.joined(separator: "/")
+        }
+
         var currentPath: String
         var remaining: [String]
         if rawDestination.hasPrefix("/") {
             currentPath = "/"
             remaining = rawDestination.split(separator: "/").map(String.init)
-            let lexicalAbs = URL(fileURLWithPath: rawDestination).standardizedFileURL.path
+            let lexicalAbs = MenuModelBuilder.normalizedPath(rawDestination)
             if !isInsideRoot(lexicalAbs) {
                 throw securityError(L10n.t(
                     "压缩包包含指向绝对外部路径的符号链接（\(linkName) → \(rawDestination)），已中止解压以保护系统安全。",
@@ -163,7 +188,7 @@ enum ArchiveSecurity {
                 continue
             }
             if component == ".." {
-                currentPath = URL(fileURLWithPath: currentPath).deletingLastPathComponent().standardizedFileURL.path
+                currentPath = parentDirectory(of: currentPath)
                 if !isInsideRoot(currentPath) {
                     throw securityError(L10n.t(
                         "压缩包包含越界父级遍历符号链接（\(linkName) → \(rawDestination)），已中止解压以保护系统安全。",
@@ -186,7 +211,7 @@ enum ArchiveSecurity {
                     ))
                 }
                 if dest.hasPrefix("/") {
-                    let lexicalAbs = URL(fileURLWithPath: dest).standardizedFileURL.path
+                    let lexicalAbs = MenuModelBuilder.normalizedPath(dest)
                     if !isInsideRoot(lexicalAbs) {
                         throw securityError(L10n.t(
                             "压缩包包含链式越界符号链接（\(linkName) → \(dest)），已中止解压以保护系统安全。",
@@ -203,6 +228,6 @@ enum ArchiveSecurity {
                 currentPath = nextPath
             }
         }
-        return URL(fileURLWithPath: currentPath).standardizedFileURL.path
+        return currentPath
     }
 }

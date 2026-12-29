@@ -106,8 +106,7 @@ extension AppModel {
     }
 
     static func findCWEBPTool() -> String? {
-        let tools = ["/opt/homebrew/bin/cwebp", "/usr/local/bin/cwebp"]
-        return tools.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
+        ToolboxCatalog.findCWEBPTool()
     }
 
     private func convertWithSips(_ source: URL, format: String, destination: URL, pixelSize: Int? = nil, taskID: UUID? = nil) throws {
@@ -166,19 +165,47 @@ extension AppModel {
         }
     }
 
-    // 用 CoreGraphics 按等比缩放居中绘制正方形透明底 PNG，防止非 1:1 图片生成图标集时拉伸变形
-    private func renderSquareCGImage(from source: URL, pixelSize: Int) throws -> CGImage {
-        let cgImage: CGImage
-        if let src = CGImageSourceCreateWithURL(source as CFURL, nil),
-           let decoded = CGImageSourceCreateImageAtIndex(src, 0, nil) {
-            cgImage = decoded
-        } else if let nsImage = NSImage(contentsOf: source),
-                  let rep = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-            cgImage = rep
-        } else {
-            throw convertError("Unable to decode image: \(source.lastPathComponent)")
+    // 限幅缩略图解码（单次解码最大 maxPixelSize 且自动修正 EXIF 方向，避免超大图/像素炸弹 OOM 与循环重复解码）
+    private func decodeBoundedSourceImage(from source: URL, maxPixelSize: Int = 1024) throws -> CGImage {
+        if let src = CGImageSourceCreateWithURL(source as CFURL, nil) {
+            let count = CGImageSourceGetCount(src)
+            var bestIndex = 0
+            if count > 1 {
+                // 多帧 .icns / 多页图选取像素面积最大的那一帧，避免误选 16x16 低清帧
+                var bestArea = 0
+                for idx in 0..<count {
+                    if let props = CGImageSourceCopyPropertiesAtIndex(src, idx, nil) as? [CFString: Any],
+                       let w = props[kCGImagePropertyPixelWidth] as? Int,
+                       let h = props[kCGImagePropertyPixelHeight] as? Int {
+                        let area = w * h
+                        if area > bestArea {
+                            bestArea = area
+                            bestIndex = idx
+                        }
+                    }
+                }
+            }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            ]
+            if let thumb = CGImageSourceCreateThumbnailAtIndex(src, bestIndex, options as CFDictionary) {
+                return thumb
+            }
         }
+        if let nsImage = NSImage(contentsOf: source) {
+            var proposed = NSRect(x: 0, y: 0, width: maxPixelSize, height: maxPixelSize)
+            if let rep = nsImage.cgImage(forProposedRect: &proposed, context: nil, hints: nil) {
+                return rep
+            }
+        }
+        throw convertError("Unable to decode image: \(source.lastPathComponent)")
+    }
 
+    // 用 CoreGraphics 按等比缩放居中绘制正方形透明底 PNG，防止非 1:1 图片生成图标集时拉伸变形
+    private func renderSquareCGImage(from cgImage: CGImage, pixelSize: Int) throws -> CGImage {
         let srcW = cgImage.width
         let srcH = cgImage.height
         guard srcW > 0, srcH > 0,
@@ -209,8 +236,8 @@ extension AppModel {
         return out
     }
 
-    private func writeAspectFitIconPNG(from source: URL, to destination: URL, pixelSize: Int) throws {
-        let cg = try renderSquareCGImage(from: source, pixelSize: pixelSize)
+    private func writeAspectFitIconPNG(from baseImage: CGImage, to destination: URL, pixelSize: Int) throws {
+        let cg = try renderSquareCGImage(from: baseImage, pixelSize: pixelSize)
         guard let dest = CGImageDestinationCreateWithURL(destination as CFURL, "public.png" as CFString, 1, nil) else {
             throw convertError("Failed to create PNG destination")
         }
@@ -232,13 +259,14 @@ extension AppModel {
 
     private func writeIconset(_ source: URL, to directory: URL, taskID: UUID? = nil) throws {
         let fm = FileManager.default
+        let baseImage = try decodeBoundedSourceImage(from: source, maxPixelSize: 1024)
         try fm.createDirectory(at: directory, withIntermediateDirectories: false)
         do {
             for entry in iconFiles() {
                 if Shell.isCancelled(taskID: taskID) {
                     throw NSError(domain: "Righty", code: 999, userInfo: [NSLocalizedDescriptionKey: "Cancelled"])
                 }
-                try writeAspectFitIconPNG(from: source, to: directory.appendingPathComponent(entry.name), pixelSize: entry.size)
+                try writeAspectFitIconPNG(from: baseImage, to: directory.appendingPathComponent(entry.name), pixelSize: entry.size)
             }
         } catch {
             try? fm.removeItem(at: directory)
@@ -273,6 +301,7 @@ extension AppModel {
 
     private func convertToIOSIconset(_ source: URL, destination: URL, taskID: UUID? = nil) throws {
         let fm = FileManager.default
+        let baseImage = try decodeBoundedSourceImage(from: source, maxPixelSize: 1024)
         try fm.createDirectory(at: destination, withIntermediateDirectories: false)
         do {
             let specs: [(idiom: String, size: String, scale: String, px: Int)] = [
@@ -291,7 +320,7 @@ extension AppModel {
                 if Shell.isCancelled(taskID: taskID) {
                     throw NSError(domain: "Righty", code: 999, userInfo: [NSLocalizedDescriptionKey: "Cancelled"])
                 }
-                try writeAspectFitIconPNG(from: source, to: destination.appendingPathComponent("icon-\(px).png"), pixelSize: px)
+                try writeAspectFitIconPNG(from: baseImage, to: destination.appendingPathComponent("icon-\(px).png"), pixelSize: px)
             }
             let images: [[String: String]] = specs.map { spec in
                 [

@@ -156,8 +156,11 @@ private struct QRCodeSheetView: View {
 
     init(state: QRCodeState, initialText: String, alternateContent: String?, subtitle: String) {
         self.state = state
-        self._text = State(initialValue: initialText)
-        self._qrImage = State(initialValue: QRCodeGenerator.makeImage(from: initialText, dimension: 512))
+        let preferContent = (alternateContent?.isEmpty == false)
+        let defaultText = preferContent ? (alternateContent ?? initialText) : initialText
+        self._text = State(initialValue: defaultText)
+        self._qrImage = State(initialValue: QRCodeGenerator.makeImage(from: defaultText, dimension: 512))
+        self._useFileContent = State(initialValue: preferContent)
         self.pathText = initialText
         self.alternateContent = alternateContent
         self.subtitle = subtitle

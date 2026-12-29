@@ -17,6 +17,9 @@ struct GeneralPage: View {
 
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 16) {
+                    if shouldShowReadinessCard {
+                        quickReadinessCard
+                    }
                     appearanceAndStartupCard
                     cloudMenuCard
                     blacklistCard
@@ -33,10 +36,170 @@ struct GeneralPage: View {
             model.refreshLaunchAtLoginState()
             model.refreshAccessibilityState()
             model.refreshFullDiskAccessState()
+            model.refreshAutomationFinderStatus()
+            model.refreshICloudDesktopStatus()
         }
         .onDisappear {
             copyResetWorkItem?.cancel()
             copyResetWorkItem = nil
+        }
+    }
+
+    // MARK: 0. 快速就绪检查条（可收起）
+
+    private struct ReadinessItem: Identifiable {
+        let id: String
+        let icon: String
+        let tint: Color
+        let title: String
+        let detail: String
+        let buttonTitle: String
+        let buttonRole: GlassButtonRole
+        let disabled: Bool
+        let action: () -> Void
+    }
+
+    private var readinessItems: [ReadinessItem] {
+        var items: [ReadinessItem] = []
+        if !model.extensionEnabled {
+            items.append(ReadinessItem(
+                id: "ext-disabled",
+                icon: "bolt.slash.fill",
+                tint: UI.orange,
+                title: L10n.t("访达扩展未启用", "Finder extension is disabled", lang: lang),
+                detail: L10n.t("启用并重启访达后，即可在访达右键菜单中看到小右键。", "Enable and restart Finder so Righty appears in Finder's context menu.", lang: lang),
+                buttonTitle: L10n.t("启用并重启访达", "Enable & Restart", lang: lang),
+                buttonRole: .primary,
+                disabled: model.isExtensionBusy,
+                action: { model.enableExtension() }
+            ))
+        } else if model.extensionNeedsRestart {
+            items.append(ReadinessItem(
+                id: "ext-restart",
+                icon: "arrow.clockwise.circle.fill",
+                tint: UI.orange,
+                title: L10n.t("重启一次访达即可出现右键菜单", "Restart Finder once to activate menu", lang: lang),
+                detail: L10n.t("首次安装或更新扩展路径后需刷新访达进程，右键菜单才会加载。", "After installing or moving Righty, Finder must restart to load the extension.", lang: lang),
+                buttonTitle: L10n.t("重启访达", "Restart Finder", lang: lang),
+                buttonRole: .primary,
+                disabled: model.isExtensionBusy,
+                action: { model.restartFinder() }
+            ))
+        }
+
+        if model.isDesktopOrDocumentsInICloud && !model.config.cloudMenu.isAnyEnabled {
+            items.append(ReadinessItem(
+                id: "icloud-desktop",
+                icon: "icloud.fill",
+                tint: UI.accent,
+                title: L10n.t("检测到桌面或文稿已开启 iCloud 同步", "Desktop / Documents synced with iCloud", lang: lang),
+                detail: L10n.t("macOS 限制第三方扩展在 iCloud 目录直接弹出右键菜单，开启下方快捷键即可在桌面/文稿呼出。", "macOS restricts Finder extensions inside iCloud folders. Enable Shift + Right-Click to open Righty there.", lang: lang),
+                buttonTitle: L10n.t("开启 Shift + 右键", "Enable Shift + Right-Click", lang: lang),
+                buttonRole: .primary,
+                disabled: false,
+                action: {
+                    var next = model.config.cloudMenu
+                    next.enableModifierRightClick = true
+                    next.modifier = .shift
+                    model.config.cloudMenu = next
+                }
+            ))
+        } else if model.config.cloudMenu.isAnyEnabled && !model.accessibilityGranted {
+            items.append(ReadinessItem(
+                id: "cloud-ax",
+                icon: "hand.raised.fill",
+                tint: UI.orange,
+                title: L10n.t("云盘快捷菜单尚需辅助功能权限", "Cloud menu requires Accessibility permission", lang: lang),
+                detail: L10n.t("授予辅助功能权限后，即可在 iCloud 桌面/文稿与 OneDrive 中响应快捷键。", "Grant Accessibility access so cloud shortcuts work in Finder and Desktop.", lang: lang),
+                buttonTitle: L10n.t("前往授权", "Grant Access", lang: lang),
+                buttonRole: .primary,
+                disabled: false,
+                action: { model.openAccessibilitySettings() }
+            ))
+        }
+
+        if model.automationFinderStatus == .denied {
+            items.append(ReadinessItem(
+                id: "automation-denied",
+                icon: "exclamationmark.triangle.fill",
+                tint: UI.red,
+                title: L10n.t("「控制访达」自动化权限已被拒绝", "Finder Automation permission denied", lang: lang),
+                detail: L10n.t("空白处新建文件、打开终端和云盘菜单需要读取当前访达目录，请在系统设置中重新勾选。", "Creating files in blank areas, opening terminals, and cloud menus need Finder Automation access.", lang: lang),
+                buttonTitle: L10n.t("打开设置", "Open Settings", lang: lang),
+                buttonRole: .normal,
+                disabled: false,
+                action: { openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") }
+            ))
+        }
+
+        if !model.launchAtLogin {
+            items.append(ReadinessItem(
+                id: "launch-login",
+                icon: "sunrise.fill",
+                tint: UI.accent,
+                title: L10n.t("开机自动启动尚未开启", "Launch at Login is off", lang: lang),
+                detail: L10n.t("开启后重启电脑自动静默驻留菜单栏，右键随时即点即用。", "Stay silently in the menu bar after reboot so actions respond immediately.", lang: lang),
+                buttonTitle: L10n.t("立即开启", "Enable", lang: lang),
+                buttonRole: .normal,
+                disabled: false,
+                action: { model.setLaunchAtLogin(true) }
+            ))
+        }
+        return items
+    }
+
+    private var shouldShowReadinessCard: Bool {
+        !model.readinessBannerDismissed && !readinessItems.isEmpty
+    }
+
+    private var quickReadinessCard: some View {
+        let items = readinessItems
+        return GlassSectionCard(
+            icon: "ui_nav_help",
+            title: L10n.t("快速就绪检查", "Quick Setup Check", lang: lang),
+            accessory: {
+                GlassButton(title: L10n.t("收起", "Dismiss", lang: lang), systemImage: "xmark", role: .subtle) {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        model.dismissReadinessBanner()
+                    }
+                }
+            }
+        ) {
+            VStack(spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                    HStack(spacing: 12) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(item.tint)
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(item.tint.opacity(0.14)))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(UI.text)
+                            Text(item.detail)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(UI.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        Spacer(minLength: 10)
+
+                        GlassButton(
+                            title: item.buttonTitle,
+                            role: item.buttonRole,
+                            disabled: item.disabled,
+                            action: item.action
+                        )
+                    }
+                    .padding(.vertical, 8)
+
+                    if index < items.count - 1 {
+                        glassDivider
+                    }
+                }
+            }
         }
     }
 
@@ -103,7 +266,10 @@ struct GeneralPage: View {
                     subtitle: model.config.showMenuBarIcon
                         ? L10n.t("点窗口红叉只关窗口，图标常驻顶部菜单栏", "Closing this window keeps Righty active in the menu bar", lang: lang)
                         : L10n.t("已隐藏菜单栏图标，后续可从「应用程序 → Righty」打开本窗口", "Menu bar icon hidden. Reopen Righty from /Applications anytime", lang: lang),
-                    isOn: $model.config.showMenuBarIcon
+                    isOn: Binding(
+                        get: { model.config.showMenuBarIcon },
+                        set: { model.setShowMenuBarIconWithConfirmation($0) }
+                    )
                 )
 
                 glassDivider
@@ -304,8 +470,11 @@ struct GeneralPage: View {
             accessory: {
                 GlassButton(title: L10n.t("重新检测", "Re-check", lang: lang), systemImage: "arrow.clockwise") {
                     UIAssetCache.shared.invalidateDynamicStatus()
+                    model.refreshExtensionState()
                     model.refreshAccessibilityState()
                     model.refreshFullDiskAccessState()
+                    model.refreshAutomationFinderStatus()
+                    model.refreshICloudDesktopStatus()
                     model.notifyFinderCacheRefresh()
                     model.prewarmAssetsAndNotify(config: model.config)
                 }
@@ -382,9 +551,13 @@ struct GeneralPage: View {
                     subtitle: L10n.t("保障桌面、文稿、下载及受保护目录的文件读写、改图标与解压缩畅通", "Ensures smooth file operations, icons, and archives in protected folders", lang: lang)
                 ) {
                     HStack(spacing: 8) {
-                        if model.fullDiskAccessGranted {
-                            StatusPill(text: L10n.t("已授权", "Granted", lang: lang), tint: UI.green, dot: true)
-                        }
+                        StatusPill(
+                            text: model.fullDiskAccessGranted
+                                ? L10n.t("已授权", "Granted", lang: lang)
+                                : L10n.t("未授权", "Not Granted", lang: lang),
+                            tint: model.fullDiskAccessGranted ? UI.green : UI.orange,
+                            dot: true
+                        )
                         GlassButton(
                             title: model.fullDiskAccessGranted ? L10n.t("管理", "Manage", lang: lang) : L10n.t("打开设置", "Open Settings", lang: lang),
                             systemImage: "arrow.up.forward"
@@ -396,12 +569,28 @@ struct GeneralPage: View {
 
                 glassDivider
 
-                permissionActionRow(
+                settingRow(
                     title: L10n.t("自动化 · 控制访达", "Automation · Finder", lang: lang),
-                    subtitle: L10n.t("用于获取当前访达目录、新建文件定位与打开终端", "Required to detect active Finder folder and target actions", lang: lang),
-                    buttonTitle: L10n.t("打开设置", "Open Settings", lang: lang)
+                    subtitle: L10n.t("用于获取当前访达目录、新建文件定位与打开终端", "Required to detect active Finder folder and target actions", lang: lang)
                 ) {
-                    openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")
+                    HStack(spacing: 8) {
+                        switch model.automationFinderStatus {
+                        case .granted:
+                            StatusPill(text: L10n.t("已授权", "Granted", lang: lang), tint: UI.green, dot: true)
+                        case .denied:
+                            StatusPill(text: L10n.t("已被拒绝", "Denied", lang: lang), tint: UI.red, dot: true)
+                        case .notDetermined:
+                            StatusPill(text: L10n.t("按需弹窗", "Prompt on Use", lang: lang), tint: UI.tertiary, dot: true)
+                        case .unknown:
+                            EmptyView()
+                        }
+                        GlassButton(
+                            title: model.automationFinderStatus == .granted ? L10n.t("管理", "Manage", lang: lang) : L10n.t("打开设置", "Open Settings", lang: lang),
+                            systemImage: "arrow.up.forward"
+                        ) {
+                            openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")
+                        }
+                    }
                 }
 
                 glassDivider
@@ -413,9 +602,13 @@ struct GeneralPage: View {
                         : L10n.t("用于云盘快捷呼出菜单及「新建文件后自动进入重命名」", "Used for cloud folder shortcuts and auto-rename after creating files", lang: lang)
                 ) {
                     HStack(spacing: 8) {
-                        if model.accessibilityGranted {
-                            StatusPill(text: L10n.t("已授权", "Granted", lang: lang), tint: UI.green, dot: true)
-                        }
+                        StatusPill(
+                            text: model.accessibilityGranted
+                                ? L10n.t("已授权", "Granted", lang: lang)
+                                : L10n.t("未授权", "Not Granted", lang: lang),
+                            tint: model.accessibilityGranted ? UI.green : UI.orange,
+                            dot: true
+                        )
                         GlassButton(
                             title: model.accessibilityGranted ? L10n.t("管理", "Manage", lang: lang) : L10n.t("打开设置", "Open Settings", lang: lang),
                             systemImage: "arrow.up.forward"
@@ -427,15 +620,27 @@ struct GeneralPage: View {
 
                 glassDivider
 
-                permissionActionRow(
+                settingRow(
                     title: L10n.t("访达扩展开关", "Finder Extensions", lang: lang),
-                    subtitle: L10n.t("在系统「登录项与扩展 → 访达」中管理扩展启用状态", "Manage the Finder Sync extension in System Settings", lang: lang),
-                    buttonTitle: L10n.t("打开设置", "Open Settings", lang: lang)
+                    subtitle: L10n.t("在系统「登录项与扩展 → 访达」中管理扩展启用状态", "Manage the Finder Sync extension in System Settings", lang: lang)
                 ) {
-                    if #available(macOS 15.0, *) {
-                        openExternal("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
-                    } else {
-                        openExternal("x-apple.systempreferences:com.apple.ExtensionsPreferences")
+                    let isHealthy = model.extensionEnabled && !model.extensionNeedsRestart
+                    HStack(spacing: 8) {
+                        StatusPill(
+                            text: model.extensionState,
+                            tint: isHealthy ? UI.green : UI.orange,
+                            dot: true
+                        )
+                        GlassButton(
+                            title: L10n.t("打开设置", "Open Settings", lang: lang),
+                            systemImage: "arrow.up.forward"
+                        ) {
+                            if #available(macOS 15.0, *) {
+                                openExternal("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
+                            } else {
+                                openExternal("x-apple.systempreferences:com.apple.ExtensionsPreferences")
+                            }
+                        }
                     }
                 }
             }
@@ -473,12 +678,6 @@ struct GeneralPage: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
-        }
-    }
-
-    private func permissionActionRow(title: String, subtitle: String, buttonTitle: String, action: @escaping () -> Void) -> some View {
-        settingRow(title: title, subtitle: subtitle) {
-            GlassButton(title: buttonTitle, systemImage: "arrow.up.forward", action: action)
         }
     }
 }

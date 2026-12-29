@@ -281,7 +281,13 @@ enum L10n {
 
     // MARK: - 扩展状态文本
 
-    static func extensionStateLabel(enabled: Bool, lang: AppLanguage) -> String {
-        enabled ? t("已启用", "Enabled", lang: lang) : t("未启用", "Disabled", lang: lang)
+    static func extensionStateLabel(enabled: Bool, needsRestart: Bool = false, lang: AppLanguage) -> String {
+        if !enabled {
+            return t("未启用", "Disabled", lang: lang)
+        }
+        if needsRestart {
+            return t("需重启访达", "Restart Finder", lang: lang)
+        }
+        return t("已启用", "Enabled", lang: lang)
     }
 }

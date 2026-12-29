@@ -330,7 +330,9 @@ final class CloudMenuMonitor: NSObject {
             selected: selected,
             targeted: targeted,
             appURLResolver: { UIAssetCache.shared.appURL(for: $0) },
-            customAppExists: { UIAssetCache.shared.fileExists(atPath: $0) }
+            customAppExists: { UIAssetCache.shared.fileExists(atPath: $0) },
+            has7zTool: UIAssetCache.shared.has7zTool(),
+            hasCWEBPTool: UIAssetCache.shared.hasCWEBPTool()
         )
 
         // 1. 新建文件（仅空白处）
@@ -340,14 +342,6 @@ final class CloudMenuMonitor: NSObject {
             newFileItem.image = showIcons ? menuIcon("new_file") : nil
             let newFileMenu = NSMenu(title: newFileTitle)
             newFileMenu.autoenablesItems = false
-
-            let viaPanel = NSMenuItem(title: L10n.t("通过窗口创建新文件", "New File via Save Panel…", lang: lang), action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
-            viaPanel.target = self
-            viaPanel.tag = register(baseCommand(action: .createFileViaPanel, selected: selected, targeted: targeted))
-            if showIcons {
-                viaPanel.image = sized16(NSWorkspace.shared.icon(for: .data))
-            }
-            newFileMenu.addItem(viaPanel)
 
             let enabledTypes = config.newFileTypes.filter { $0.enabled && !$0.normalizedExt.isEmpty }
             for type in enabledTypes {
@@ -367,6 +361,14 @@ final class CloudMenuMonitor: NSObject {
                 empty.isEnabled = false
                 newFileMenu.addItem(empty)
             }
+            newFileMenu.addItem(.separator())
+            let viaPanel = NSMenuItem(title: L10n.t("通过窗口创建新文件…", "New File via Save Panel…", lang: lang), action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
+            viaPanel.target = self
+            viaPanel.tag = register(baseCommand(action: .createFileViaPanel, selected: selected, targeted: targeted))
+            if showIcons {
+                viaPanel.image = sized16(NSWorkspace.shared.icon(for: .data))
+            }
+            newFileMenu.addItem(viaPanel)
             newFileItem.submenu = newFileMenu
             menu.addItem(newFileItem)
         }
@@ -376,7 +378,7 @@ final class CloudMenuMonitor: NSObject {
             menu.addItem(buildSendToSubmenu(
                 title: L10n.t("复制文件到…", "Copy to…", lang: lang),
                 iconName: "send_to_copy",
-                dirs: config.copyToDirs,
+                dirs: MenuModelBuilder.effectiveCopyToDirs(for: config),
                 action: .copyToDirectory,
                 selected: selected,
                 targeted: targeted,
@@ -388,7 +390,7 @@ final class CloudMenuMonitor: NSObject {
             menu.addItem(buildSendToSubmenu(
                 title: L10n.t("移动文件到…", "Move to…", lang: lang),
                 iconName: "send_to_move",
-                dirs: config.moveToDirs,
+                dirs: MenuModelBuilder.effectiveMoveToDirs(for: config),
                 action: .moveToDirectory,
                 selected: selected,
                 targeted: targeted,

@@ -6,28 +6,11 @@ extension AppModel {
     // MARK: - 压缩引擎工具查找
 
     static func find7zTool() -> String? {
-        var candidates: [String] = []
-        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("bin/7zz").path {
-            candidates.append(bundled)
-        }
-        candidates += [
-            "/opt/homebrew/bin/7zz",
-            "/opt/homebrew/bin/7z",
-            "/usr/local/bin/7zz",
-            "/usr/local/bin/7z",
-            "/opt/homebrew/bin/7za",
-            "/usr/local/bin/7za",
-        ]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+        ToolboxCatalog.find7zTool()
     }
 
     static func findXZTool() -> String? {
-        let candidates = [
-            "/opt/homebrew/bin/xz",
-            "/usr/local/bin/xz",
-            "/usr/bin/xz",
-        ]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+        ToolboxCatalog.findXZTool()
     }
 
     private static let archiveCommandTimeout: TimeInterval = 3600
@@ -717,7 +700,7 @@ extension AppModel {
                     let promptHint = attempt == 1
                         ? L10n.t("「\(archive.lastPathComponent)」已加密，请输入密码继续解压：", "\"\(archive.lastPathComponent)\" is encrypted. Enter password to extract:", lang: lang)
                         : L10n.t("密码错误，请重新输入「\(archive.lastPathComponent)」的解压密码（第 \(attempt)/3 次）：", "Wrong password. Re-enter password for \"\(archive.lastPathComponent)\" (attempt \(attempt)/3):", lang: lang)
-                    guard let password = promptArchivePassword(message: promptHint, lang: lang) else {
+                    guard let password = promptArchivePassword(message: promptHint, lang: lang, taskID: taskID) else {
                         throw Self.cancelledError(lang: lang)
                     }
                     if Shell.isCancelled(taskID: taskID) {
@@ -763,6 +746,7 @@ extension AppModel {
 
         if !forceSubfolder && realEntries.count == 1 {
             let single = realEntries[0]
+            try ArchiveSecurity.validateSingleRootForUnwrap(single, lang: lang)
             let directTarget = destination.appendingPathComponent(single.lastPathComponent)
             if !ConfigStore.entryExists(atPath: directTarget.path) {
                 try fm.moveItem(at: single, to: directTarget)
@@ -968,9 +952,10 @@ extension AppModel {
         throw NSError(domain: "Righty", code: 1, userInfo: [NSLocalizedDescriptionKey: errText.isEmpty ? L10n.t("\(ext) 解压失败", "\(ext) extraction failed", lang: lang) : errText])
     }
 
-    private func promptArchivePassword(message: String, lang: AppLanguage) -> String? {
+    private func promptArchivePassword(message: String, lang: AppLanguage, taskID: UUID? = nil) -> String? {
         var entered: String?
         DispatchQueue.main.sync {
+            guard !Shell.isCancelled(taskID: taskID) else { return }
             let alert = NSAlert()
             self.applyAppearance(to: alert)
             alert.alertStyle = .informational

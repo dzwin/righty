@@ -286,15 +286,9 @@ final class BackgroundTaskQueue {
     }
 
     private func finish(_ id: UUID) {
+        // 先在锁内原子摘除运行态记录，再清理暂存与取消表，避免并发 cancel(id:) 重新插入残留的取消标志或误弹取消提示
         lock.lock()
         let finishedHandler = onTaskFinished
-        lock.unlock()
-
-        finishedHandler?(id)
-        Shell.cleanupStagingURLs(for: id)
-        Shell.clearCancellation(taskID: id)
-
-        lock.lock()
         let removedLifecycle = lifecycles.removeValue(forKey: id) != nil
         let removedOp = operations.removeValue(forKey: id) != nil
         let before = items.count
@@ -303,6 +297,10 @@ final class BackgroundTaskQueue {
         let snap = items
         let changeHandler = onChange
         lock.unlock()
+
+        finishedHandler?(id)
+        Shell.cleanupStagingURLs(for: id)
+        Shell.clearCancellation(taskID: id)
 
         if changed {
             changeHandler?(snap)

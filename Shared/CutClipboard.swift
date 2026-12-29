@@ -96,6 +96,44 @@ enum CutClipboardStore {
         try? FileManager.default.removeItem(at: stateFileURL)
     }
 
+    // 仅当磁盘上的剪切状态仍属于指定 changeCount 时才原子更新，避免后台粘贴失败覆盖用户新发起的剪切
+    @discardableResult
+    static func updateIfMatching(
+        pasteboardChangeCount expectedChangeCount: Int,
+        paths: [String],
+        hiddenByCut: Bool,
+        hiddenPaths: [String]? = nil
+    ) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: stateFileURL),
+              let current = try? JSONDecoder().decode(CutClipboardState.self, from: data),
+              current.pasteboardChangeCount == expectedChangeCount else {
+            return false
+        }
+        if paths.isEmpty {
+            try? FileManager.default.removeItem(at: stateFileURL)
+            return true
+        }
+        let updated = CutClipboardState(
+            paths: paths,
+            pasteboardChangeCount: expectedChangeCount,
+            hiddenByCut: hiddenByCut,
+            hiddenPaths: hiddenPaths
+        )
+        do {
+            try FileManager.default.createDirectory(at: ConfigStore.directoryURL, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let encoded = try encoder.encode(updated)
+            try encoded.write(to: stateFileURL, options: .atomic)
+            return true
+        } catch {
+            NSLog("Righty: 更新剪切状态失败: \(error)")
+            return false
+        }
+    }
+
     // 剪贴板还没被覆盖、且源文件仍在时返回当前剪切状态
     static func activeState(currentPasteboardChangeCount: Int? = nil) -> CutClipboardState? {
         guard access(stateFileURL.path, F_OK) == 0 else { return nil }

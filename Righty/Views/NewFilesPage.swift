@@ -8,6 +8,7 @@ struct NewFilesPage: View {
     @EnvironmentObject var model: AppModel
     @State private var draggedID: UUID?
     @State private var scrollToID: UUID?
+    @State private var showingAddSheet = false
 
     private var lang: AppLanguage { model.config.language }
 
@@ -78,7 +79,7 @@ struct NewFilesPage: View {
                     }
                 }
                 GlassButton(title: L10n.t("添加类型", "Add Type", lang: lang), systemImage: "plus", role: .primary) {
-                    scrollToID = model.addFileType()
+                    showingAddSheet = true
                 }
             }
 
@@ -156,6 +157,9 @@ struct NewFilesPage: View {
                                 displayName: L10n.newFileName(for: snapshot, lang: lang),
                                 templateMissing: templateMissing,
                                 onPickTemplate: { model.pickTemplate(for: snapshot.id) },
+                                onRestoreBuiltinTemplate: snapshot.builtinTemplatePath.map { path in
+                                    { model.restoreBuiltinTemplate(for: snapshot.id, templatePath: path) }
+                                },
                                 onClearTemplate: { model.clearTemplate(for: snapshot.id) },
                                 onDelete: { model.removeFileType(id: snapshot.id) }
                             )
@@ -194,6 +198,190 @@ struct NewFilesPage: View {
             .padding(.horizontal, 26)
             .padding(.bottom, 22)
         }
+        .sheet(isPresented: $showingAddSheet) {
+            AddFileTypeSheet(lang: lang) { name, ext, templatePath in
+                scrollToID = model.addFileType(name: name, ext: ext, templatePath: templatePath)
+            }
+        }
+    }
+}
+
+private struct AddFileTypeSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let lang: AppLanguage
+    let onAdd: (String, String, String?) -> Void
+
+    @State private var extInput: String = ""
+    @State private var nameInput: String = ""
+    @State private var nameEditedManually = false
+    @State private var templatePath: String?
+    @FocusState private var extFocused: Bool
+
+    private var cleanExt: String {
+        NewFileType.normalizeExt(extInput)
+    }
+
+    private var suggestedName: String {
+        guard !cleanExt.isEmpty else { return "" }
+        let upper = cleanExt.uppercased()
+        return "\(upper) (.\(cleanExt))"
+    }
+
+    private var effectiveName: String {
+        let trimmed = nameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? suggestedName : trimmed
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                Image(systemName: "doc.badge.plus")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(UI.accent)
+                Text(L10n.t("添加新建文件类型", "Add New File Type", lang: lang))
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .foregroundStyle(UI.text)
+                Spacer()
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(L10n.t("文件扩展名", "File Extension", lang: lang))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(UI.secondary)
+                    HStack(spacing: 4) {
+                        Text(".")
+                            .font(.system(size: 13, weight: .bold, design: .monospaced))
+                            .foregroundStyle(UI.tertiary)
+                        TextField(L10n.t("例如：md、log、toml", "e.g. md, log, toml", lang: lang), text: $extInput)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13, design: .monospaced))
+                            .foregroundStyle(UI.text)
+                            .focused($extFocused)
+                            .onChange(of: extInput) { _, newValue in
+                                let normalized = NewFileType.normalizeExt(newValue)
+                                if !nameEditedManually {
+                                    nameInput = normalized.isEmpty ? "" : "\(normalized.uppercased()) (.\(normalized))"
+                                }
+                                if let builtin = NewFileType.builtinTemplatePath(forExt: normalized),
+                                   templatePath == nil || templatePath?.hasPrefix("builtin:") == true {
+                                    templatePath = builtin
+                                } else if templatePath?.hasPrefix("builtin:") == true {
+                                    templatePath = nil
+                                }
+                            }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(UI.glassInputFill))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(UI.glassStrokeBottom, lineWidth: 0.8))
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(L10n.t("菜单显示名称", "Menu Display Name", lang: lang))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(UI.secondary)
+                    TextField(L10n.t("例如：日志文件 (.log)", "e.g. Log File (.log)", lang: lang), text: $nameInput)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13))
+                        .foregroundStyle(UI.text)
+                        .onChange(of: nameInput) { _, newValue in
+                            if !newValue.isEmpty && newValue != suggestedName {
+                                nameEditedManually = true
+                            } else if newValue.isEmpty {
+                                nameEditedManually = false
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(UI.glassInputFill))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(UI.glassStrokeBottom, lineWidth: 0.8))
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(L10n.t("模板文件（可选）", "Template File (Optional)", lang: lang))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(UI.secondary)
+                    HStack(spacing: 8) {
+                        if let path = templatePath, !path.isEmpty {
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(UI.accent)
+                                Text(path.hasPrefix("builtin:")
+                                     ? L10n.t("内置空白模板", "Built-in Template", lang: lang)
+                                     : URL(fileURLWithPath: path).lastPathComponent)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(UI.text)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer()
+                                Button {
+                                    templatePath = nil
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(UI.tertiary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(UI.glassInputFill))
+                        } else {
+                            Text(L10n.t("未绑定（默认新建空文件）", "None (creates an empty file)", lang: lang))
+                                .font(.system(size: 12))
+                                .foregroundStyle(UI.tertiary)
+                            Spacer()
+                        }
+
+                        GlassButton(title: L10n.t("选择文件…", "Choose…", lang: lang), systemImage: "paperclip") {
+                            let panel = NSOpenPanel()
+                            model.applyAppearance(to: panel)
+                            panel.canChooseFiles = true
+                            panel.canChooseDirectories = false
+                            panel.allowsMultipleSelection = false
+                            panel.prompt = L10n.t("选择模板", "Choose Template", lang: lang)
+                            if panel.runModal() == .OK, let url = panel.url {
+                                templatePath = url.path
+                                if cleanExt.isEmpty && !url.pathExtension.isEmpty {
+                                    extInput = url.pathExtension
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HStack {
+                Spacer()
+                GlassButton(title: L10n.t("取消", "Cancel", lang: lang)) {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                GlassButton(
+                    title: L10n.t("添加", "Add", lang: lang),
+                    systemImage: "plus",
+                    role: .primary,
+                    disabled: cleanExt.isEmpty
+                ) {
+                    onAdd(effectiveName, cleanExt, templatePath)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(.top, 4)
+        }
+        .padding(22)
+        .frame(width: 410)
+        .background(LiquidGlassCanvasBackground())
+        .onAppear {
+            DispatchQueue.main.async {
+                extFocused = true
+            }
+        }
     }
 }
 
@@ -204,6 +392,7 @@ private struct NewFileGlassRow: View {
     let displayName: String
     let templateMissing: Bool
     let onPickTemplate: () -> Void
+    let onRestoreBuiltinTemplate: (() -> Void)?
     let onClearTemplate: () -> Void
     let onDelete: () -> Void
 
@@ -296,6 +485,32 @@ private struct NewFileGlassRow: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
             .background(Capsule().fill(missing ? UI.orange.opacity(0.14) : UI.glassInputFill))
+        } else if let onRestoreBuiltinTemplate {
+            Menu {
+                Button {
+                    onRestoreBuiltinTemplate()
+                } label: {
+                    Label(L10n.t("恢复内置空白模板", "Restore Built-in Template", lang: lang), systemImage: "arrow.counterclockwise")
+                }
+                Button {
+                    onPickTemplate()
+                } label: {
+                    Label(L10n.t("选择本地模板文件…", "Choose Local Template…", lang: lang), systemImage: "paperclip")
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "paperclip")
+                        .font(.system(size: 10.5))
+                    Text(L10n.t("绑定模板…", "Attach Template…", lang: lang))
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .foregroundStyle(UI.link)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(UI.accent.opacity(0.12)))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
         } else {
             Button(action: onPickTemplate) {
                 HStack(spacing: 4) {

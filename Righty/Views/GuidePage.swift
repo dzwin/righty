@@ -6,6 +6,7 @@ import AppKit
 struct GuidePage: View {
     @EnvironmentObject var model: AppModel
     @State private var copiedCommand = false
+    @State private var showManualTerminalFix = false
     @State private var copyResetWorkItem: DispatchWorkItem?
 
     private var lang: AppLanguage { model.config.language }
@@ -104,13 +105,14 @@ struct GuidePage: View {
     }
 
     private var extensionCard: some View {
-        GlassSectionCard(
+        let isHealthy = model.extensionEnabled && !model.extensionNeedsRestart
+        return GlassSectionCard(
             icon: "ui_tool_fileInfo",
             title: L10n.t("访达扩展健康状态", "Finder Extension Status", lang: lang),
             accessory: {
                 StatusPill(
                     text: model.extensionState,
-                    tint: model.extensionEnabled ? UI.green : UI.orange,
+                    tint: isHealthy ? UI.green : UI.orange,
                     dot: true
                 )
             }
@@ -126,55 +128,84 @@ struct GuidePage: View {
                             model.enableExtension()
                         }
                     }
-                    GlassButton(title: L10n.t("重启访达", "Restart Finder", lang: lang), systemImage: "arrow.clockwise", disabled: model.isExtensionBusy) {
+                    GlassButton(
+                        title: L10n.t("重启访达", "Restart Finder", lang: lang),
+                        systemImage: "arrow.clockwise",
+                        role: model.extensionNeedsRestart ? .primary : .normal,
+                        disabled: model.isExtensionBusy
+                    ) {
                         model.restartFinder()
                     }
                     Spacer()
                 }
 
                 Text(L10n.t(
-                    "右键菜单未刷新时点「重启访达」即可生效；也支持通过下方终端命令手动注册并生效：",
-                    "Click Restart Finder if the menu does not update, or re-register manually in Terminal:",
+                    "右键菜单未刷新时点击上方「重启访达」即可生效。",
+                    "Click Restart Finder above if the context menu does not refresh immediately.",
                     lang: lang
                 ))
                     .font(.system(size: 12))
                     .foregroundStyle(UI.secondary)
 
-                let cmd = "/usr/bin/pluginkit -a \"\(model.extensionBundlePath)\" && /usr/bin/pluginkit -e use -i \(model.extensionBundleID) && killall Finder"
-                HStack(spacing: 10) {
-                    Text(cmd)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(UI.text)
-                        .textSelection(.enabled)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    GlassButton(
-                        title: copiedCommand ? L10n.t("已复制", "Copied", lang: lang) : L10n.t("复制命令", "Copy", lang: lang),
-                        systemImage: copiedCommand ? "checkmark" : "doc.on.doc",
-                        role: .normal
-                    ) {
-                        let pb = NSPasteboard.general
-                        pb.clearContents()
-                        pb.setString(cmd, forType: .string)
-                        copiedCommand = true
-                        copyResetWorkItem?.cancel()
-                        let work = DispatchWorkItem { copiedCommand = false }
-                        copyResetWorkItem = work
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        showManualTerminalFix.toggle()
                     }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: showManualTerminalFix ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(UI.tertiary)
+                            .frame(width: 12)
+                        Image(systemName: "terminal")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(UI.secondary)
+                        Text(L10n.t("手动终端修复命令（高级）", "Manual Terminal Fix (Advanced)", lang: lang))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(UI.secondary)
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(UI.glassInputFill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(UI.glassStrokeBottom, lineWidth: 0.7)
-                )
+                .buttonStyle(.plain)
+
+                if showManualTerminalFix {
+                    let cmd = "/usr/bin/pluginkit -a \"\(model.extensionBundlePath)\" && /usr/bin/pluginkit -e use -i \(model.extensionBundleID) && killall Finder"
+                    HStack(spacing: 10) {
+                        Text(cmd)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(UI.text)
+                            .textSelection(.enabled)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        GlassButton(
+                            title: copiedCommand ? L10n.t("已复制", "Copied", lang: lang) : L10n.t("复制命令", "Copy", lang: lang),
+                            systemImage: copiedCommand ? "checkmark" : "doc.on.doc",
+                            role: .normal
+                        ) {
+                            let pb = NSPasteboard.general
+                            pb.clearContents()
+                            pb.setString(cmd, forType: .string)
+                            copiedCommand = true
+                            copyResetWorkItem?.cancel()
+                            let work = DispatchWorkItem { copiedCommand = false }
+                            copyResetWorkItem = work
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(UI.glassInputFill)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(UI.glassStrokeBottom, lineWidth: 0.7)
+                    )
+                }
 
                 if !model.lastMessage.isEmpty {
                     Text(model.lastMessage)

@@ -422,13 +422,23 @@ enum MenuModelBuilder {
         return result
     }
 
+    static func effectiveCopyToDirs(for config: RightyConfig) -> [CommonDir] {
+        config.syncSendToWithCommonDirs ? config.commonDirs : config.copyToDirs
+    }
+
+    static func effectiveMoveToDirs(for config: RightyConfig) -> [CommonDir] {
+        config.syncSendToWithCommonDirs ? config.commonDirs : config.moveToDirs
+    }
+
     static func buildPlan(
         config: RightyConfig,
         isItemContext: Bool,
         selected: [URL],
         targeted: URL?,
         appURLResolver: (ToolboxDescriptor) -> URL?,
-        customAppExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+        customAppExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
+        has7zTool: Bool = true,
+        hasCWEBPTool: Bool = true
     ) -> BuiltMenuPlan {
         // 选中很多文件时只抽检前 200 项，防止主线程 stat 拖慢右键菜单弹出
         let sample = selected.prefix(200)
@@ -482,6 +492,8 @@ enum MenuModelBuilder {
         for entry in config.toolboxItems where entry.enabled {
             guard let descriptor = ToolboxCatalog.descriptor(for: entry.key) else { continue }
             if entry.key == "addCommonDir" && !config.showCommonDirectoryMenu { continue }
+            if !has7zTool && ToolboxCatalog.keysRequiring7z.contains(entry.key) { continue }
+            if !hasCWEBPTool && ToolboxCatalog.keysRequiringCWEBP.contains(entry.key) { continue }
             if (entry.key == "compressSeparateZip" || entry.key == "compressSeparate7z") && selected.count < 2 {
                 continue
             }
