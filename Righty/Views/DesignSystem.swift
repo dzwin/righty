@@ -117,7 +117,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         switch self {
         case .general: return L10n.t("通用设置", "General", lang: lang)
         case .newFiles: return L10n.t("新建文件", "New Files", lang: lang)
-        case .sendTo: return L10n.t("发送文件到…", "Send To…", lang: lang)
+        case .sendTo: return L10n.t("发送文件到", "Send To", lang: lang)
         case .commonDirs: return L10n.t("常用目录", "Favorites", lang: lang)
         case .fileIcons: return L10n.t("文件（夹）图标", "Folder Icons", lang: lang)
         case .toolbox: return L10n.t("工具箱", "Toolbox", lang: lang)

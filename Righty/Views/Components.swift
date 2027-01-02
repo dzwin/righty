@@ -298,6 +298,7 @@ struct EditableGlassTextField: View {
     var color: Color = UI.text
     var prefix: String? = nil
     var width: CGFloat? = nil
+    var verticalPadding: CGFloat = 4
     var alignment: Alignment = .leading
     var allowEmpty: Bool = false
     var sanitize: ((String) -> String)? = nil
@@ -364,27 +365,34 @@ struct EditableGlassTextField: View {
                         }
                 }
                 .padding(.horizontal, 7)
-                .padding(.vertical, 4)
+                .padding(.vertical, verticalPadding)
                 .frame(width: width, alignment: alignment)
             } else {
                 Button(action: beginEditing) {
                     Group {
                         if alignment == .center {
-                            Text(text.isEmpty ? placeholder : text)
-                                .font(font)
-                                .foregroundStyle(text.isEmpty ? UI.tertiary : color)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .padding(.horizontal, 14)
-                                .overlay(alignment: .trailing) {
-                                    if width == nil && isHovering {
-                                        Image(systemName: "pencil")
-                                            .font(.system(size: 10, weight: .medium))
-                                            .foregroundStyle(UI.tertiary)
-                                            .transition(.opacity)
-                                    }
+                            HStack(spacing: prefix != nil ? 1 : 0) {
+                                if let prefix {
+                                    Text(prefix)
+                                        .font(font)
+                                        .foregroundStyle(UI.tertiary)
                                 }
+                                Text(text.isEmpty ? placeholder : text)
+                                    .font(font)
+                                    .foregroundStyle(text.isEmpty ? UI.tertiary : color)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.horizontal, 14)
+                            .overlay(alignment: .trailing) {
+                                if width == nil && isHovering {
+                                    Image(systemName: "pencil")
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(UI.tertiary)
+                                        .transition(.opacity)
+                                }
+                            }
                         } else {
                             HStack(spacing: prefix != nil ? 1 : 5) {
                                 if let prefix {
@@ -407,7 +415,7 @@ struct EditableGlassTextField: View {
                         }
                     }
                     .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, verticalPadding)
                     .frame(width: width, alignment: alignment)
                     .contentShape(Rectangle())
                 }

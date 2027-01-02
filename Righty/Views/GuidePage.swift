@@ -149,11 +149,7 @@ struct GuidePage: View {
         ) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
-                    if model.extensionEnabled {
-                        GlassButton(title: L10n.t("停用访达扩展", "Disable Extension", lang: lang), systemImage: "pause.circle", role: .destructive, disabled: model.isExtensionBusy) {
-                            model.disableExtension()
-                        }
-                    } else {
+                    if !model.extensionEnabled {
                         GlassButton(title: L10n.t("启用并重启访达", "Enable & Restart Finder", lang: lang), systemImage: "play.circle.fill", role: .primary, disabled: model.isExtensionBusy) {
                             model.enableExtension()
                         }
@@ -173,6 +169,11 @@ struct GuidePage: View {
                         model.openExtensionSettings()
                     }
                     Spacer()
+                    if model.extensionEnabled {
+                        GlassButton(title: L10n.t("停用访达扩展", "Disable Extension", lang: lang), systemImage: "pause.circle", role: .destructive, disabled: model.isExtensionBusy) {
+                            confirmDisableExtension()
+                        }
+                    }
                 }
 
                 Text(L10n.t(
@@ -369,6 +370,27 @@ struct GuidePage: View {
                 .foregroundStyle(UI.secondary)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func confirmDisableExtension() {
+        let alert = NSAlert()
+        model.applyAppearance(to: alert)
+        alert.alertStyle = .warning
+        alert.messageText = L10n.t("停用访达扩展？", "Disable Finder Extension?", lang: lang)
+        alert.informativeText = L10n.t(
+            "停用后，访达右键菜单将不再显示小右键（需重启一次访达生效）。你可随时在此页或左侧底栏重新启用。",
+            "Righty will stop appearing in Finder's context menu after Finder restarts. You can re-enable it anytime here or from the sidebar.",
+            lang: lang
+        )
+        let cancelButton = alert.addButton(withTitle: L10n.t("取消", "Cancel", lang: lang))
+        cancelButton.keyEquivalent = "\u{1b}"
+        let disableButton = alert.addButton(withTitle: L10n.t("停用", "Disable", lang: lang))
+        disableButton.hasDestructiveAction = true
+        disableButton.keyEquivalent = ""
+
+        if alert.runModal() == .alertSecondButtonReturn {
+            model.disableExtension()
         }
     }
 

@@ -100,19 +100,6 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             return
         }
 
-        reopenObserver = DistributedNotificationCenter.default().addObserver(
-            forName: .rightyReopenMainWindow,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            guard let self else { return }
-            if let raw = note.object as? String,
-               let target = SidebarSection(rawValue: raw) {
-                self.model.requestedSection = target
-            }
-            self.showMainWindow()
-        }
-
         powerOffObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willPowerOffNotification,
             object: nil,
@@ -122,6 +109,20 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         }
 
         model = AppModel()
+
+        reopenObserver = DistributedNotificationCenter.default().addObserver(
+            forName: .rightyReopenMainWindow,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self, self.model != nil else { return }
+            if let raw = note.object as? String,
+               let target = SidebarSection(rawValue: raw) {
+                self.model.requestedSection = target
+            }
+            self.showMainWindow()
+        }
+
         NSApp.servicesProvider = self
         setupMainMenu()
         setupStatusItem()
@@ -352,6 +353,7 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         QRCodeWindowPresenter.shared.applyAppearance(mode)
         FileInfoWindowPresenter.shared.applyAppearance(mode)
         TaskProgressWindowPresenter.shared.applyAppearance(mode)
+        NonModalAlertPresenter.shared.applyAppearance(mode)
     }
 
     private func applyLanguage(_ lang: AppLanguage) {
@@ -458,6 +460,7 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
 
     @objc func showMainWindow() {
         let isNew = (mainWindow == nil)
+        let wasVisible = mainWindow?.isVisible == true && mainWindow?.isMiniaturized == false
         let window = ensureMainWindow()
         if isNew {
             window.layoutIfNeeded()
@@ -469,9 +472,11 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         } else {
             window.makeKeyAndOrderFront(nil)
         }
-        // 清除窗口初开时 AppKit 自动落在首个自定义 .focusable() 控件上的焦点蓝框，保留 Tab/方向键无障碍导航
-        DispatchQueue.main.async { [weak window] in
-            window?.makeFirstResponder(nil)
+        // 仅在窗口新建或从隐藏态唤起时清除 AppKit 自动落在首个 .focusable() 控件上的蓝框，不打断已打开窗口内的输入焦点
+        if isNew || !wasVisible {
+            DispatchQueue.main.async { [weak window] in
+                window?.makeFirstResponder(nil)
+            }
         }
     }
 

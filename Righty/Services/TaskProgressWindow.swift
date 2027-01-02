@@ -388,10 +388,10 @@ private struct TaskProgressCardView: View {
                 if state.tasks.count > 1 {
                     Text("\(state.tasks.count)")
                         .font(.system(size: 10, weight: .bold).monospacedDigit())
-                        .foregroundStyle(UI.accent)
+                        .foregroundStyle(UI.link)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
-                        .background(Capsule().fill(UI.accent.opacity(0.14)))
+                        .background(Capsule().fill(UI.link.opacity(0.16)))
                 }
 
                 Spacer()
@@ -539,7 +539,7 @@ private struct TaskProgressRowView: View {
                     } else if let pct = task.progressPercent {
                         Text("\(pct)%")
                             .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(UI.accent)
+                            .foregroundStyle(UI.link)
                         if let byteText {
                             Text("· \(byteText)")
                                 .font(.system(size: 10.5).monospacedDigit())

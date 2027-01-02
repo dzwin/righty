@@ -70,6 +70,9 @@ struct RightyCoreTests {
         run("VersionCompare antisymmetry and sanitizedReleaseURL traversal/userinfo guard") { try testVersionCompareAntisymmetryAndReleaseURLTraversal() }
         run("L10n commonDirName and canonicalCommonDirName trailing-slash normalization") { try testLocalizationTrailingSlashCommonDirs() }
         run("Toolchain bsdtar --null @-files, unzip -P-password and cwebp -metadata all") { try testToolchainTarNullUnzipDashPasswordAndCwebpMetadata() }
+        run("Shell.moveItemPreservingPermissionsAndLock for 0555 dirs, uchg locks and rollback") { try testShellMoveItemPreservingPermissionsAndLock() }
+        run("GarbledNameFixer extended European zero-FP and MacRoman/Emoji/CJK mojibake") { try testGarbledNameFixerExtendedEuropeanAndMacRomanEmoji() }
+        run("VersionCompare.sanitizedReleaseURL blocks backslash and encoded slash traversal") { try testVersionCompareSanitizedReleaseURLBackslashAndEncodedSlash() }
 
         print("\nSummary: \(passed) passed, \(failed) failed")
         if failed > 0 {
@@ -3249,5 +3252,165 @@ struct RightyCoreTests {
                 ?? ((outProps[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFOrientation] as? Int)
             try expectEqual(outOrientation, 6, "cwebp -metadata all 必须保留 EXIF orientation == 6")
         }
+    }
+
+    // MARK: - 60. Shell.moveItemPreservingPermissionsAndLock 跨父目录移动 0555 只读目录、uchg 锁定项与失败回滚
+
+    private static func testShellMoveItemPreservingPermissionsAndLock() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-move-perm-\(UUID().uuidString)", isDirectory: true)
+        let srcParent = base.appendingPathComponent("src", isDirectory: true)
+        let dstParent = base.appendingPathComponent("dst", isDirectory: true)
+        try fm.createDirectory(at: srcParent, withIntermediateDirectories: true)
+        try fm.createDirectory(at: dstParent, withIntermediateDirectories: true)
+        defer { Shell.removePathForcefully(base) }
+
+        func modeAndLock(_ url: URL) throws -> (mode: UInt16, locked: Bool) {
+            var st = stat()
+            try expectEqual(lstat(url.path, &st), 0, "lstat 应成功: \(url.path)")
+            return (UInt16(st.st_mode & 0o7777), (st.st_flags & UInt32(UF_IMMUTABLE)) != 0)
+        }
+
+        // 60a. 跨父目录移动 0555 只读目录并保留目标 0555 权限
+        let d0555 = srcParent.appendingPathComponent("ro_dir_0555", isDirectory: true)
+        try fm.createDirectory(at: d0555, withIntermediateDirectories: true)
+        try Data("payload".utf8).write(to: d0555.appendingPathComponent("a.txt"))
+        try expectEqual(Shell.run("/bin/chmod", ["0555", d0555.path], timeout: 5).status, 0, "chmod 0555 应成功")
+        let d0555Dst = dstParent.appendingPathComponent("ro_dir_0555", isDirectory: true)
+        try Shell.moveItemPreservingPermissionsAndLock(from: d0555, to: d0555Dst)
+        try expect(fm.fileExists(atPath: d0555Dst.appendingPathComponent("a.txt").path), "0555 目录内容应完整移入目标")
+        let ml0555 = try modeAndLock(d0555Dst)
+        try expectEqual(ml0555.mode, 0o555, "目标目录应恢复原始 0555 权限")
+        try expect(!ml0555.locked, "未锁定的 0555 目录移动后仍应为未锁定")
+
+        // 60b. 跨父目录移动 0555 + uchg 锁定目录并同时保留 0555 与 UF_IMMUTABLE
+        let d0555Lock = srcParent.appendingPathComponent("ro_dir_0555_uchg", isDirectory: true)
+        try fm.createDirectory(at: d0555Lock, withIntermediateDirectories: true)
+        try Data("locked-dir".utf8).write(to: d0555Lock.appendingPathComponent("b.txt"))
+        try expectEqual(Shell.run("/bin/chmod", ["0555", d0555Lock.path], timeout: 5).status, 0, "chmod 0555 应成功")
+        try expectEqual(Shell.run("/usr/bin/chflags", ["uchg", d0555Lock.path], timeout: 5).status, 0, "chflags uchg 应成功")
+        let d0555LockDst = dstParent.appendingPathComponent("ro_dir_0555_uchg", isDirectory: true)
+        try Shell.moveItemPreservingPermissionsAndLock(from: d0555Lock, to: d0555LockDst)
+        let ml0555Lock = try modeAndLock(d0555LockDst)
+        try expectEqual(ml0555Lock.mode, 0o555, "0555+uchg 目录落盘后应恢复 0555 权限")
+        try expect(ml0555Lock.locked, "0555+uchg 目录落盘后应恢复 UF_IMMUTABLE")
+
+        // 60c. 跨父目录移动 0444 + uchg 锁定文件并保留 0444 与 UF_IMMUTABLE
+        let f0444Lock = srcParent.appendingPathComponent("ro_file_0444_uchg.txt")
+        try Data("locked-file".utf8).write(to: f0444Lock)
+        try expectEqual(Shell.run("/bin/chmod", ["0444", f0444Lock.path], timeout: 5).status, 0, "chmod 0444 应成功")
+        try expectEqual(Shell.run("/usr/bin/chflags", ["uchg", f0444Lock.path], timeout: 5).status, 0, "chflags uchg 应成功")
+        let f0444LockDst = dstParent.appendingPathComponent("ro_file_0444_uchg.txt")
+        try Shell.moveItemPreservingPermissionsAndLock(from: f0444Lock, to: f0444LockDst)
+        let mlFile = try modeAndLock(f0444LockDst)
+        try expectEqual(mlFile.mode, 0o444, "0444+uchg 文件落盘后应保留 0444 权限")
+        try expect(mlFile.locked, "0444+uchg 文件落盘后应恢复 UF_IMMUTABLE")
+
+        // 60d. 目标已存在导致 moveItem 失败时，必须完整回滚源目录的 0555 权限与 UF_IMMUTABLE 标记
+        let collideSrc = srcParent.appendingPathComponent("collide_0555_uchg", isDirectory: true)
+        let collideDst = dstParent.appendingPathComponent("collide_0555_uchg", isDirectory: true)
+        try fm.createDirectory(at: collideSrc, withIntermediateDirectories: true)
+        try fm.createDirectory(at: collideDst, withIntermediateDirectories: true)
+        try expectEqual(Shell.run("/bin/chmod", ["0555", collideSrc.path], timeout: 5).status, 0, "chmod 0555 应成功")
+        try expectEqual(Shell.run("/usr/bin/chflags", ["uchg", collideSrc.path], timeout: 5).status, 0, "chflags uchg 应成功")
+
+        var didThrow = false
+        do {
+            try Shell.moveItemPreservingPermissionsAndLock(from: collideSrc, to: collideDst)
+        } catch {
+            didThrow = true
+        }
+        try expect(didThrow, "目标已存在时 moveItemPreservingPermissionsAndLock 必须抛出错误")
+        let mlRollback = try modeAndLock(collideSrc)
+        try expectEqual(mlRollback.mode, 0o555, "失败回滚后源目录必须恢复 0555 权限")
+        try expect(mlRollback.locked, "失败回滚后源目录必须恢复 UF_IMMUTABLE 锁定标记")
+    }
+
+    // MARK: - 61. GarbledNameFixer 扩展欧文零误判、MacRoman/Emoji UTF-8 与 SJIS 长音符号修复
+
+    private static func testGarbledNameFixerExtendedEuropeanAndMacRomanEmoji() throws {
+        // 61a. 新增扩展欧文重音/CP1252/序数词/北欧缩写文件名绝不得误判
+        let cleanEuropean = [
+            "CRÉÉ_À_PARIS.pdf",
+            "ÉÉ.pdf",
+            "Škoda_Život.pdf",
+            "Šárka_Žofie.docx",
+            "ŠŠ_Test.pdf",
+            "ŽŽ_Report.pdf",
+            "ŠŽ_2026.pdf",
+            "1ª_Edição.pdf",
+            "2º_Relatório.pdf",
+            "ÆØÅ_Norsk.txt",
+        ]
+        for safeName in cleanEuropean {
+            let res = GarbledNameFixer.repairFilename(safeName)
+            try expect(res == nil, "正常欧文文件名「\(safeName)」绝不能误判为乱码，实际=\(res.map { "\($0.0) (\($0.1))" } ?? "nil")")
+        }
+
+        // 61b. UTF-8 → MacRoman 欧文乱码（Caf√©.pdf -> Café.pdf，不得跌落成 GB18030）
+        guard let cafeUTF8 = "Café.pdf".data(using: .utf8),
+              let cafeMacRoman = String(data: cafeUTF8, encoding: .macOSRoman) else {
+            throw AssertionFailure(message: "无法构造 Café.pdf UTF-8→MacRoman 样本")
+        }
+        let cafeFix = GarbledNameFixer.repairFilename(cafeMacRoman)
+        try expectEqual(cafeFix?.0, "Café.pdf", "Caf√©.pdf 应准确还原为 Café.pdf")
+        try expect(cafeFix?.1.contains("UTF-8") == true, "Caf√©.pdf 应识别为 UTF-8，实际=\(cafeFix?.1 ?? "nil")")
+
+        // 61c. Shift-JIS 含长音符号 'ー' (0x81 0x5B -> MacRoman 'Å[') 片假名乱码
+        for jpOriginal in ["データ_2026.csv", "ユーザー.txt"] {
+            guard let sjis = jpOriginal.data(using: .shiftJIS, allowLossyConversion: false),
+                  let garbledMR = String(data: sjis, encoding: .macOSRoman) else {
+                throw AssertionFailure(message: "无法构造 Shift-JIS→MacRoman 样本: \(jpOriginal)")
+            }
+            let fixed = GarbledNameFixer.repairFilename(garbledMR)
+            try expectEqual(fixed?.0, jpOriginal, "含长音符号的 SJIS MacRoman 乱码应准确还原为「\(jpOriginal)」")
+            try expect(fixed?.1.contains("Shift-JIS") == true, "应识别为 Shift-JIS，实际=\(fixed?.1 ?? "nil")")
+        }
+
+        // 61d. 纯 Emoji UTF-8 → Latin-1 乱码（🚀_launch.png）
+        guard let emojiUTF8 = "🚀_launch.png".data(using: .utf8),
+              let emojiLatin1 = String(data: emojiUTF8, encoding: .isoLatin1) else {
+            throw AssertionFailure(message: "无法构造 Emoji UTF-8→Latin-1 样本")
+        }
+        let emojiFix = GarbledNameFixer.repairFilename(emojiLatin1)
+        try expectEqual(emojiFix?.0, "🚀_launch.png", "纯 Emoji UTF-8 乱码应准确还原为 🚀_launch.png")
+        try expect(emojiFix?.1.contains("UTF-8") == true, "Emoji 乱码应识别为 UTF-8，实际=\(emojiFix?.1 ?? "nil")")
+
+        // 61e. 全大写 Latin-1 形态的短 CJK GBK 乱码与 CP1252 SJIS 乱码仍须准确修复
+        let gbEnc = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        for orig in ["中.txt", "中文_test.txt"] {
+            guard let raw = orig.data(using: gbEnc, allowLossyConversion: false),
+                  let garbled = String(data: raw, encoding: .isoLatin1) else {
+                throw AssertionFailure(message: "无法构造 GBK→Latin-1 样本: \(orig)")
+            }
+            let fixed = GarbledNameFixer.repairFilename(garbled)
+            try expectEqual(fixed?.0, orig, "短 CJK 乱码「\(garbled)」必须继续准确还原为「\(orig)」")
+        }
+        if let rawKanji = "漢字_test.txt".data(using: .shiftJIS, allowLossyConversion: false),
+           let garbledCP = String(data: rawKanji, encoding: .windowsCP1252) {
+            let fixedKanji = GarbledNameFixer.repairFilename(garbledCP)
+            try expectEqual(fixedKanji?.0, "漢字_test.txt", "SJIS→CP1252 乱码「\(garbledCP)」必须继续准确还原为 漢字_test.txt")
+        }
+    }
+
+    // MARK: - 62. VersionCompare.sanitizedReleaseURL 拦截反斜杠与百分号编码斜杠路径遍历
+
+    private static func testVersionCompareSanitizedReleaseURLBackslashAndEncodedSlash() throws {
+        let traversalURLs = [
+            "https://github.com/dzwin/righty/releases\\..\\..\\evil",
+            "https://github.com/dzwin/righty/releases/..%2f..%2f..%2fevil",
+            "https://github.com/dzwin/righty/releases/..%2F..%2Fevil",
+            "https://github.com/dzwin/righty/releases/..%5c..%5cevil",
+            "https://github.com/dzwin/righty/releases/..%5C..%5Cevil",
+        ]
+        for malicious in traversalURLs {
+            try expectEqual(
+                VersionCompare.sanitizedReleaseURL(malicious),
+                VersionCompare.fallbackReleasePageURL,
+                "反斜杠/编码斜杠路径遍历 URL 必须被拦截回退: \(malicious)"
+            )
+        }
+        let validURL = "https://github.com/dzwin/righty/releases/tag/v1.0.2"
+        try expectEqual(VersionCompare.sanitizedReleaseURL(validURL), validURL, "官方 HTTPS 发布页 URL 应正常放行")
     }
 }

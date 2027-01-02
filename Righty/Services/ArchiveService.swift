@@ -883,7 +883,7 @@ extension AppModel {
             try ArchiveSecurity.validateSingleRootForUnwrap(single, lang: lang)
             let directTarget = destination.appendingPathComponent(single.lastPathComponent)
             if !ConfigStore.entryExists(atPath: directTarget.path) {
-                try fm.moveItem(at: single, to: directTarget)
+                try Shell.moveItemPreservingPermissionsAndLock(from: single, to: directTarget)
                 return directTarget
             }
             // 单个顶层条目撞名时直接顺延编号移出（如 photos 2/ 或 report 2.txt），避免套娃目录
@@ -897,7 +897,7 @@ extension AppModel {
                 isDirectory: isDir,
                 preservePackageExtension: isPkg
             )
-            try fm.moveItem(at: single, to: uniqueTarget)
+            try Shell.moveItemPreservingPermissionsAndLock(from: single, to: uniqueTarget)
             return uniqueTarget
         }
 
@@ -906,7 +906,7 @@ extension AppModel {
         try fm.createDirectory(at: targetFolder, withIntermediateDirectories: false)
         do {
             for entry in realEntries {
-                try fm.moveItem(at: entry, to: targetFolder.appendingPathComponent(entry.lastPathComponent))
+                try Shell.moveItemPreservingPermissionsAndLock(from: entry, to: targetFolder.appendingPathComponent(entry.lastPathComponent))
             }
             return targetFolder
         } catch {

@@ -283,7 +283,7 @@ final class FileInfoState: ObservableObject {
                             guard !self.isCancelled() else { return }
                             combinedBytes += result.bytes
                             combinedScannedItems += result.scannedItems
-                            if result.truncated || combinedScannedItems > Self.maxFolderScanItems {
+                            if result.truncated {
                                 combinedTruncated = true
                             }
                             DispatchQueue.main.async { [weak self] in
@@ -294,15 +294,15 @@ final class FileInfoState: ObservableObject {
                         } else if item.isRegularFile {
                             combinedBytes += item.fileSizeBytes ?? 0
                             combinedScannedItems += 1
-                            if combinedScannedItems > Self.maxFolderScanItems {
-                                combinedTruncated = true
-                            }
                         }
                         continue
                     }
 
-                    // 超出前 5 项的剩余选中项仅在未触发总量上限时继续计入汇总
-                    if combinedTruncated { break }
+                    // 超出前 5 项的剩余选中项仅在未触发总量上限时继续计入汇总，避免未跳过任何文件时误报截断
+                    if combinedTruncated || combinedScannedItems >= Self.maxFolderScanItems {
+                        combinedTruncated = true
+                        break
+                    }
                     if MenuModelBuilder.isSymbolicLinkEntry(atPath: url.path) {
                         continue
                     }
@@ -311,9 +311,6 @@ final class FileInfoState: ObservableObject {
                     if fileType == .typeRegular {
                         combinedBytes += (attrs?[.size] as? NSNumber)?.int64Value ?? 0
                         combinedScannedItems += 1
-                        if combinedScannedItems > Self.maxFolderScanItems {
-                            combinedTruncated = true
-                        }
                     } else if fileType == .typeDirectory {
                         if let enumerator = fm.enumerator(
                             at: url,
@@ -640,7 +637,7 @@ private struct FileInfoSheetView: View {
                         .textSelection(.enabled)
                         .lineLimit(2)
                     HStack(spacing: 6) {
-                        StatusPill(text: entry.kind, tint: UI.accent)
+                        StatusPill(text: entry.kind, tint: UI.link)
                         if entry.hidden {
                             StatusPill(text: L10n.t("已隐藏", "Hidden", lang: lang), tint: UI.orange)
                         }

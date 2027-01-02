@@ -213,6 +213,10 @@ struct ToolboxPage: View {
         let toolboxIndexByID = Dictionary(uniqueKeysWithValues: model.config.toolboxItems.enumerated().map { ($1.id, $0) })
         let customAppIndexByID = Dictionary(uniqueKeysWithValues: model.config.customOpenApps.enumerated().map { ($1.id, $0) })
         let totalVisible = orderedTools.count + orderedApps.count
+        let visibleEnabledCount = visibleTools.filter { model.config.toolboxItems[$0].enabled }.count
+            + visibleApps.filter { model.config.customOpenApps[$0].enabled }.count
+        let totalEnabledCount = model.config.toolboxItems.filter(\.enabled).count
+            + model.config.customOpenApps.filter(\.enabled).count
         let checkState = computeMasterCheckState(toolboxIndices: visibleTools, customAppIndices: visibleApps)
         let hiddenApps = hiddenUninstalledAppsCount
         let masterTitleOverride: String? = {
@@ -329,10 +333,38 @@ struct ToolboxPage: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    ScrollView(.vertical) {
-                        VStack(spacing: 0) {
-                            let has7z = UIAssetCache.shared.has7zTool()
-                            let hasCWEBP = UIAssetCache.shared.hasCWEBPTool()
+                    VStack(spacing: 0) {
+                        HStack(spacing: 8) {
+                            Image(systemName: canReorder ? "hand.draw" : "pencil")
+                                .font(.system(size: 11))
+                                .foregroundStyle(UI.tertiary)
+                            Text(canReorder
+                                 ? L10n.t("拖拽左侧把手调整顺序 · 点击名称改名", "Drag handle to reorder · Click name to rename", lang: lang)
+                                 : L10n.t("点击名称可直接改名", "Click name to rename", lang: lang))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(UI.tertiary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 8)
+                            Text(visibleEnabledCount == totalEnabledCount
+                                 ? L10n.t("已启用 \(visibleEnabledCount) / \(totalVisible)", "\(visibleEnabledCount) / \(totalVisible) enabled", lang: lang)
+                                 : L10n.t("当前已启用 \(visibleEnabledCount) / \(totalVisible) · 共启用 \(totalEnabledCount)", "\(visibleEnabledCount) / \(totalVisible) enabled · \(totalEnabledCount) total", lang: lang))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(UI.secondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+
+                        Rectangle()
+                            .fill(UI.hairline)
+                            .frame(height: 0.7)
+
+                        ScrollView(.vertical) {
+                            VStack(spacing: 0) {
+                                let has7z = UIAssetCache.shared.has7zTool()
+                                let hasCWEBP = UIAssetCache.shared.hasCWEBPTool()
                             // 自定义进入 App 列表（已安装优先置顶）
                             let lastCustomID = orderedApps.last?.id
                             let hasVisibleBuiltins = !orderedTools.isEmpty
@@ -488,6 +520,7 @@ struct ToolboxPage: View {
                                 .padding(.vertical, 10)
                             }
                         }
+                    }
                     }
                 }
             }

@@ -119,6 +119,64 @@ enum Shell {
         }
     }
 
+    // 跨父目录 moveItem 时，UF_IMMUTABLE 会触发 EPERM，且 macOS 对缺少拥有者写权限（如 0555）的目录执行 rename(2) 会触发 EACCES（无法更新 .. 条目）；
+    // 移动前按需临时解锁与补上 0o200 写权限，落盘后按「先恢复 mode、再恢复 UF_IMMUTABLE」的顺序还原；失败则在原路径还原后再抛出。
+    static func moveItemPreservingPermissionsAndLock(from source: URL, to destination: URL) throws {
+        var srcPath = source.path
+        while srcPath.count > 1 && srcPath.hasSuffix("/") {
+            srcPath.removeLast()
+        }
+        var dstPath = destination.path
+        while dstPath.count > 1 && dstPath.hasSuffix("/") {
+            dstPath.removeLast()
+        }
+
+        var st = stat()
+        let hasStat = (lstat(srcPath, &st) == 0)
+        let originalFlags = st.st_flags
+        let originalMode = mode_t(st.st_mode & 0o7777)
+        let isDir = hasStat && (st.st_mode & S_IFMT) == S_IFDIR
+        let wasLocked = hasStat && (originalFlags & UInt32(UF_IMMUTABLE)) != 0
+        let needsOwnerWrite = isDir && (originalMode & 0o200) == 0
+
+        var clearedLock = false
+        var addedOwnerWrite = false
+
+        if wasLocked {
+            if Darwin.lchflags(srcPath, originalFlags & ~UInt32(UF_IMMUTABLE)) == 0 {
+                clearedLock = true
+            }
+        }
+        if needsOwnerWrite {
+            if Darwin.chmod(srcPath, originalMode | 0o200) == 0 {
+                addedOwnerWrite = true
+            }
+        }
+
+        do {
+            try FileManager.default.moveItem(at: source, to: destination)
+        } catch {
+            if addedOwnerWrite {
+                _ = Darwin.chmod(srcPath, originalMode)
+            }
+            if clearedLock {
+                var curSt = stat()
+                let baseFlags = (lstat(srcPath, &curSt) == 0) ? curSt.st_flags : originalFlags
+                _ = Darwin.lchflags(srcPath, baseFlags | UInt32(UF_IMMUTABLE))
+            }
+            throw error
+        }
+
+        if addedOwnerWrite {
+            _ = Darwin.chmod(dstPath, originalMode)
+        }
+        if clearedLock {
+            var dstSt = stat()
+            let baseFlags = (lstat(dstPath, &dstSt) == 0) ? dstSt.st_flags : originalFlags
+            _ = Darwin.lchflags(dstPath, baseFlags | UInt32(UF_IMMUTABLE))
+        }
+    }
+
     static func cleanupStagingURLs(for taskID: UUID) {
         registryLock.lock()
         let urls = activeStagingURLs.removeValue(forKey: taskID) ?? []

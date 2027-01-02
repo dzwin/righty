@@ -191,10 +191,10 @@ struct SendToPage: View {
                     .frame(width: 244)
 
                     if !isSyncedWithCommonDirs {
-                        GlassButton(title: L10n.t("同步常用目录", "Copy Favorites", lang: lang), systemImage: "arrow.down.doc", role: .subtle) {
+                        GlassButton(title: L10n.t("从常用目录导入", "Import Favorites", lang: lang), systemImage: "arrow.down.doc", role: .subtle) {
                             syncCurrentModeFromCommonDirs()
                         }
-                        .help(L10n.t("将「常用目录」列表复制到当前模式", "Copy your Favorite Folders list into this mode", lang: lang))
+                        .help(L10n.t("将「常用目录」列表一次性导入到当前模式", "Import your Favorite Folders list into this mode", lang: lang))
                     }
 
                     Spacer(minLength: 8)
@@ -235,12 +235,15 @@ struct SendToPage: View {
             .padding(.horizontal, 26)
             .padding(.bottom, 12)
 
-            Group {
-                if dirs.isEmpty {
-                    emptyState
-                } else if isSyncedWithCommonDirs {
-                    ScrollView(.vertical) {
-                        VStack(spacing: 0) {
+            if dirs.isEmpty {
+                emptyState
+                    .liquidGlassCard(cornerRadius: 14)
+                    .padding(.horizontal, 26)
+                    .padding(.bottom, 22)
+            } else {
+                ScrollView(.vertical) {
+                    VStack(spacing: 0) {
+                        if isSyncedWithCommonDirs {
                             let lastID = dirs.last?.id
                             ForEach(dirs) { dir in
                                 SyncedDirectoryPreviewRow(dir: dir)
@@ -251,11 +254,7 @@ struct SendToPage: View {
                                         .padding(.leading, 56)
                                 }
                             }
-                        }
-                    }
-                } else {
-                    ScrollView(.vertical) {
-                        VStack(spacing: 0) {
+                        } else {
                             let lastID = dirs.last?.id
                             ForEach(dirsBinding) { $dir in
                                 let snapshot = dir
@@ -281,11 +280,11 @@ struct SendToPage: View {
                             }
                         }
                     }
+                    .liquidGlassCard(cornerRadius: 14)
+                    .padding(.horizontal, 26)
+                    .padding(.bottom, 22)
                 }
             }
-            .liquidGlassCard(cornerRadius: 14)
-            .padding(.horizontal, 26)
-            .padding(.bottom, 22)
         }
         .onChange(of: mode) { _, _ in
             draggedID = nil

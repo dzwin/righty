@@ -76,10 +76,14 @@ enum VersionCompare {
 
     static let fallbackReleasePageURL = "https://github.com/dzwin/righty/releases"
 
-    // 仅允许跳转到官方 HTTPS GitHub 仓库页面，拦截 file:// / smb:// / userinfo / .. 路径遍历注入
+    // 仅允许跳转到官方 HTTPS GitHub 仓库页面，拦截 file:// / smb:// / userinfo / .. / 编码斜杠与反斜杠路径遍历注入
     static func sanitizedReleaseURL(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let parsed = URL(string: trimmed),
+        let lowerRaw = trimmed.lowercased()
+        guard !trimmed.contains("\\"),
+              !lowerRaw.contains("%2f"),
+              !lowerRaw.contains("%5c"),
+              let parsed = URL(string: trimmed),
               parsed.scheme?.lowercased() == "https",
               parsed.host?.lowercased() == "github.com",
               parsed.user == nil,

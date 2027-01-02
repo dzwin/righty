@@ -49,61 +49,63 @@ struct CommonDirsPage: View {
                 .padding(.bottom, 12)
             }
 
-            Group {
-                if model.config.commonDirs.isEmpty {
-                    VStack(spacing: 12) {
-                        uiImage("ui_common_dir")
-                            .resizable()
-                            .interpolation(.high)
-                            .scaledToFit()
-                            .frame(width: 48, height: 48)
-                        Text(L10n.t("还没有常用目录", "No favorite folders yet", lang: lang))
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(UI.text)
-                        Text(L10n.t("点击右上角「添加目录」，或在访达里右键任意文件夹直接选择「添加到常用目录」。", "Click Add Folder or right-click any folder in Finder to add it.", lang: lang))
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(UI.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.vertical, 56)
-                } else {
-                    ScrollView(.vertical) {
-                        VStack(spacing: 0) {
-                            let lastID = model.config.commonDirs.last?.id
-                            ForEach($model.config.commonDirs) { $dir in
-                                let snapshot = dir
-                                DirectoryGlassRow(
-                                    dir: $dir,
-                                    onDelete: { model.removeCommonDir(id: snapshot.id) }
+            if model.config.commonDirs.isEmpty {
+                VStack(spacing: 12) {
+                    uiImage("ui_common_dir")
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: 48, height: 48)
+                    Text(L10n.t("还没有常用目录", "No favorite folders yet", lang: lang))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(UI.text)
+                    Text(L10n.t("点击右上角「添加目录」，或在访达里右键任意文件夹直接选择「添加到常用目录」。", "Click Add Folder or right-click any folder in Finder to add it.", lang: lang))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(UI.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.vertical, 56)
+                .opacity(model.config.showCommonDirectoryMenu ? 1.0 : 0.55)
+                .liquidGlassCard(cornerRadius: 14)
+                .padding(.horizontal, 26)
+                .padding(.bottom, 22)
+            } else {
+                ScrollView(.vertical) {
+                    VStack(spacing: 0) {
+                        let lastID = model.config.commonDirs.last?.id
+                        ForEach($model.config.commonDirs) { $dir in
+                            let snapshot = dir
+                            DirectoryGlassRow(
+                                dir: $dir,
+                                onDelete: { model.removeCommonDir(id: snapshot.id) }
+                            )
+                            .onDrag {
+                                draggedID = snapshot.id
+                                return NSItemProvider(object: snapshot.id.uuidString as NSString)
+                            }
+                            .onDrop(
+                                of: [.text],
+                                delegate: ReorderDropDelegate(
+                                    targetItem: snapshot,
+                                    items: $model.config.commonDirs,
+                                    draggedID: $draggedID
                                 )
-                                .onDrag {
-                                    draggedID = snapshot.id
-                                    return NSItemProvider(object: snapshot.id.uuidString as NSString)
-                                }
-                                .onDrop(
-                                    of: [.text],
-                                    delegate: ReorderDropDelegate(
-                                        targetItem: snapshot,
-                                        items: $model.config.commonDirs,
-                                        draggedID: $draggedID
-                                    )
-                                )
+                            )
 
-                                if snapshot.id != lastID {
-                                    Rectangle()
-                                        .fill(UI.hairline)
-                                        .frame(height: 0.7)
-                                        .padding(.leading, 56)
-                                }
+                            if snapshot.id != lastID {
+                                Rectangle()
+                                    .fill(UI.hairline)
+                                    .frame(height: 0.7)
+                                    .padding(.leading, 56)
                             }
                         }
                     }
+                    .opacity(model.config.showCommonDirectoryMenu ? 1.0 : 0.55)
+                    .liquidGlassCard(cornerRadius: 14)
+                    .padding(.horizontal, 26)
+                    .padding(.bottom, 22)
                 }
             }
-            .opacity(model.config.showCommonDirectoryMenu ? 1.0 : 0.55)
-            .liquidGlassCard(cornerRadius: 14)
-            .padding(.horizontal, 26)
-            .padding(.bottom, 22)
         }
     }
 }
@@ -131,7 +133,7 @@ struct DirectoryGlassRow: View {
 
             DirIcon(path: trimmedPath, refreshToken: refreshToken)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 EditableGlassTextField(
                     placeholder: L10n.t("显示名称", "Display Name", lang: model.config.language),
                     text: Binding(
@@ -139,6 +141,7 @@ struct DirectoryGlassRow: View {
                         set: { dir.name = L10n.canonicalCommonDirName(edited: $0, dir: dir) }
                     ),
                     font: .system(size: 13.5, weight: .semibold),
+                    verticalPadding: 2,
                     allowEmpty: true
                 )
                 EditableGlassTextField(
@@ -146,6 +149,7 @@ struct DirectoryGlassRow: View {
                     text: $dir.path,
                     font: .system(size: 11.5, design: .monospaced),
                     color: exists ? UI.secondary : UI.orange,
+                    verticalPadding: 2,
                     sanitize: { raw in
                         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                         let expanded = MenuModelBuilder.expandTildePath(trimmed)

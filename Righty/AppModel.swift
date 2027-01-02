@@ -20,6 +20,9 @@ enum FinderAutomationStatus: Equatable {
 final class AppModel: ObservableObject {
     @Published var config: RightyConfig {
         didSet {
+            configSnapshotLock.lock()
+            latestConfigSnapshot = config
+            configSnapshotLock.unlock()
             guard !isReloadingConfig, config != oldValue else { return }
             let notifyFinder = oldValue.diskScope != config.diskScope
                 || oldValue.blacklistedDirs != config.blacklistedDirs
@@ -92,6 +95,8 @@ final class AppModel: ObservableObject {
     // 耗时后台队列（压缩、解压、图片转换、递归授权），最多并行 2 项，入队立即可见
     let taskQueue = BackgroundTaskQueue(maxConcurrent: 2)
     private let configSaveQueue = DispatchQueue(label: "com.dzwin.righty.configSave", qos: .utility)
+    private let configSnapshotLock = NSLock()
+    private var latestConfigSnapshot: RightyConfig = .default
     private var pendingConfigSaveWorkItem: DispatchWorkItem?
     private var pendingSaveConfig: RightyConfig?
     private var pendingSaveNotifyFinder = false
@@ -112,6 +117,9 @@ final class AppModel: ObservableObject {
         isReloadingConfig = true
         config = loadedResult.config
         isReloadingConfig = false
+        configSnapshotLock.lock()
+        latestConfigSnapshot = loadedResult.config
+        configSnapshotLock.unlock()
         taskQueue.onChange = { [weak self] tasks in
             DispatchQueue.main.async {
                 self?.activeBackgroundTasks = tasks
@@ -576,27 +584,26 @@ final class AppModel: ObservableObject {
         } else {
             targetName = L10n.t("访达", "Finder", lang: lang)
         }
-        DispatchQueue.main.async {
-            let alert = NSAlert()
-            self.applyAppearance(to: alert)
-            alert.alertStyle = .warning
-            alert.messageText = L10n.t(
-                "需要「自动化」权限以控制 \(targetName)",
-                "Automation Permission Required for \(targetName)",
-                lang: lang
-            )
-            alert.informativeText = L10n.t(
-                "请在「系统设置 → 隐私与安全性 → 自动化」中允许小右键控制 \(targetName)，然后重试。",
-                "Allow Righty to control \(targetName) in System Settings → Privacy & Security → Automation, then try again.",
-                lang: lang
-            )
-            alert.addButton(withTitle: L10n.t("打开系统设置", "Open System Settings", lang: lang))
-            alert.addButton(withTitle: L10n.t("好", "OK", lang: lang))
-            NSApp.activate(ignoringOtherApps: true)
-            if alert.runModal() == .alertFirstButtonReturn {
-                self.openAutomationSettings()
-            }
-        }
+        let title = L10n.t(
+            "需要「自动化」权限以控制 \(targetName)",
+            "Automation Permission Required for \(targetName)",
+            lang: lang
+        )
+        let message = L10n.t(
+            "请在「系统设置 → 隐私与安全性 → 自动化」中允许小右键控制 \(targetName)，然后重试。",
+            "Allow Righty to control \(targetName) in System Settings → Privacy & Security → Automation, then try again.",
+            lang: lang
+        )
+        NonModalAlertPresenter.shared.show(
+            title: title,
+            message: message,
+            primaryButton: (
+                title: L10n.t("打开系统设置", "Open System Settings", lang: lang),
+                action: { [weak self] in self?.openAutomationSettings() }
+            ),
+            dismissTitle: L10n.t("好", "OK", lang: lang),
+            appearance: currentConfigSnapshot().appearance
+        )
     }
 
     func prepareForUninstall(removeUserData: Bool) {
@@ -737,14 +744,6 @@ final class AppModel: ObservableObject {
 
     private func observeEvents() {
         distributedObservers.append(DistributedNotificationCenter.default().addObserver(
-            forName: .rightyCommand,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.processPendingCommands()
-        })
-
-        distributedObservers.append(DistributedNotificationCenter.default().addObserver(
             forName: .rightyConfigChanged,
             object: nil,
             queue: .main
@@ -812,17 +811,21 @@ final class AppModel: ObservableObject {
         RightyAppDelegate.applyAppearance(mode ?? config.appearance, to: panel)
     }
 
+    func currentConfigSnapshot() -> RightyConfig {
+        configSnapshotLock.lock()
+        defer { configSnapshotLock.unlock() }
+        return latestConfigSnapshot
+    }
+
     func showErrorAlert(title: String, message: String) {
-        DispatchQueue.main.async {
-            let alert = NSAlert()
-            self.applyAppearance(to: alert)
-            alert.alertStyle = .warning
-            alert.messageText = title
-            alert.informativeText = message
-            alert.addButton(withTitle: L10n.t("好", "OK", lang: self.config.language))
-            NSApp.activate(ignoringOtherApps: true)
-            alert.runModal()
-        }
+        let snapshot = currentConfigSnapshot()
+        NonModalAlertPresenter.shared.show(
+            title: title,
+            message: message,
+            primaryButton: nil,
+            dismissTitle: L10n.t("好", "OK", lang: snapshot.language),
+            appearance: snapshot.appearance
+        )
     }
 
     func beep() {
@@ -993,23 +996,21 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // 仅非修改类启动器（打开目录/终端/外部 App）走并发队列；图标、锁、扩展名、隐藏等状态变更走串行队列避免竞态
     private func shouldRunConcurrently(_ command: PendingCommand) -> Bool {
         switch command.action {
-        case .openDirectory, .openCustomApp, .setFileIcon, .clearFileIcon:
+        case .openDirectory, .openCustomApp:
             return true
         case .toolbox:
             guard let key = command.toolboxKey else { return false }
+            if key == "terminal" {
+                return true
+            }
             if let desc = ToolboxCatalog.descriptor(for: key),
                desc.appBundleID != nil || desc.appName != nil {
                 return true
             }
-            switch key {
-            case "terminal", "toggleLock", "toggleFileExtension",
-                 "hideAll", "unhideAll", "hideSelected", "unhideSelected":
-                return true
-            default:
-                return false
-            }
+            return false
         default:
             return false
         }
@@ -1036,7 +1037,7 @@ final class AppModel: ObservableObject {
     }
 
     private func processPendingCommands() {
-        let snapshot = config
+        let snapshot = currentConfigSnapshot()
         commandQueue.async { [weak self] in
             guard let self else { return }
             let commands = ConfigStore.drainCommands()
@@ -1834,5 +1835,200 @@ final class AppModel: ObservableObject {
 final class SavePanelDelegate: NSObject, NSOpenSavePanelDelegate {
     func panel(_ sender: Any, displayNameFor type: UTType) -> String? {
         type.preferredFilenameExtension
+    }
+}
+
+// 非阻塞式错误/权限提示浮窗（永不阻塞主线程或 CommandWatcher，支持队列合并、Esc/Return 快捷键）
+final class NonModalAlertPresenter: NSObject, NSWindowDelegate {
+    static let shared = NonModalAlertPresenter()
+
+    private struct AlertPayload {
+        let title: String
+        let message: String
+        let primaryButton: (title: String, action: () -> Void)?
+        let dismissTitle: String
+        let appearance: AppAppearance
+    }
+
+    private var activePanel: NSPanel?
+    private var currentKey: String?
+    private var queue: [AlertPayload] = []
+    private var currentAppearance: AppAppearance = .system
+    private let maxQueuedAlerts = 6
+
+    private override init() {
+        super.init()
+    }
+
+    func applyAppearance(_ mode: AppAppearance) {
+        DispatchQueue.main.async {
+            self.currentAppearance = mode
+            self.activePanel?.appearance = RightyAppDelegate.nsAppearance(for: mode)
+        }
+    }
+
+    func show(
+        title: String,
+        message: String,
+        primaryButton: (title: String, action: () -> Void)?,
+        dismissTitle: String,
+        appearance: AppAppearance
+    ) {
+        DispatchQueue.main.async {
+            self.currentAppearance = appearance
+            let key = "\(title)\u{0}\(message)"
+            if self.currentKey == key || self.queue.contains(where: { "\($0.title)\u{0}\($0.message)" == key }) {
+                self.activePanel?.orderFrontRegardless()
+                return
+            }
+            let payload = AlertPayload(
+                title: title,
+                message: message,
+                primaryButton: primaryButton,
+                dismissTitle: dismissTitle,
+                appearance: appearance
+            )
+            if self.activePanel == nil {
+                self.present(payload)
+            } else if self.queue.count < self.maxQueuedAlerts {
+                self.queue.append(payload)
+            }
+        }
+    }
+
+    private func present(_ payload: AlertPayload) {
+        currentKey = "\(payload.title)\u{0}\(payload.message)"
+        let view = NonModalAlertView(
+            title: payload.title,
+            message: payload.message,
+            primaryTitle: payload.primaryButton?.title,
+            dismissTitle: payload.dismissTitle,
+            onPrimary: { [weak self] in
+                let action = payload.primaryButton?.action
+                self?.dismissActive()
+                action?()
+            },
+            onDismiss: { [weak self] in
+                self?.dismissActive()
+            }
+        )
+        let hosting = NSHostingController(rootView: view)
+        let panel = NSPanel(contentViewController: hosting)
+        panel.title = ""
+        panel.styleMask = [.titled, .closable, .fullSizeContentView]
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.isOpaque = true
+        panel.backgroundColor = .windowBackgroundColor
+        panel.level = .floating
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.delegate = self
+        panel.appearance = RightyAppDelegate.nsAppearance(for: currentAppearance)
+        let fitting = hosting.view.fittingSize
+        let width: CGFloat = 420
+        let height = min(max(fitting.height, 176), 340)
+        panel.setContentSize(NSSize(width: width, height: height))
+        panel.center()
+        panel.layoutIfNeeded()
+        OverlayScrollbarsConfigurator<Int>.applyOverlayScrollers(in: panel.contentView)
+
+        activePanel = panel
+        panel.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func dismissActive() {
+        guard let panel = activePanel else { return }
+        panel.delegate = nil
+        panel.orderOut(nil)
+        panel.close()
+        activePanel = nil
+        currentKey = nil
+        if !queue.isEmpty {
+            let next = queue.removeFirst()
+            present(next)
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let closed = notification.object as? NSPanel, closed === activePanel else { return }
+        closed.delegate = nil
+        activePanel = nil
+        currentKey = nil
+        if !queue.isEmpty {
+            let next = queue.removeFirst()
+            present(next)
+        }
+    }
+}
+
+private struct NonModalAlertView: View {
+    let title: String
+    let message: String
+    let primaryTitle: String?
+    let dismissTitle: String
+    let onPrimary: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        ZStack {
+            LiquidGlassCanvasBackground()
+
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(UI.orange.opacity(0.16))
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(UI.orange)
+                    }
+                    .frame(width: 34, height: 34)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(title)
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(UI.text)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        ScrollView(.vertical) {
+                            Text(message)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(UI.secondary)
+                                .lineSpacing(2.5)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxHeight: 170)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Spacer()
+                    if let primaryTitle {
+                        GlassButton(title: dismissTitle, action: onDismiss)
+                            .keyboardShortcut(.cancelAction)
+                        GlassButton(title: primaryTitle, role: .primary, action: onPrimary)
+                            .keyboardShortcut(.defaultAction)
+                    } else {
+                        GlassButton(title: dismissTitle, role: .primary, action: onDismiss)
+                            .keyboardShortcut(.defaultAction)
+                            .background(
+                                Button("", action: onDismiss)
+                                    .keyboardShortcut(.cancelAction)
+                                    .frame(width: 0, height: 0)
+                                    .opacity(0)
+                                    .accessibilityHidden(true)
+                            )
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 26)
+            .padding(.bottom, 18)
+        }
+        .frame(width: 420)
     }
 }

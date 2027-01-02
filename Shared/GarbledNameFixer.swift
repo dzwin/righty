@@ -94,7 +94,7 @@ enum GarbledNameFixer {
                       let decoded = String(data: rawBytes, encoding: .utf8),
                       decoded != normalized,
                       isValidFilenameCandidate(decoded),
-                      isReadableUTF8Candidate(decoded, source: src.enc) else { continue }
+                      isReadableUTF8Candidate(decoded, source: src.enc, original: normalized) else { continue }
                 return (decoded, "\(src.name) → UTF-8")
             }
             if preferredEncoding == .utf8 {
@@ -226,11 +226,14 @@ enum GarbledNameFixer {
     }
 
     private static func isLowercaseLatinAccented(_ v: UInt32) -> Bool {
-        (0x00DF...0x00F6).contains(v) || (0x00F8...0x00FF).contains(v) || v == 0x0153
+        (0x00DF...0x00F6).contains(v) || (0x00F8...0x00FF).contains(v)
+            || v == 0x0153 || v == 0x0161 || v == 0x017E
+            || v == 0x00AA || v == 0x00BA
     }
 
     private static func isUppercaseLatinAccented(_ v: UInt32) -> Bool {
-        (0x00C0...0x00D6).contains(v) || (0x00D8...0x00DE).contains(v) || v == 0x0152
+        (0x00C0...0x00D6).contains(v) || (0x00D8...0x00DE).contains(v)
+            || v == 0x0152 || v == 0x0160 || v == 0x017D || v == 0x0178
     }
 
     private static func isLatinAccentedLetter(_ v: UInt32) -> Bool {
@@ -251,9 +254,10 @@ enum GarbledNameFixer {
         }
     }
 
-    // 校验多字节 UTF-8 还原结果的可读性（支持中日韩 CJK/假名/韩文 Hangul，以及 Latin-1/CP1252 下的欧文重音）
-    private static func isReadableUTF8Candidate(_ text: String, source: String.Encoding) -> Bool {
+    // 校验多字节 UTF-8 还原结果的可读性（支持中日韩 CJK/假名/韩文 Hangul、Emoji 及欧文重音/西里尔/希腊字母）
+    private static func isReadableUTF8Candidate(_ text: String, source: String.Encoding, original: String) -> Bool {
         var cjkKanaHangul = 0
+        var emojiCount = 0
         var latinAccented = 0
         var cyrillicOrGreek = 0
         var weird = 0
@@ -268,11 +272,12 @@ enum GarbledNameFixer {
                 || (0xAC00...0xD7AF).contains(v)
                 || (0x3130...0x318F).contains(v) {
                 cjkKanaHangul += 1
+            } else if (0x1F300...0x1FAFF).contains(v)
+                || (0x2600...0x27BF).contains(v) {
+                emojiCount += 1
             } else if (0x3000...0x303F).contains(v)
                 || (0xFF01...0xFF5E).contains(v)
                 || isCommonTypographyOrMathSymbol(v)
-                || (0x1F300...0x1FAFF).contains(v)
-                || (0x2600...0x27BF).contains(v)
                 || v == 0xFE0F {
                 continue
             } else if isLatinAccentedLetter(v)
@@ -287,10 +292,12 @@ enum GarbledNameFixer {
         }
 
         guard weird == 0 else { return false }
-        if cjkKanaHangul > 0 { return true }
-        // 避免 MacRoman 弯引号/破折号等标点偶发拼出欧文或西里尔字符
-        if source != .macOSRoman && (latinAccented > 0 || cyrillicOrGreek >= 2) {
-            return true
+        if cjkKanaHangul > 0 || emojiCount > 0 { return true }
+        // 避免正常 MacRoman 弯引号/破折号等排版符号误拼；但当原文本身含非自然排版字符（如 UTF-8 误解码特征 √ = 0xC3）时允许 MacRoman → UTF-8 还原
+        if latinAccented > 0 || cyrillicOrGreek >= 2 {
+            if source != .macOSRoman || !looksLikeNaturalEuropeanText(original) {
+                return true
+            }
         }
         return false
     }
@@ -315,7 +322,7 @@ enum GarbledNameFixer {
         return foundSmall
     }
 
-    // 识别正常欧文单词与排版符号文件名（支持多词重音、Œ/œ、¿/¡ 与 ™©®—•，避免任意数量的欧文重音词被双字节 CJK 误拼）
+    // 识别正常欧文单词与排版符号文件名（支持多词重音、Œ/œ、Š/š、Ž/ž、Ÿ、ª/º、¿/¡ 与 ™©®—•，避免正常欧文被双字节 CJK 误拼）
     private static func looksLikeNaturalEuropeanText(_ text: String) -> Bool {
         let stem = (text as NSString).deletingPathExtension
         let stemHasASCIILetter = stem.unicodeScalars.contains { isASCIILetter($0.value) }
@@ -323,9 +330,62 @@ enum GarbledNameFixer {
         var nonASCIICount = 0
         var hasAdjacentASCIILetter = false
 
-        for (i, s) in scalars.enumerated() where s.value >= 128 {
-            nonASCIICount += 1
+        // 检查按词分隔的连续字母段，避免全非 ASCII 的双字节乱码词（如 ÖÐÎÄ_test.txt -> 中文_test.txt 或 Š¿Žš_test.txt -> 漢字_test.txt）被误判为欧文
+        var tokenNonASCII = 0
+        var tokenASCII = 0
+        var tokenAllUpper = true
+        var tokenAllSameUpper = true
+        var tokenHasExtendedLatin = false
+        var tokenFirstNonASCII: UInt32?
+        var hasValidShortUpperToken = false
+
+        func validateCompletedToken() -> Bool {
+            defer {
+                tokenNonASCII = 0
+                tokenASCII = 0
+                tokenAllUpper = true
+                tokenAllSameUpper = true
+                tokenHasExtendedLatin = false
+                tokenFirstNonASCII = nil
+            }
+            guard tokenNonASCII > 0 else { return true }
+            if tokenASCII > 0 || tokenNonASCII == 1 {
+                return true
+            }
+            // 允许 2 字符全大写重音词（如 ÉÉ / ŠŠ / ŽŽ / ŠŽ），或带 ASCII 词伴随的奇数 3 字符北欧大写缩写（如 ÆØÅ_Norsk）；
+            // 拒绝纯高位字节双字节偶数字块（如 ÖÐÎÄ_test -> 中文_test、ÖÐ.txt -> 中.txt）
+            if tokenAllUpper {
+                if tokenNonASCII == 2 && (stemHasASCIILetter || tokenAllSameUpper || tokenHasExtendedLatin) {
+                    if tokenAllSameUpper || tokenHasExtendedLatin {
+                        hasValidShortUpperToken = true
+                    }
+                    return true
+                }
+                if tokenNonASCII == 3 && stemHasASCIILetter {
+                    return true
+                }
+            }
+            return false
+        }
+
+        for (i, s) in scalars.enumerated() {
             let v = s.value
+            if isASCIILetter(v) {
+                tokenASCII += 1
+                tokenAllSameUpper = false
+                if !(0x41...0x5A).contains(v) {
+                    tokenAllUpper = false
+                }
+                continue
+            }
+            if v < 128 {
+                if isWordSeparator(v) || (0x30...0x39).contains(v) {
+                    if !validateCompletedToken() { return false }
+                }
+                continue
+            }
+
+            nonASCIICount += 1
             let prevV: UInt32? = i > 0 ? scalars[i - 1].value : nil
             let nextV: UInt32? = i + 1 < scalars.count ? scalars[i + 1].value : nil
             let prevASCII = prevV.map(isASCIILetter) ?? false
@@ -333,26 +393,55 @@ enum GarbledNameFixer {
             if prevASCII || nextASCII {
                 hasAdjacentASCIILetter = true
             }
+
+            // Shift-JIS 长音符号 'ー' (0x81 0x5B) 经 MacRoman 误解码的典型特征 'Å[' 绝不是自然欧文
+            if v == 0x00C5 && nextV == 0x5B {
+                return false
+            }
+
             if isLowercaseLatinAccented(v) {
+                tokenNonASCII += 1
+                tokenAllUpper = false
+                tokenAllSameUpper = false
                 continue
             }
             if isUppercaseLatinAccented(v) {
-                // 大写重音字母只允许出现在词首（后接字母）或全大写欧文词内，排除 Shift-JIS MacRoman 片假名中反复穿插的词中 É
+                // 大写重音字母只允许出现在词首（后接字母）、独立单字词（如法语 _À_）或全大写欧文词内，
+                // 排除 Shift-JIS MacRoman 片假名中反复穿插的词中 É
                 let atWordStart = (prevV == nil) || isWordSeparator(prevV!)
+                let nextIsSep = (nextV == nil) || isWordSeparator(nextV!)
                 let nextIsLetter = nextV.map { isASCIILetter($0) || isLatinAccentedLetter($0) } ?? false
                 let prevIsUpper = prevV.map { (0x41...0x5A).contains($0) || isUppercaseLatinAccented($0) } ?? false
                 let nextIsUpperOrSep = nextV.map { (0x41...0x5A).contains($0) || isUppercaseLatinAccented($0) || isWordSeparator($0) } ?? true
-                if (atWordStart && nextIsLetter) || (prevIsUpper && nextIsUpperOrSep) {
+                let standaloneUpperWord = atWordStart && nextIsSep && (v != 0x00C9 || stemHasASCIILetter)
+                if (atWordStart && nextIsLetter) || standaloneUpperWord || (prevIsUpper && nextIsUpperOrSep) {
+                    tokenNonASCII += 1
+                    if v >= 0x0152 {
+                        tokenHasExtendedLatin = true
+                    }
+                    if let first = tokenFirstNonASCII {
+                        if first != v { tokenAllSameUpper = false }
+                    } else {
+                        tokenFirstNonASCII = v
+                    }
                     continue
                 }
                 return false
             }
             if isCommonTypographyOrMathSymbol(v) {
+                // ¿ / ¡ 仅允许出现在词首（排除 Shift-JIS CP1252 乱码中嵌在字母间的 Š¿Žš）
+                if (v == 0x00BF || v == 0x00A1), let prevV, !isWordSeparator(prevV) {
+                    return false
+                }
+                if isWordSeparator(v) {
+                    if !validateCompletedToken() { return false }
+                }
                 continue
             }
             return false
         }
-        return nonASCIICount > 0 && (hasAdjacentASCIILetter || stemHasASCIILetter)
+        if !validateCompletedToken() { return false }
+        return nonASCIICount > 0 && (hasAdjacentASCIILetter || stemHasASCIILetter || hasValidShortUpperToken)
     }
 
     private static func hasMojibakeSignal(_ text: String) -> Bool {
@@ -362,6 +451,7 @@ enum GarbledNameFixer {
         var hasMojibakeNonLetterHighScalar = false
         var sjisMacRomanKatakanaPairs = 0
         var hasMidTokenMacRomanSjisLead = false
+        var hasMacRomanSjisProlongedMark = false
 
         for (i, scalar) in scalars.enumerated() {
             let v = scalar.value
@@ -384,11 +474,16 @@ enum GarbledNameFixer {
                         }
                     }
                 }
+                // Shift-JIS 片假名长音符号 'ー' (0x81 0x5B) 被 MacRoman 误解码为 'Å[' (U+00C5 + '[')
+                if v == 0x00C5, i + 1 < scalars.count, scalars[i + 1].value == 0x5B {
+                    hasMacRomanSjisProlongedMark = true
+                    sjisMacRomanKatakanaPairs += 1
+                }
             }
             prevNonASCII = isNonASCII
         }
         // 兼容 Big5 等尾字节落入 ASCII (0x40-0x7E) 的乱码（如 ≠pµe.docx -> 計畫.docx）与 Shift-JIS MacRoman 片假名乱码
-        if sjisMacRomanKatakanaPairs >= 2 && hasMidTokenMacRomanSjisLead {
+        if sjisMacRomanKatakanaPairs >= 2 && (hasMidTokenMacRomanSjisLead || hasMacRomanSjisProlongedMark) {
             return true
         }
         return nonASCIICount >= 2 && hasMojibakeNonLetterHighScalar

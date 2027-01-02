@@ -6,6 +6,7 @@ import SwiftUI
 enum QRCodeGenerator {
     private static let sharedContext = CIContext(options: [.useSoftwareRenderer: false])
     static let maxRecommendedBytes = 2953
+    static let formattedMaxRecommendedBytes: String = maxRecommendedBytes.formatted()
 
     static func makeImage(from text: String, dimension: CGFloat = 512) -> NSImage? {
         guard !text.isEmpty else { return nil }
@@ -150,7 +151,10 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
             window.isOpaque = true
             window.backgroundColor = .windowBackgroundColor
             window.appearance = RightyAppDelegate.nsAppearance(for: self.currentAppearance)
-            let windowHeight: CGFloat = (fallbackHint?.isEmpty == false) ? 566 : 536
+            let windowHeight = Self.preferredWindowHeight(
+                hasAlternateContent: alternateContent?.isEmpty == false,
+                hasFallbackHint: fallbackHint?.isEmpty == false
+            )
             window.setContentSize(NSSize(width: 420, height: windowHeight))
             window.center()
             window.isReleasedWhenClosed = false
@@ -162,7 +166,17 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
             self.windowController = controller
             controller.showWindow(nil)
             NSApp.activate(ignoringOtherApps: true)
+            // 清除初始焦点，避免打开窗口时顶部 SegmentedControl 出现多余的蓝色焦点外框
+            DispatchQueue.main.async { [weak window] in
+                window?.makeFirstResponder(nil)
+            }
         }
+    }
+
+    static func preferredWindowHeight(hasAlternateContent: Bool, hasFallbackHint: Bool) -> CGFloat {
+        if hasAlternateContent { return 570 }
+        if hasFallbackHint { return 566 }
+        return 536
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -290,7 +304,7 @@ private struct QRCodeSheetView: View {
                             Text(L10n.t("内容过长（\(utf8ByteCount) 字节）", "Too long (\(utf8ByteCount) bytes)", lang: lang))
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(Color.black.opacity(0.78))
-                            Text(L10n.t("超出二维码容量上限（最多约 \(QRCodeGenerator.maxRecommendedBytes) 字节）", "Exceeds QR capacity (max ~\(QRCodeGenerator.maxRecommendedBytes) bytes)", lang: lang))
+                            Text(L10n.t("超出二维码容量上限（最多约 \(QRCodeGenerator.formattedMaxRecommendedBytes) 字节）", "Exceeds QR capacity (max ~\(QRCodeGenerator.formattedMaxRecommendedBytes) bytes)", lang: lang))
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(Color.black.opacity(0.58))
                                 .multilineTextAlignment(.center)
@@ -360,7 +374,13 @@ private struct QRCodeSheetView: View {
             .padding(.top, 34)
             .padding(.bottom, 20)
         }
-        .frame(width: 420, height: (fallbackHint?.isEmpty == false) ? 566 : 536)
+        .frame(
+            width: 420,
+            height: QRCodeWindowPresenter.preferredWindowHeight(
+                hasAlternateContent: alternateContent?.isEmpty == false,
+                hasFallbackHint: fallbackHint?.isEmpty == false
+            )
+        )
         .background(OverlayScrollbarsConfigurator(trigger: 0))
         .onChange(of: text) { _, newValue in
             if useFileContent {

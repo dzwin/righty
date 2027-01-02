@@ -131,46 +131,67 @@ struct SidebarView: View {
         let lang = model.config.language
         let isHealthy = model.extensionEnabled && !model.extensionNeedsRestart
         let statusTint = isHealthy ? UI.green : UI.orange
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
                 Circle()
                     .fill(statusTint)
-                    .frame(width: 8, height: 8)
-                    .shadow(color: statusTint.opacity(0.65), radius: 4)
+                    .frame(width: 7, height: 7)
+                    .shadow(color: statusTint.opacity(0.60), radius: 3.5)
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(L10n.t("访达扩展", "Finder Extension", lang: lang))
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(UI.text)
+                        .lineLimit(1)
                     Text(model.extensionState)
                         .font(.system(size: 10.5))
                         .foregroundStyle(statusTint)
+                        .lineLimit(1)
                 }
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 6)
+
+                if isHealthy {
+                    SubtleIconActionButton(
+                        systemImage: "arrow.clockwise",
+                        tint: UI.secondary,
+                        size: 26,
+                        iconSize: 11.5,
+                        disabled: model.isExtensionBusy,
+                        helpText: L10n.t("重启访达以刷新右键菜单", "Restart Finder to refresh context menu", lang: lang)
+                    ) {
+                        model.restartFinder()
+                    }
+                    .accessibilityLabel(L10n.t("重启访达", "Restart Finder", lang: lang))
+                }
             }
 
             if !model.extensionEnabled {
-                GlassButton(title: L10n.t("启用并重启访达", "Enable & Restart", lang: lang), systemImage: "bolt.fill", role: .primary, disabled: model.isExtensionBusy, fullWidth: true) {
+                GlassButton(
+                    title: L10n.t("启用并重启访达", "Enable & Restart", lang: lang),
+                    systemImage: "bolt.fill",
+                    role: .primary,
+                    disabled: model.isExtensionBusy,
+                    fullWidth: true
+                ) {
                     model.enableExtension()
                 }
-            } else {
+            } else if model.extensionNeedsRestart {
                 GlassButton(
-                    title: model.extensionNeedsRestart
-                        ? L10n.t("重启访达以生效", "Restart Finder", lang: lang)
-                        : L10n.t("重启访达", "Restart Finder", lang: lang),
+                    title: L10n.t("重启访达以生效", "Restart Finder to Apply", lang: lang),
                     systemImage: "arrow.clockwise",
-                    role: model.extensionNeedsRestart ? .primary : .normal,
+                    role: .primary,
                     disabled: model.isExtensionBusy,
                     fullWidth: true
                 ) {
                     model.restartFinder()
                 }
-                .help(L10n.t("重启访达以刷新右键菜单", "Restart Finder to refresh menu", lang: lang))
+                .help(L10n.t("重启访达以刷新右键菜单", "Restart Finder to refresh context menu", lang: lang))
             }
         }
-        .padding(11)
-        .liquidGlassCard(cornerRadius: 12)
+        .padding(.horizontal, 11)
+        .padding(.vertical, isHealthy ? 8 : 11)
+        .liquidGlassCard(cornerRadius: isHealthy ? 11 : 12)
     }
 }
 

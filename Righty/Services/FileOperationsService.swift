@@ -470,7 +470,7 @@ extension AppModel {
                         preservePackageExtension: childIsPkg
                     )
                     do {
-                        try fm.moveItem(at: child, to: target)
+                        try Shell.moveItemPreservingPermissionsAndLock(from: child, to: target)
                         if childName.caseInsensitiveCompare(folder.lastPathComponent) == .orderedSame,
                            target.lastPathComponent != childName {
                             deferredRename = (target, parent.appendingPathComponent(childName))
@@ -496,7 +496,7 @@ extension AppModel {
                     }
                     // 若子项因与被解散目录自身同名被临时顺延编号，空目录移除后恢复原名
                     if let deferredRename, !ConfigStore.entryExists(atPath: deferredRename.desiredURL.path) {
-                        try? fm.moveItem(at: deferredRename.movedURL, to: deferredRename.desiredURL)
+                        try? Shell.moveItemPreservingPermissionsAndLock(from: deferredRename.movedURL, to: deferredRename.desiredURL)
                     }
                     AppLog.write("解散文件夹: \(folder.path) -> \(parent.path)")
                 } else {
@@ -636,21 +636,8 @@ extension AppModel {
                 }
                 if Shell.isCancelled(taskID: taskID) { return false }
                 do {
-                    // ditto 会保留源文件的 UF_IMMUTABLE 锁定标记，导致 moveItem 落盘时报 EPERM；落盘前临时解锁，移入目标后恢复锁定
-                    let stagedWasLocked = MenuModelBuilder.isLockedEntry(atPath: stagedTarget.path)
-                    if stagedWasLocked {
-                        var st = stat()
-                        if lstat(stagedTarget.path, &st) == 0 {
-                            _ = Darwin.lchflags(stagedTarget.path, st.st_flags & ~UInt32(UF_IMMUTABLE))
-                        }
-                    }
-                    try fm.moveItem(at: stagedTarget, to: target)
-                    if stagedWasLocked {
-                        var dstSt = stat()
-                        if lstat(target.path, &dstSt) == 0 {
-                            _ = Darwin.lchflags(target.path, dstSt.st_flags | UInt32(UF_IMMUTABLE))
-                        }
-                    }
+                    // 落盘前自动兼容 UF_IMMUTABLE 锁定项与 0555 只读目录（POSIX rename 跨父目录需写权限），落盘后恢复原权限与锁定标记
+                    try Shell.moveItemPreservingPermissionsAndLock(from: stagedTarget, to: target)
                     transferredCount += 1
                     if wasAutoRenamed {
                         renamedTargets.append(target.lastPathComponent)
@@ -1574,10 +1561,10 @@ extension AppModel {
                            let text = Self.decodeTextFileForQR(data) {
                             if text.utf8.count <= QRCodeGenerator.maxRecommendedBytes {
                                 alternateContent = text
-                            } else {
+                            } else if Self.looksLikeTextFile(resolved) {
                                 fallbackHint = L10n.t(
-                                    "文本内容超出二维码容量上限（\(QRCodeGenerator.maxRecommendedBytes) 字节），已改为显示文件路径。",
-                                    "Text file exceeds the \(QRCodeGenerator.maxRecommendedBytes)-byte QR limit; showing file path instead.",
+                                    "文本内容超出二维码容量上限（\(QRCodeGenerator.formattedMaxRecommendedBytes) 字节），已改为显示文件路径。",
+                                    "Text file exceeds the \(QRCodeGenerator.formattedMaxRecommendedBytes)-byte QR limit; showing file path instead.",
                                     lang: lang
                                 )
                             }
@@ -1590,8 +1577,8 @@ extension AppModel {
                         }
                     } else if Self.looksLikeTextFile(resolved) {
                         fallbackHint = L10n.t(
-                            "文本内容超出二维码容量上限（\(QRCodeGenerator.maxRecommendedBytes) 字节），已改为显示文件路径。",
-                            "Text file exceeds the \(QRCodeGenerator.maxRecommendedBytes)-byte QR limit; showing file path instead.",
+                            "文本内容超出二维码容量上限（\(QRCodeGenerator.formattedMaxRecommendedBytes) 字节），已改为显示文件路径。",
+                            "Text file exceeds the \(QRCodeGenerator.formattedMaxRecommendedBytes)-byte QR limit; showing file path instead.",
                             lang: lang
                         )
                     }
@@ -1637,7 +1624,10 @@ extension AppModel {
                 AppLog.write("设置图标: \(url.path) <- \(iconPath)")
             } else {
                 AppLog.write("设置图标失败: \(url.path)")
-                failures.append(L10n.t("\(url.lastPathComponent)：写入自定义图标失败（请检查权限）", "\(url.lastPathComponent): Failed to write custom icon (check permissions)", lang: lang))
+                let lockHint = MenuModelBuilder.isLockedEntry(atPath: url.path)
+                    ? L10n.t("（该项目已锁定，请先右键「取消锁定」）", " (item is locked — unlock it first)", lang: lang)
+                    : ""
+                failures.append(L10n.t("\(url.lastPathComponent)：写入自定义图标失败（请检查权限）\(lockHint)", "\(url.lastPathComponent): Failed to write custom icon (check permissions)\(lockHint)", lang: lang))
             }
         }
         if !failures.isEmpty {
@@ -1660,7 +1650,10 @@ extension AppModel {
                 AppLog.write("删除自定义图标: \(url.path)")
             } else {
                 AppLog.write("删除自定义图标失败: \(url.path)")
-                failures.append(L10n.t("\(url.lastPathComponent)：还原默认图标失败", "\(url.lastPathComponent): Failed to restore default icon", lang: lang))
+                let lockHint = MenuModelBuilder.isLockedEntry(atPath: url.path)
+                    ? L10n.t("（该项目已锁定，请先右键「取消锁定」）", " (item is locked — unlock it first)", lang: lang)
+                    : ""
+                failures.append(L10n.t("\(url.lastPathComponent)：还原默认图标失败\(lockHint)", "\(url.lastPathComponent): Failed to restore default icon\(lockHint)", lang: lang))
             }
         }
         if !failures.isEmpty {

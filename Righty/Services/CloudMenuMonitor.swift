@@ -215,12 +215,42 @@ final class CloudMenuMonitor: NSObject {
         return nil
     }
 
+    // 纯词法路径归一化（零磁盘 I/O，不调用 realpath/lstat，防止 CGEventTap 在慢速网络盘或休眠外置盘上超时失效）
+    private static func lexicalNormalizedPath(_ raw: String) -> String {
+        var path = MenuModelBuilder.expandTildePath(raw)
+        guard !path.isEmpty else { return "" }
+        while path.contains("//") {
+            path = path.replacingOccurrences(of: "//", with: "/")
+        }
+        while path.count > 1 && path.hasSuffix("/") {
+            path.removeLast()
+        }
+        var norm = path.precomposedStringWithCanonicalMapping.lowercased()
+        for sysPrefix in ["/private/tmp", "/private/var", "/private/etc"] {
+            if norm == sysPrefix || norm.hasPrefix(sysPrefix + "/") {
+                norm = String(norm.dropFirst("/private".count))
+                break
+            }
+        }
+        return norm
+    }
+
+    private static func isLexicallyTrashPath(_ path: String) -> Bool {
+        let norm = lexicalNormalizedPath(path)
+        guard !norm.isEmpty else { return false }
+        let userTrash = lexicalNormalizedPath(ConfigStore.realHomeDirectory + "/.Trash")
+        if norm == userTrash || norm.hasPrefix(userTrash + "/") {
+            return true
+        }
+        return norm == "/.trashes" || norm.hasPrefix("/.trashes/") || norm.contains("/.trashes/") || norm.hasSuffix("/.trashes")
+    }
+
     private static func isLexicallyBlacklisted(path: String, blacklistedDirs: [String]) -> Bool {
         guard !blacklistedDirs.isEmpty else { return false }
-        let target = MenuModelBuilder.normalizedPath(path).precomposedStringWithCanonicalMapping.lowercased()
+        let target = lexicalNormalizedPath(path)
         guard !target.isEmpty else { return false }
         for rawDir in blacklistedDirs {
-            let dir = MenuModelBuilder.normalizedPath(rawDir).precomposedStringWithCanonicalMapping.lowercased()
+            let dir = lexicalNormalizedPath(rawDir)
             guard !dir.isEmpty else { continue }
             if target == dir { return true }
             let prefix = dir == "/" ? "/" : dir + "/"
@@ -291,7 +321,7 @@ final class CloudMenuMonitor: NSObject {
             }
             // 仅在事件钩子内做零磁盘 I/O 的词法快速过滤；完整 realpath/外置盘校验留给异步 buildMenu
             if let url = Self.extractURL(from: values[5]) ?? Self.extractURL(from: values[6]), url.isFileURL {
-                if MenuModelBuilder.isTrashPath(url.path) {
+                if Self.isLexicallyTrashPath(url.path) {
                     return false
                 }
                 if Self.isLexicallyBlacklisted(path: url.path, blacklistedDirs: blacklistedDirs) {
