@@ -8,6 +8,7 @@ import ImageIO
 extension AppModel {
     func convertImages(to format: String, command: PendingCommand, snapshot: RightyConfig, taskID: UUID? = nil) {
         let lang = snapshot.language
+        let sep = L10n.t("：", ": ", lang: lang)
         let images = selectedURLs(command).filter { ToolboxCatalog.isImageURL($0) }
         guard !images.isEmpty else {
             AppLog.write("图片转换: 没有选中的图片")
@@ -24,6 +25,7 @@ extension AppModel {
             return
         }
         var failures: [String] = []
+        var succeededCount = 0
         for (idx, source) in images.enumerated() {
             if Shell.isCancelled(taskID: taskID) { return }
             let parent = source.deletingLastPathComponent()
@@ -41,29 +43,29 @@ extension AppModel {
                     output = uniqueURL(in: parent, name: base + ".webp", isDirectory: false)
                     activeOutput = output
                     Shell.registerStagingURL(output, for: taskID)
-                    try convertWithCWEBP(source, destination: output, taskID: taskID)
+                    try convertWithCWEBP(source, destination: output, lang: lang, taskID: taskID)
                 case "icns":
                     output = uniqueURL(in: parent, name: base + ".icns", isDirectory: false)
                     activeOutput = output
                     Shell.registerStagingURL(output, for: taskID)
-                    try convertToICNS(source, destination: output, taskID: taskID)
+                    try convertToICNS(source, destination: output, lang: lang, taskID: taskID)
                 case "iconset":
                     output = uniqueURL(in: parent, name: base + ".iconset", isDirectory: true)
                     activeOutput = output
                     Shell.registerStagingURL(output, for: taskID)
-                    try convertToMacIconset(source, destination: output, taskID: taskID)
+                    try convertToMacIconset(source, destination: output, lang: lang, taskID: taskID)
                 case "appiconset":
                     output = uniqueURL(in: parent, name: base + ".appiconset", isDirectory: true)
                     activeOutput = output
                     Shell.registerStagingURL(output, for: taskID)
-                    try convertToIOSIconset(source, destination: output, taskID: taskID)
+                    try convertToIOSIconset(source, destination: output, lang: lang, taskID: taskID)
                 default:
                     let ext = format == "jpg" ? "jpg" : format
                     let sipsFormat = format == "jpg" ? "jpeg" : format
                     output = uniqueURL(in: parent, name: base + "." + ext, isDirectory: false)
                     activeOutput = output
                     Shell.registerStagingURL(output, for: taskID)
-                    try convertWithSips(source, format: sipsFormat, destination: output, taskID: taskID)
+                    try convertWithSips(source, format: sipsFormat, destination: output, lang: lang, taskID: taskID)
                 }
                 if Shell.isCancelled(taskID: taskID) {
                     Shell.removePathForcefully(output)
@@ -71,6 +73,7 @@ extension AppModel {
                 }
                 Shell.unregisterStagingURL(output, for: taskID)
                 activeOutput = nil
+                succeededCount += 1
                 AppLog.write("图片转换: \(source.path) -> \(output.path)")
                 if let taskID {
                     updateBackgroundTaskProgress(taskID, percent: Int(Double(idx + 1) / Double(images.count) * 100))
@@ -84,14 +87,21 @@ extension AppModel {
                     return
                 }
                 AppLog.write("图片转换失败: \(source.path) \(error.localizedDescription)")
-                failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(source.lastPathComponent)\(sep)\(error.localizedDescription)")
             }
         }
         if !failures.isEmpty {
-            showErrorAlert(
-                title: L10n.t("图片转换失败", "Image Conversion Failed", lang: lang),
-                message: failures.prefix(5).joined(separator: "\n")
-            )
+            let title: String
+            if succeededCount > 0 {
+                title = L10n.t(
+                    "部分图片转换失败（成功 \(succeededCount) 项，失败 \(failures.count) 项）",
+                    "Image Conversion Partially Failed (\(succeededCount) succeeded, \(failures.count) failed)",
+                    lang: lang
+                )
+            } else {
+                title = L10n.t("图片转换失败", "Image Conversion Failed", lang: lang)
+            }
+            showErrorAlert(title: title, message: failures.prefix(5).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
             showHUD(
@@ -105,11 +115,15 @@ extension AppModel {
         NSError(domain: "Righty", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
+    private func convertCancelledError(lang: AppLanguage) -> NSError {
+        NSError(domain: "Righty", code: 999, userInfo: [NSLocalizedDescriptionKey: L10n.t("已取消", "Cancelled", lang: lang)])
+    }
+
     static func findCWEBPTool() -> String? {
         ToolboxCatalog.findCWEBPTool()
     }
 
-    private func convertWithSips(_ source: URL, format: String, destination: URL, pixelSize: Int? = nil, taskID: UUID? = nil) throws {
+    private func convertWithSips(_ source: URL, format: String, destination: URL, pixelSize: Int? = nil, lang: AppLanguage, taskID: UUID? = nil) throws {
         var args = ["-s", "format", format]
         if format == "jpeg" {
             args += ["-s", "formatOptions", "90"]
@@ -118,21 +132,21 @@ extension AppModel {
             args += ["-z", "\(pixelSize)", "\(pixelSize)"]
         }
         args += [source.path, "--out", destination.path]
-        let result = Shell.run("/usr/bin/sips", args, timeout: 60, taskID: taskID)
+        let result = Shell.run("/usr/bin/sips", args, timeout: 60, lang: lang, taskID: taskID)
         if result.cancelled || Shell.isCancelled(taskID: taskID) {
             try? FileManager.default.removeItem(at: destination)
-            throw NSError(domain: "Righty", code: 999, userInfo: [NSLocalizedDescriptionKey: "Cancelled"])
+            throw convertCancelledError(lang: lang)
         }
         guard result.status == 0, FileManager.default.fileExists(atPath: destination.path) else {
             try? FileManager.default.removeItem(at: destination)
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw convertError(output.isEmpty ? "sips conversion failed" : output)
+            throw convertError(output.isEmpty ? L10n.t("sips 图片转换失败", "sips conversion failed", lang: lang) : output)
         }
     }
 
-    private func convertWithCWEBP(_ source: URL, destination: URL, taskID: UUID? = nil) throws {
+    private func convertWithCWEBP(_ source: URL, destination: URL, lang: AppLanguage, taskID: UUID? = nil) throws {
         guard let tool = Self.findCWEBPTool() else {
-            throw convertError("cwebp not installed (brew install webp)")
+            throw convertError(L10n.t("未安装 cwebp 工具（brew install webp）", "cwebp not installed (brew install webp)", lang: lang))
         }
         // cwebp 仅直接支持 png/jpg/jpeg/tiff/webp；遇到 HEIC/GIF/BMP/ICNS 等格式先用系统 sips 转为临时 PNG
         let nativeSupported: Set<String> = ["png", "jpg", "jpeg", "tif", "tiff", "webp"]
@@ -150,23 +164,23 @@ extension AppModel {
                 .appendingPathComponent("righty-webp-\(UUID().uuidString).png")
             Shell.registerStagingURL(tmp, for: taskID)
             tempPNG = tmp
-            try convertWithSips(source, format: "png", destination: tmp, taskID: taskID)
+            try convertWithSips(source, format: "png", destination: tmp, lang: lang, taskID: taskID)
             inputURL = tmp
         }
-        let result = Shell.run(tool, ["-q", "88", inputURL.path, "-quiet", "-o", destination.path], timeout: 60, taskID: taskID)
+        let result = Shell.run(tool, ["-q", "88", inputURL.path, "-quiet", "-o", destination.path], timeout: 60, lang: lang, taskID: taskID)
         if result.cancelled || Shell.isCancelled(taskID: taskID) {
             try? FileManager.default.removeItem(at: destination)
-            throw NSError(domain: "Righty", code: 999, userInfo: [NSLocalizedDescriptionKey: "Cancelled"])
+            throw convertCancelledError(lang: lang)
         }
         guard result.status == 0, FileManager.default.fileExists(atPath: destination.path) else {
             try? FileManager.default.removeItem(at: destination)
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw convertError(output.isEmpty ? "cwebp conversion failed" : output)
+            throw convertError(output.isEmpty ? L10n.t("cwebp 转换失败", "cwebp conversion failed", lang: lang) : output)
         }
     }
 
     // 限幅缩略图解码（单次解码最大 maxPixelSize 且自动修正 EXIF 方向，避免超大图/像素炸弹 OOM 与循环重复解码）
-    private func decodeBoundedSourceImage(from source: URL, maxPixelSize: Int = 1024) throws -> CGImage {
+    private func decodeBoundedSourceImage(from source: URL, maxPixelSize: Int = 1024, lang: AppLanguage) throws -> CGImage {
         if let src = CGImageSourceCreateWithURL(source as CFURL, nil) {
             let count = CGImageSourceGetCount(src)
             var bestIndex = 0
@@ -201,13 +215,14 @@ extension AppModel {
                 return rep
             }
         }
-        throw convertError("Unable to decode image: \(source.lastPathComponent)")
+        throw convertError(L10n.t("无法解码图片：\(source.lastPathComponent)", "Unable to decode image: \(source.lastPathComponent)", lang: lang))
     }
 
-    // 用 CoreGraphics 按等比缩放居中绘制正方形透明底 PNG，防止非 1:1 图片生成图标集时拉伸变形
-    private func renderSquareCGImage(from cgImage: CGImage, pixelSize: Int) throws -> CGImage {
+    // 用 CoreGraphics 按等比缩放居中绘制正方形 PNG；iOS 图标集使用不透明白底且剥离 Alpha 通道，防止 App Store ITMS-90717 拒审
+    private func renderSquareCGImage(from cgImage: CGImage, pixelSize: Int, opaqueBackground: Bool = false, lang: AppLanguage) throws -> CGImage {
         let srcW = cgImage.width
         let srcH = cgImage.height
+        let alphaInfo: CGImageAlphaInfo = opaqueBackground ? .noneSkipLast : .premultipliedLast
         guard srcW > 0, srcH > 0,
               let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(
@@ -217,9 +232,14 @@ extension AppModel {
                   bitsPerComponent: 8,
                   bytesPerRow: 0,
                   space: colorSpace,
-                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  bitmapInfo: alphaInfo.rawValue
               ) else {
-            throw convertError("Failed to create graphics context")
+            throw convertError(L10n.t("无法创建图形渲染上下文", "Failed to create graphics context", lang: lang))
+        }
+
+        if opaqueBackground {
+            ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [1, 1, 1, 1]) ?? CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: pixelSize, height: pixelSize))
         }
 
         ctx.interpolationQuality = .high
@@ -231,19 +251,19 @@ extension AppModel {
         ctx.draw(cgImage, in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
 
         guard let out = ctx.makeImage() else {
-            throw convertError("Failed to render resized icon")
+            throw convertError(L10n.t("缩放图标渲染失败", "Failed to render resized icon", lang: lang))
         }
         return out
     }
 
-    private func writeAspectFitIconPNG(from baseImage: CGImage, to destination: URL, pixelSize: Int) throws {
-        let cg = try renderSquareCGImage(from: baseImage, pixelSize: pixelSize)
+    private func writeAspectFitIconPNG(from baseImage: CGImage, to destination: URL, pixelSize: Int, opaqueBackground: Bool = false, lang: AppLanguage) throws {
+        let cg = try renderSquareCGImage(from: baseImage, pixelSize: pixelSize, opaqueBackground: opaqueBackground, lang: lang)
         guard let dest = CGImageDestinationCreateWithURL(destination as CFURL, "public.png" as CFString, 1, nil) else {
-            throw convertError("Failed to create PNG destination")
+            throw convertError(L10n.t("无法创建 PNG 输出文件", "Failed to create PNG destination", lang: lang))
         }
         CGImageDestinationAddImage(dest, cg, nil)
         guard CGImageDestinationFinalize(dest) else {
-            throw convertError("Failed to write PNG: \(destination.lastPathComponent)")
+            throw convertError(L10n.t("写入 PNG 失败：\(destination.lastPathComponent)", "Failed to write PNG: \(destination.lastPathComponent)", lang: lang))
         }
     }
 
@@ -257,16 +277,16 @@ extension AppModel {
         ]
     }
 
-    private func writeIconset(_ source: URL, to directory: URL, taskID: UUID? = nil) throws {
+    private func writeIconset(_ source: URL, to directory: URL, lang: AppLanguage, taskID: UUID? = nil) throws {
         let fm = FileManager.default
-        let baseImage = try decodeBoundedSourceImage(from: source, maxPixelSize: 1024)
+        let baseImage = try decodeBoundedSourceImage(from: source, maxPixelSize: 1024, lang: lang)
         try fm.createDirectory(at: directory, withIntermediateDirectories: false)
         do {
             for entry in iconFiles() {
                 if Shell.isCancelled(taskID: taskID) {
-                    throw NSError(domain: "Righty", code: 999, userInfo: [NSLocalizedDescriptionKey: "Cancelled"])
+                    throw convertCancelledError(lang: lang)
                 }
-                try writeAspectFitIconPNG(from: baseImage, to: directory.appendingPathComponent(entry.name), pixelSize: entry.size)
+                try writeAspectFitIconPNG(from: baseImage, to: directory.appendingPathComponent(entry.name), pixelSize: entry.size, opaqueBackground: false, lang: lang)
             }
         } catch {
             try? fm.removeItem(at: directory)
@@ -274,7 +294,7 @@ extension AppModel {
         }
     }
 
-    private func convertToICNS(_ source: URL, destination: URL, taskID: UUID? = nil) throws {
+    private func convertToICNS(_ source: URL, destination: URL, lang: AppLanguage, taskID: UUID? = nil) throws {
         let fm = FileManager.default
         let temp = fm.temporaryDirectory.appendingPathComponent("righty-\(UUID().uuidString).iconset", isDirectory: true)
         Shell.registerStagingURL(temp, for: taskID)
@@ -282,26 +302,26 @@ extension AppModel {
             Shell.unregisterStagingURL(temp, for: taskID)
             try? fm.removeItem(at: temp)
         }
-        try writeIconset(source, to: temp, taskID: taskID)
-        let result = Shell.run("/usr/bin/iconutil", ["-c", "icns", temp.path, "-o", destination.path], timeout: 60, taskID: taskID)
+        try writeIconset(source, to: temp, lang: lang, taskID: taskID)
+        let result = Shell.run("/usr/bin/iconutil", ["-c", "icns", temp.path, "-o", destination.path], timeout: 60, lang: lang, taskID: taskID)
         if result.cancelled || Shell.isCancelled(taskID: taskID) {
             try? fm.removeItem(at: destination)
-            throw NSError(domain: "Righty", code: 999, userInfo: [NSLocalizedDescriptionKey: "Cancelled"])
+            throw convertCancelledError(lang: lang)
         }
         guard result.status == 0, fm.fileExists(atPath: destination.path) else {
             try? fm.removeItem(at: destination)
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw convertError(output.isEmpty ? "iconutil failed" : output)
+            throw convertError(output.isEmpty ? L10n.t("iconutil 生成 ICNS 失败", "iconutil failed", lang: lang) : output)
         }
     }
 
-    private func convertToMacIconset(_ source: URL, destination: URL, taskID: UUID? = nil) throws {
-        try writeIconset(source, to: destination, taskID: taskID)
+    private func convertToMacIconset(_ source: URL, destination: URL, lang: AppLanguage, taskID: UUID? = nil) throws {
+        try writeIconset(source, to: destination, lang: lang, taskID: taskID)
     }
 
-    private func convertToIOSIconset(_ source: URL, destination: URL, taskID: UUID? = nil) throws {
+    private func convertToIOSIconset(_ source: URL, destination: URL, lang: AppLanguage, taskID: UUID? = nil) throws {
         let fm = FileManager.default
-        let baseImage = try decodeBoundedSourceImage(from: source, maxPixelSize: 1024)
+        let baseImage = try decodeBoundedSourceImage(from: source, maxPixelSize: 1024, lang: lang)
         try fm.createDirectory(at: destination, withIntermediateDirectories: false)
         do {
             let specs: [(idiom: String, size: String, scale: String, px: Int)] = [
@@ -318,9 +338,10 @@ extension AppModel {
             let pixels = Set(specs.map(\.px)).sorted()
             for px in pixels {
                 if Shell.isCancelled(taskID: taskID) {
-                    throw NSError(domain: "Righty", code: 999, userInfo: [NSLocalizedDescriptionKey: "Cancelled"])
+                    throw convertCancelledError(lang: lang)
                 }
-                try writeAspectFitIconPNG(from: baseImage, to: destination.appendingPathComponent("icon-\(px).png"), pixelSize: px)
+                // iOS 图标必须为不透明 RGB PNG（无 Alpha 通道），防止 App Store ITMS-90717 拒绝
+                try writeAspectFitIconPNG(from: baseImage, to: destination.appendingPathComponent("icon-\(px).png"), pixelSize: px, opaqueBackground: true, lang: lang)
             }
             let images: [[String: String]] = specs.map { spec in
                 [

@@ -1,7 +1,7 @@
 name: Righty
 options:
   bundleIdPrefix: com.dzwin
-  developmentLanguage: zh-Hans
+  developmentLanguage: en
   deploymentTarget:
     macOS: "14.0"
   createIntermediateGroups: true
@@ -64,7 +64,7 @@ targets:
         NSAppleEventsUsageDescription: Righty needs Automation access to Finder to locate the active folder for creating files, opening terminals, and running actions.
         NSServices:
           - NSMenuItem:
-              default: "小右键：转换成二维码"
+              default: "Righty: Generate QR Code"
             NSMessage: generateQRCodeService
             NSPortName: Righty
             NSSendTypes:

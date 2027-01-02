@@ -96,7 +96,7 @@ enum ToolboxCatalog {
             ToolboxDescriptor(key: "copyName", name: "拷贝文件(夹)名称", symbol: "doc.on.doc", context: .items, group: .fileOps, hint: "只复制名称，不带路径"),
             ToolboxDescriptor(key: "newFolderByName", name: "根据文件名新建文件夹", symbol: "folder.badge.plus", context: .files, group: .fileOps, hint: "新建同名文件夹并移入文件"),
             ToolboxDescriptor(key: "dissolveFolder", name: "解散文件夹", symbol: "folder.badge.minus", context: .folders, group: .fileOps, hint: "将文件夹内容提到上级并移除空文件夹"),
-            ToolboxDescriptor(key: "cut", name: "剪切", symbol: "scissors", context: .items, group: .fileOps, hint: "剪切并在目标处右键「粘贴」或按 ⌥⌘V 移动"),
+            ToolboxDescriptor(key: "cut", name: "剪切", symbol: "scissors", context: .items, group: .fileOps, hint: "剪切后在目标处右键「粘贴」移动（未开启隐藏原文件时也支持 ⌥⌘V）"),
             ToolboxDescriptor(key: "copyPath", name: "拷贝路径", symbol: "link", context: .any, group: .fileOps, hint: "选中项或当前目录的完整路径", customMenuIcon: "copy_path"),
             ToolboxDescriptor(key: "addCommonDir", name: "添加到常用目录", symbol: "star", context: .containerOrFolders, group: .standalone, hint: "把当前目录加入常用目录", customMenuIcon: "add_common"),
             ToolboxDescriptor(key: "permanentDelete", name: "彻底删除", symbol: "trash", context: .items, group: .fileOps, hint: "删除后不进废纸篓"),
@@ -294,42 +294,58 @@ enum ToolboxCatalog {
         return (st.st_mode & S_IFMT) == S_IFREG && (st.st_mode & 0o111) != 0
     }
 
+    private static func searchToolInStandardAndUserPaths(names: [String], extraLeading: [String] = []) -> String? {
+        let home = ConfigStore.realHomeDirectory
+        var searchDirs = [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/opt/local/bin",
+            "/run/current-system/sw/bin",
+            "\(home)/.nix-profile/bin",
+            "/usr/bin",
+        ]
+        if let envPath = ProcessInfo.processInfo.environment["PATH"], !envPath.isEmpty {
+            for raw in envPath.split(separator: ":") {
+                let dir = String(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !dir.isEmpty && !searchDirs.contains(dir) {
+                    searchDirs.append(dir)
+                }
+            }
+        }
+        var candidates = extraLeading
+        for dir in searchDirs {
+            for name in names {
+                let path = dir.hasSuffix("/") ? "\(dir)\(name)" : "\(dir)/\(name)"
+                if !candidates.contains(path) {
+                    candidates.append(path)
+                }
+            }
+        }
+        return candidates.first { isExecutableBinary(atPath: $0) }
+    }
+
     static func find7zTool() -> String? {
-        var candidates: [String] = []
+        var leading: [String] = []
         if Bundle.main.bundleURL.pathExtension.lowercased() == "appex" {
             // RightyExt.appex -> PlugIns -> Contents -> Resources/bin/7zz
             let hostBundled = Bundle.main.bundleURL
                 .deletingLastPathComponent()
                 .deletingLastPathComponent()
                 .appendingPathComponent("Resources/bin/7zz").path
-            candidates.append(hostBundled)
+            leading.append(hostBundled)
         }
         if let bundled = Bundle.main.resourceURL?.appendingPathComponent("bin/7zz").path {
-            candidates.append(bundled)
+            leading.append(bundled)
         }
-        candidates += [
-            "/opt/homebrew/bin/7zz",
-            "/opt/homebrew/bin/7z",
-            "/usr/local/bin/7zz",
-            "/usr/local/bin/7z",
-            "/opt/homebrew/bin/7za",
-            "/usr/local/bin/7za",
-        ]
-        return candidates.first { isExecutableBinary(atPath: $0) }
+        return searchToolInStandardAndUserPaths(names: ["7zz", "7z", "7za"], extraLeading: leading)
     }
 
     static func findCWEBPTool() -> String? {
-        let candidates = ["/opt/homebrew/bin/cwebp", "/usr/local/bin/cwebp"]
-        return candidates.first { isExecutableBinary(atPath: $0) }
+        searchToolInStandardAndUserPaths(names: ["cwebp"])
     }
 
     static func findXZTool() -> String? {
-        let candidates = [
-            "/opt/homebrew/bin/xz",
-            "/usr/local/bin/xz",
-            "/usr/bin/xz",
-        ]
-        return candidates.first { isExecutableBinary(atPath: $0) }
+        searchToolInStandardAndUserPaths(names: ["xz"])
     }
 
     static let keysRequiring7z: Set<String> = [
@@ -340,15 +356,56 @@ enum ToolboxCatalog {
         "convertWebP",
     ]
 
-    // CUPS /usr/bin/lpr 无法直接排版渲染的富文本/办公套件格式（直接发 lpr 会输出 ZIP 源码或乱码）
+    // 实际支持区分新窗口 / 新标签页模式的终端列表（Ghostty / Kitty / Alacritty / Tabby / Hyper 无法区分模式）
+    private static let terminalKeysSupportingOpenMode: Set<String> = [
+        "terminal", "openITerm2", "openWarp", "openWezTerm",
+    ]
+
+    static func supportsTerminalOpenMode(for key: String) -> Bool {
+        terminalKeysSupportingOpenMode.contains(key)
+    }
+
+    // CUPS /usr/bin/lpr 无法直接排版渲染的富文本/办公套件格式
     static let nonDirectLprExtensions: Set<String> = [
         "doc", "docx", "xls", "xlsx", "ppt", "pptx",
         "odt", "ods", "odp", "pages", "numbers", "key",
-        "rtf", "rtfd", "epub", "mobi",
+        "rtf", "rtfd", "epub", "mobi", "html", "htm", "xhtml", "mhtml", "webarchive",
+    ]
+
+    // CUPS /usr/bin/lpr 原生支持直接打印的白名单扩展名（PDF / PostScript / 常见位图 / 纯文本与源码）
+    private static let directLprSafeExtensions: Set<String> = [
+        "pdf", "ps", "eps",
+        "png", "jpg", "jpeg", "gif", "tif", "tiff", "bmp",
+        "txt", "text", "md", "markdown", "log", "csv", "tsv",
+        "json", "yaml", "yml", "toml", "ini", "cfg", "conf", "xml",
+        "swift", "c", "h", "m", "mm", "cpp", "cc", "cxx", "hpp",
+        "py", "rb", "js", "mjs", "cjs", "ts", "tsx", "jsx",
+        "go", "rs", "java", "kt", "kts", "sh", "zsh", "bash", "fish",
+        "sql", "css", "scss", "less", "env", "gitignore", "dockerfile", "makefile",
     ]
 
     static func isUnsupportedDirectLprFile(_ url: URL) -> Bool {
-        nonDirectLprExtensions.contains(url.pathExtension.lowercased())
+        let ext = url.pathExtension.lowercased()
+        if nonDirectLprExtensions.contains(ext) {
+            return true
+        }
+        if directLprSafeExtensions.contains(ext) {
+            return false
+        }
+        if ext.isEmpty {
+            // 无后缀文件：若存在磁盘上，采样前 4KB 排除含 NUL 字节的二进制可执行文件
+            if let handle = try? FileHandle(forReadingFrom: url) {
+                defer { try? handle.close() }
+                if let head = try? handle.read(upToCount: 4096), head.contains(0) {
+                    return true
+                }
+            }
+            return false
+        }
+        if let ut = UTType(filenameExtension: ext), ut.conforms(to: .plainText) {
+            return false
+        }
+        return true
     }
 
     /// 避免 bsdtar（@archive 合并）与 p7zip 17.05（@listfile，即使在 `--` 后仍会解析）把以 `@` 开头的文件名误判为控制指令

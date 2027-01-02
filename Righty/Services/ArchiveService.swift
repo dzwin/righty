@@ -14,6 +14,8 @@ extension AppModel {
     }
 
     private static let archiveCommandTimeout: TimeInterval = 3600
+    private static let archiveWrongPasswordCode = 401
+    private static let archiveUnsupportedEncryptionCode = 415
 
     private func makeArchiveStagingDir(in parent: URL, taskID: UUID?) throws -> URL {
         let dir = parent.appendingPathComponent(".righty-archive-\(UUID().uuidString)", isDirectory: true)
@@ -31,6 +33,65 @@ extension AppModel {
 
     private static func cancelledError(lang: AppLanguage) -> NSError {
         NSError(domain: "Righty", code: 999, userInfo: [NSLocalizedDescriptionKey: L10n.t("已取消", "Cancelled", lang: lang)])
+    }
+
+    private static func wrongPasswordError(lang: AppLanguage) -> NSError {
+        NSError(domain: "Righty", code: archiveWrongPasswordCode, userInfo: [NSLocalizedDescriptionKey: L10n.t("密码错误", "Wrong password", lang: lang)])
+    }
+
+    private static func unsupportedEncryptionError(_ message: String) -> NSError {
+        NSError(domain: "Righty", code: archiveUnsupportedEncryptionCode, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    private static func localizedSeparator(lang: AppLanguage) -> String {
+        L10n.t("：", ": ", lang: lang)
+    }
+
+    /// 清理 7zz 原始 CLI 输出中的退格符 (\u{08})、版权横幅、进度残留与内部临时目录路径，仅保留可读错误摘要
+    private static func sanitize7zOutput(_ raw: String, fallback: String) -> String {
+        var cleanedScalars: [UnicodeScalar] = []
+        cleanedScalars.reserveCapacity(raw.unicodeScalars.count)
+        for scalar in raw.unicodeScalars {
+            if scalar.value == 0x08 {
+                if let last = cleanedScalars.last, last != "\n" {
+                    cleanedScalars.removeLast()
+                }
+            } else if scalar.value == 0x0D {
+                cleanedScalars.append("\n")
+            } else if scalar.value >= 0x20 || scalar.value == 0x0A || scalar.value == 0x09 {
+                cleanedScalars.append(scalar)
+            }
+        }
+        var text = String(String.UnicodeScalarView(cleanedScalars))
+        // 脱敏隐藏暂存目录名（.righty-extract-<UUID> / .righty-archive-<UUID>）
+        if let regex = try? NSRegularExpression(pattern: #"\.righty-(extract|archive)-[0-9A-Fa-f-]+"#) {
+            let range = NSRange(text.startIndex..., in: text)
+            text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "<temp>")
+        }
+
+        let lines = text
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { line in
+                guard !line.isEmpty else { return false }
+                let lower = line.lowercased()
+                if lower.hasPrefix("7-zip") || lower.contains("igor pavlov") || lower.hasPrefix("copyright") { return false }
+                if lower.hasPrefix("scanning the drive") || lower.hasPrefix("extracting archive:") || lower.hasPrefix("creating archive:") { return false }
+                if lower == "--" || lower.hasPrefix("path =") || lower.hasPrefix("type =") || lower.hasPrefix("physical size =") { return false }
+                if lower.hasPrefix("archives with errors:") || lower.hasPrefix("sub items errors:") || lower.hasPrefix("open errors:") { return false }
+                if lower == "errors:" || lower.hasPrefix("files read from disk:") || lower.hasPrefix("archive size:") { return false }
+                if lower.hasSuffix("%") && lower.dropLast().allSatisfy({ $0.isNumber || $0 == " " }) { return false }
+                return true
+            }
+
+        let errorLines = lines.filter { line in
+            let lower = line.lowercased()
+            return lower.hasPrefix("error:") || lower.contains("wrong password") || lower.contains("headers error")
+                || lower.contains("data error") || lower.contains("cannot open") || lower.contains("can not open") || lower.contains("crc failed")
+        }
+        let chosen = errorLines.isEmpty ? Array(lines.suffix(3)) : Array(errorLines.prefix(3))
+        let joined = chosen.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return joined.isEmpty ? fallback : joined
     }
 
     private func progressCallback(for taskID: UUID?, itemIndex: Int = 0, totalItems: Int = 1) -> ((Data) -> Void)? {
@@ -67,16 +128,16 @@ extension AppModel {
     }
 
     // 单个项目打包为 zip：符号链接改用 zip -y 保留链接本身，避免 ditto 解引用或在悬空链接上失败
-    private static func compressSingleItemToZip(source: URL, dest: URL, parent: URL, stagingDir: URL, taskID: UUID? = nil) -> ShellResult {
+    private static func compressSingleItemToZip(source: URL, dest: URL, parent: URL, stagingDir: URL, lang: AppLanguage, taskID: UUID? = nil) -> ShellResult {
         if MenuModelBuilder.isSymbolicLinkEntry(atPath: source.path) {
-            return Shell.run("/usr/bin/zip", ["-r", "-y", "-q", "-b", stagingDir.path, dest.path, "--", source.lastPathComponent], workingDirectory: parent, timeout: archiveCommandTimeout, taskID: taskID)
+            return Shell.run("/usr/bin/zip", ["-r", "-y", "-q", "-b", stagingDir.path, dest.path, "--", source.lastPathComponent], workingDirectory: parent, timeout: archiveCommandTimeout, lang: lang, taskID: taskID)
         }
         var isDir: ObjCBool = false
         FileManager.default.fileExists(atPath: source.path, isDirectory: &isDir)
         var args = ["-c", "-k", "--sequesterRsrc"]
         if isDir.boolValue { args.append("--keepParent") }
         args += [source.path, dest.path]
-        return Shell.run("/usr/bin/ditto", args, timeout: archiveCommandTimeout, taskID: taskID)
+        return Shell.run("/usr/bin/ditto", args, timeout: archiveCommandTimeout, lang: lang, taskID: taskID)
     }
 
     private static func clearDirectoryContents(_ dir: URL) {
@@ -91,13 +152,15 @@ extension AppModel {
 
     func compressToZip(_ command: PendingCommand, deleteOriginal: Bool, snapshot: RightyConfig, taskID: UUID? = nil) {
         let lang = snapshot.language
+        let sep = Self.localizedSeparator(lang: lang)
         let all = selectedURLs(command)
         guard !all.isEmpty else { return }
         let fm = FileManager.default
         let groups = groupURLsByParent(all)
         var failures: [String] = []
+        var createdCount = 0
 
-        for (parent, urls) in groups {
+        for (groupIdx, (parent, urls)) in groups.enumerated() {
             if Shell.isCancelled(taskID: taskID) { return }
             let desiredName = urls.count == 1
                 ? urls[0].lastPathComponent + ".zip"
@@ -106,14 +169,14 @@ extension AppModel {
             do {
                 stagingDir = try makeArchiveStagingDir(in: parent, taskID: taskID)
             } catch {
-                failures.append("\(desiredName)：\(error.localizedDescription)")
+                failures.append("\(desiredName)\(sep)\(error.localizedDescription)")
                 continue
             }
             defer { finishArchiveStagingDir(stagingDir, taskID: taskID) }
             let tempDest = stagingDir.appendingPathComponent("archive.zip")
             let result: ShellResult
             if urls.count == 1 {
-                result = Self.compressSingleItemToZip(source: urls[0], dest: tempDest, parent: parent, stagingDir: stagingDir, taskID: taskID)
+                result = Self.compressSingleItemToZip(source: urls[0], dest: tempDest, parent: parent, stagingDir: stagingDir, lang: lang, taskID: taskID)
             } else {
                 let names = urls.map(\.lastPathComponent)
                 // 始终传 -y 保留符号链接，-b 将 zip 临时文件限制在 stagingDir 内便于取消时彻底清理
@@ -128,6 +191,7 @@ extension AppModel {
                 let dest = uniqueURL(in: parent, name: desiredName, isDirectory: false)
                 do {
                     try fm.moveItem(at: tempDest, to: dest)
+                    createdCount += 1
                     AppLog.write("压缩为 zip: \(dest.path) delete=\(deleteOriginal) status=0 out=\(output)")
                     if Shell.isCancelled(taskID: taskID) { return }
                     if deleteOriginal {
@@ -153,23 +217,30 @@ extension AppModel {
                     }
                 } catch {
                     AppLog.write("压缩为 zip 落盘失败: \(dest.path) \(error.localizedDescription)")
-                    failures.append("\(desiredName)：\(error.localizedDescription)")
+                    failures.append("\(desiredName)\(sep)\(error.localizedDescription)")
                 }
             } else {
                 AppLog.write("压缩为 zip 失败: \(desiredName) status=\(result.status) out=\(output)")
-                failures.append("\(desiredName)：\(output.isEmpty ? L10n.t("压缩失败", "Compression failed", lang: lang) : output)")
+                failures.append("\(desiredName)\(sep)\(output.isEmpty ? L10n.t("压缩失败", "Compression failed", lang: lang) : output)")
+            }
+            if let taskID, groups.count > 1 {
+                updateBackgroundTaskProgress(taskID, percent: Int(Double(groupIdx + 1) / Double(groups.count) * 100))
             }
         }
         if !failures.isEmpty {
             showErrorAlert(title: L10n.t("压缩为 zip 失败", "ZIP Compression Failed", lang: lang), message: failures.prefix(5).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
-            showHUD(L10n.t("已压缩为 ZIP", "ZIP Archive Created", lang: lang), systemImage: "archivebox.fill", snapshot: snapshot)
+            let hudText = groups.count > 1
+                ? L10n.t("已在 \(createdCount) 个目录生成 ZIP", "Created ZIP in \(createdCount) folders", lang: lang)
+                : L10n.t("已压缩为 ZIP", "ZIP Archive Created", lang: lang)
+            showHUD(hudText, systemImage: "archivebox.fill", snapshot: snapshot)
         }
     }
 
     func compressToSeparateZips(_ command: PendingCommand, snapshot: RightyConfig, taskID: UUID? = nil) {
         let lang = snapshot.language
+        let sep = Self.localizedSeparator(lang: lang)
         let all = selectedURLs(command)
         guard !all.isEmpty else { return }
         let fm = FileManager.default
@@ -182,11 +253,11 @@ extension AppModel {
             do {
                 stagingDir = try makeArchiveStagingDir(in: parent, taskID: taskID)
             } catch {
-                failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(source.lastPathComponent)\(sep)\(error.localizedDescription)")
                 continue
             }
             let tempDest = stagingDir.appendingPathComponent("archive.zip")
-            let result = Self.compressSingleItemToZip(source: source, dest: tempDest, parent: parent, stagingDir: stagingDir, taskID: taskID)
+            let result = Self.compressSingleItemToZip(source: source, dest: tempDest, parent: parent, stagingDir: stagingDir, lang: lang, taskID: taskID)
             if result.cancelled || Shell.isCancelled(taskID: taskID) {
                 finishArchiveStagingDir(stagingDir, taskID: taskID)
                 AppLog.write("压缩到单独 zip 已取消: \(source.lastPathComponent)")
@@ -199,11 +270,11 @@ extension AppModel {
                     try fm.moveItem(at: tempDest, to: dest)
                     AppLog.write("压缩到单独 zip: \(dest.path) status=0")
                 } catch {
-                    failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
+                    failures.append("\(source.lastPathComponent)\(sep)\(error.localizedDescription)")
                 }
             } else {
                 AppLog.write("压缩到单独 zip 失败: \(desiredName) status=\(result.status)")
-                failures.append("\(source.lastPathComponent)：\(output.isEmpty ? L10n.t("压缩失败", "Compression failed", lang: lang) : output)")
+                failures.append("\(source.lastPathComponent)\(sep)\(output.isEmpty ? L10n.t("压缩失败", "Compression failed", lang: lang) : output)")
             }
             finishArchiveStagingDir(stagingDir, taskID: taskID)
             if let taskID, all.count > 1 {
@@ -220,6 +291,7 @@ extension AppModel {
 
     func compressToSeparate7z(_ command: PendingCommand, snapshot: RightyConfig, taskID: UUID? = nil) {
         let lang = snapshot.language
+        let sep = Self.localizedSeparator(lang: lang)
         let all = selectedURLs(command)
         guard !all.isEmpty else { return }
         guard let tool = Self.find7zTool() else {
@@ -245,7 +317,7 @@ extension AppModel {
             do {
                 stagingDir = try makeArchiveStagingDir(in: parent, taskID: taskID)
             } catch {
-                failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(source.lastPathComponent)\(sep)\(error.localizedDescription)")
                 continue
             }
             let tempDest = stagingDir.appendingPathComponent("archive.7z")
@@ -257,18 +329,18 @@ extension AppModel {
                 AppLog.write("压缩到单独 7z 已取消: \(source.lastPathComponent)")
                 return
             }
-            let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             if result.status == 0 {
                 let dest = uniqueURL(in: parent, name: desiredName, isDirectory: false)
                 do {
                     try fm.moveItem(at: tempDest, to: dest)
                     AppLog.write("压缩到单独 7z: \(dest.path) status=0")
                 } catch {
-                    failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
+                    failures.append("\(source.lastPathComponent)\(sep)\(error.localizedDescription)")
                 }
             } else {
                 AppLog.write("压缩到单独 7z 失败: \(desiredName) status=\(result.status)")
-                failures.append("\(source.lastPathComponent)：\(output.isEmpty ? L10n.t("压缩失败", "Compression failed", lang: lang) : output)")
+                let cleanMsg = Self.sanitize7zOutput(result.output, fallback: L10n.t("压缩失败", "Compression failed", lang: lang))
+                failures.append("\(source.lastPathComponent)\(sep)\(cleanMsg)")
             }
             finishArchiveStagingDir(stagingDir, taskID: taskID)
             if let taskID, all.count > 1 {
@@ -285,6 +357,7 @@ extension AppModel {
 
     func compressTo7z(_ command: PendingCommand, password: String? = nil, deleteOriginal: Bool = false, snapshot: RightyConfig, taskID: UUID? = nil) {
         let lang = snapshot.language
+        let sep = Self.localizedSeparator(lang: lang)
         let all = selectedURLs(command)
         guard !all.isEmpty else { return }
         guard let tool = Self.find7zTool() else {
@@ -303,17 +376,18 @@ extension AppModel {
         let fm = FileManager.default
         let groups = groupURLsByParent(all)
         var failures: [String] = []
-        let onChunk = progressCallback(for: taskID)
+        var createdCount = 0
 
-        for (parent, urls) in groups {
+        for (groupIdx, (parent, urls)) in groups.enumerated() {
             if Shell.isCancelled(taskID: taskID) { return }
+            let onChunk = progressCallback(for: taskID, itemIndex: groupIdx, totalItems: groups.count)
             let baseName = urls.count == 1 ? urls[0].lastPathComponent : L10n.t("归档", "Archive", lang: lang)
             let desiredName = baseName + ".7z"
             let stagingDir: URL
             do {
                 stagingDir = try makeArchiveStagingDir(in: parent, taskID: taskID)
             } catch {
-                failures.append("\(desiredName)：\(error.localizedDescription)")
+                failures.append("\(desiredName)\(sep)\(error.localizedDescription)")
                 continue
             }
             defer { finishArchiveStagingDir(stagingDir, taskID: taskID) }
@@ -332,11 +406,11 @@ extension AppModel {
                 AppLog.write("压缩为 7z 已取消: \(desiredName)")
                 return
             }
-            let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             if result.status == 0 {
                 let dest = uniqueURL(in: parent, name: desiredName, isDirectory: false)
                 do {
                     try fm.moveItem(at: tempDest, to: dest)
+                    createdCount += 1
                     AppLog.write("压缩为 7z: \(dest.path) encrypted=\(password != nil) delete=\(deleteOriginal) status=0")
                     if Shell.isCancelled(taskID: taskID) { return }
                     if deleteOriginal {
@@ -362,30 +436,39 @@ extension AppModel {
                     }
                 } catch {
                     AppLog.write("压缩为 7z 落盘失败: \(dest.path) \(error.localizedDescription)")
-                    failures.append("\(desiredName)：\(error.localizedDescription)")
+                    failures.append("\(desiredName)\(sep)\(error.localizedDescription)")
                 }
             } else {
                 AppLog.write("压缩为 7z 失败: \(desiredName) status=\(result.status)")
-                failures.append("\(desiredName)：\(output.isEmpty ? L10n.t("7z 压缩失败", "7z compression failed", lang: lang) : output)")
+                let cleanMsg = Self.sanitize7zOutput(result.output, fallback: L10n.t("7z 压缩失败", "7z compression failed", lang: lang))
+                failures.append("\(desiredName)\(sep)\(cleanMsg)")
+            }
+            if let taskID, groups.count > 1 {
+                updateBackgroundTaskProgress(taskID, percent: Int(Double(groupIdx + 1) / Double(groups.count) * 100))
             }
         }
         if !failures.isEmpty {
             showErrorAlert(title: L10n.t("压缩为 7z 失败", "7z Compression Failed", lang: lang), message: failures.prefix(5).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
-            showHUD(L10n.t("已压缩为 7z", "7z Archive Created", lang: lang), systemImage: "archivebox.fill", snapshot: snapshot)
+            let hudText = groups.count > 1
+                ? L10n.t("已在 \(createdCount) 个目录生成 7z", "Created 7z in \(createdCount) folders", lang: lang)
+                : L10n.t("已压缩为 7z", "7z Archive Created", lang: lang)
+            showHUD(hudText, systemImage: "archivebox.fill", snapshot: snapshot)
         }
     }
 
     func compressToTarGz(_ command: PendingCommand, snapshot: RightyConfig, taskID: UUID? = nil) {
         let lang = snapshot.language
+        let sep = Self.localizedSeparator(lang: lang)
         let all = selectedURLs(command)
         guard !all.isEmpty else { return }
         let fm = FileManager.default
         let groups = groupURLsByParent(all)
         var failures: [String] = []
+        var createdCount = 0
 
-        for (parent, urls) in groups {
+        for (groupIdx, (parent, urls)) in groups.enumerated() {
             if Shell.isCancelled(taskID: taskID) { return }
             let baseName = urls.count == 1 ? urls[0].lastPathComponent : L10n.t("归档", "Archive", lang: lang)
             let desiredName = baseName + ".tar.gz"
@@ -393,7 +476,7 @@ extension AppModel {
             do {
                 stagingDir = try makeArchiveStagingDir(in: parent, taskID: taskID)
             } catch {
-                failures.append("\(desiredName)：\(error.localizedDescription)")
+                failures.append("\(desiredName)\(sep)\(error.localizedDescription)")
                 continue
             }
             defer { finishArchiveStagingDir(stagingDir, taskID: taskID) }
@@ -411,20 +494,27 @@ extension AppModel {
                 let dest = uniqueURL(in: parent, name: desiredName, isDirectory: false)
                 do {
                     try fm.moveItem(at: tempDest, to: dest)
+                    createdCount += 1
                     AppLog.write("压缩为 tar.gz: \(dest.path) status=0")
                 } catch {
-                    failures.append("\(desiredName)：\(error.localizedDescription)")
+                    failures.append("\(desiredName)\(sep)\(error.localizedDescription)")
                 }
             } else {
                 AppLog.write("压缩为 tar.gz 失败: \(desiredName) status=\(result.status)")
-                failures.append("\(desiredName)：\(output.isEmpty ? L10n.t("tar.gz 压缩失败", "tar.gz compression failed", lang: lang) : output)")
+                failures.append("\(desiredName)\(sep)\(output.isEmpty ? L10n.t("tar.gz 压缩失败", "tar.gz compression failed", lang: lang) : output)")
+            }
+            if let taskID, groups.count > 1 {
+                updateBackgroundTaskProgress(taskID, percent: Int(Double(groupIdx + 1) / Double(groups.count) * 100))
             }
         }
         if !failures.isEmpty {
             showErrorAlert(title: L10n.t("压缩为 tar.gz 失败", "tar.gz Compression Failed", lang: lang), message: failures.prefix(5).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
-            showHUD(L10n.t("已压缩为 tar.gz", "tar.gz Archive Created", lang: lang), systemImage: "archivebox.fill", snapshot: snapshot)
+            let hudText = groups.count > 1
+                ? L10n.t("已在 \(createdCount) 个目录生成 tar.gz", "Created tar.gz in \(createdCount) folders", lang: lang)
+                : L10n.t("已压缩为 tar.gz", "tar.gz Archive Created", lang: lang)
+            showHUD(hudText, systemImage: "archivebox.fill", snapshot: snapshot)
         }
     }
 
@@ -435,80 +525,109 @@ extension AppModel {
         let has7z = Self.find7zTool() != nil
 
         DispatchQueue.main.async {
-            let alert = NSAlert()
-            self.applyAppearance(to: alert, mode: snapshot.appearance)
-            alert.alertStyle = .informational
-            alert.messageText = L10n.t("加密压缩", "Encrypted Archive", lang: lang)
-            alert.informativeText = L10n.t(
-                "设置压缩格式与密码（已选 \(all.count) 项）：",
-                "Choose format and password (\(all.count) selected):",
-                lang: lang
-            )
+            var selectedFormatIndex = 0
+            var deleteOriginal = false
+            var validationError = ""
 
-            let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 122))
-
-            let formatLabel = NSTextField(labelWithString: L10n.t("格式：", "Format:", lang: lang))
-            formatLabel.frame = NSRect(x: 0, y: 94, width: 72, height: 22)
-            let formatPopup = NSPopUpButton(frame: NSRect(x: 76, y: 90, width: 264, height: 26), pullsDown: false)
-            let zipChoice = L10n.t("ZIP（系统原生兼容）", "ZIP (built-in compatibility)", lang: lang)
-            let sevenZChoice = L10n.t("7z（高压缩率 + 文件名加密）", "7z (high ratio + encrypted names)", lang: lang)
-            formatPopup.addItems(withTitles: has7z ? [zipChoice, sevenZChoice] : [zipChoice])
-
-            let passLabel = NSTextField(labelWithString: L10n.t("密码：", "Password:", lang: lang))
-            passLabel.frame = NSRect(x: 0, y: 60, width: 72, height: 22)
-            let passField = NSSecureTextField(frame: NSRect(x: 76, y: 58, width: 264, height: 24))
-            passField.placeholderString = L10n.t("输入加密密码", "Enter password", lang: lang)
-
-            let confirmLabel = NSTextField(labelWithString: L10n.t("确认：", "Confirm:", lang: lang))
-            confirmLabel.frame = NSRect(x: 0, y: 28, width: 72, height: 22)
-            let confirmField = NSSecureTextField(frame: NSRect(x: 76, y: 26, width: 264, height: 24))
-            confirmField.placeholderString = L10n.t("再次输入密码", "Re-enter password", lang: lang)
-
-            let deleteCheck = NSButton(checkboxWithTitle: L10n.t("压缩成功后删除原文件", "Delete originals after archiving", lang: lang), target: nil, action: nil)
-            deleteCheck.frame = NSRect(x: 76, y: 0, width: 264, height: 20)
-
-            accessory.addSubview(formatLabel)
-            accessory.addSubview(formatPopup)
-            accessory.addSubview(passLabel)
-            accessory.addSubview(passField)
-            accessory.addSubview(confirmLabel)
-            accessory.addSubview(confirmField)
-            accessory.addSubview(deleteCheck)
-            alert.accessoryView = accessory
-
-            alert.addButton(withTitle: L10n.t("开始加密压缩", "Create Archive", lang: lang))
-            alert.addButton(withTitle: L10n.t("取消", "Cancel", lang: lang))
-            NSApp.activate(ignoringOtherApps: true)
-            alert.window.initialFirstResponder = passField
-
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
-            let password = passField.stringValue
-            let confirm = confirmField.stringValue
-            guard !password.isEmpty else {
-                self.showErrorAlert(
-                    title: L10n.t("密码不能为空", "Password Required", lang: lang),
-                    message: L10n.t("请输入加密密码后再试。", "Enter a password and try again.", lang: lang)
+            var finalPassword: String?
+            while true {
+                let alert = NSAlert()
+                self.applyAppearance(to: alert, mode: snapshot.appearance)
+                alert.alertStyle = .informational
+                alert.messageText = L10n.t("加密压缩", "Encrypted Archive", lang: lang)
+                alert.informativeText = L10n.t(
+                    "设置压缩格式与密码（已选 \(all.count) 项）：",
+                    "Choose format and password (\(all.count) selected):",
+                    lang: lang
                 )
-                return
-            }
-            guard password == confirm else {
-                self.showErrorAlert(
-                    title: L10n.t("两次密码不一致", "Passwords Do Not Match", lang: lang),
-                    message: L10n.t("请确认两次输入的密码相同。", "Make sure both password fields match.", lang: lang)
-                )
-                return
+
+                let hasError = !validationError.isEmpty
+                let accessoryHeight: CGFloat = hasError ? 148 : 122
+                let yOffset: CGFloat = hasError ? 26 : 0
+                let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: accessoryHeight))
+
+                let formatLabel = NSTextField(labelWithString: L10n.t("格式：", "Format:", lang: lang))
+                formatLabel.frame = NSRect(x: 0, y: 94 + yOffset, width: 72, height: 22)
+                let formatPopup = NSPopUpButton(frame: NSRect(x: 76, y: 90 + yOffset, width: 284, height: 26), pullsDown: false)
+                formatPopup.autoenablesItems = false
+                let zipChoice = L10n.t("ZIP（系统原生兼容）", "ZIP (built-in compatibility)", lang: lang)
+                let sevenZChoice = has7z
+                    ? L10n.t("7z（高压缩率 + 文件名加密）", "7z (high ratio + encrypted names)", lang: lang)
+                    : L10n.t("7z（需安装 7zz：brew install sevenzip）", "7z (Requires 7zz: brew install sevenzip)", lang: lang)
+                formatPopup.addItems(withTitles: [zipChoice, sevenZChoice])
+                if !has7z {
+                    formatPopup.item(at: 1)?.isEnabled = false
+                }
+                formatPopup.selectItem(at: has7z ? min(selectedFormatIndex, 1) : 0)
+
+                let passLabel = NSTextField(labelWithString: L10n.t("密码：", "Password:", lang: lang))
+                passLabel.frame = NSRect(x: 0, y: 60 + yOffset, width: 72, height: 22)
+                let passField = NSSecureTextField(frame: NSRect(x: 76, y: 58 + yOffset, width: 284, height: 24))
+                passField.placeholderString = L10n.t("输入加密密码", "Enter password", lang: lang)
+
+                let confirmLabel = NSTextField(labelWithString: L10n.t("确认：", "Confirm:", lang: lang))
+                confirmLabel.frame = NSRect(x: 0, y: 28 + yOffset, width: 72, height: 22)
+                let confirmField = NSSecureTextField(frame: NSRect(x: 76, y: 26 + yOffset, width: 284, height: 24))
+                confirmField.placeholderString = L10n.t("再次输入密码", "Re-enter password", lang: lang)
+
+                let deleteCheck = NSButton(checkboxWithTitle: L10n.t("压缩成功后删除原文件", "Delete originals after archiving", lang: lang), target: nil, action: nil)
+                deleteCheck.frame = NSRect(x: 76, y: yOffset, width: 284, height: 20)
+                deleteCheck.state = deleteOriginal ? .on : .off
+
+                accessory.addSubview(formatLabel)
+                accessory.addSubview(formatPopup)
+                accessory.addSubview(passLabel)
+                accessory.addSubview(passField)
+                accessory.addSubview(confirmLabel)
+                accessory.addSubview(confirmField)
+                accessory.addSubview(deleteCheck)
+
+                if hasError {
+                    let errorLabel = NSTextField(labelWithString: validationError)
+                    errorLabel.frame = NSRect(x: 76, y: 2, width: 284, height: 18)
+                    errorLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+                    errorLabel.textColor = .systemRed
+                    accessory.addSubview(errorLabel)
+                }
+
+                alert.accessoryView = accessory
+                alert.addButton(withTitle: L10n.t("开始加密压缩", "Create Archive", lang: lang))
+                alert.addButton(withTitle: L10n.t("取消", "Cancel", lang: lang))
+                NSApp.activate(ignoringOtherApps: true)
+                alert.window.initialFirstResponder = passField
+
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+                selectedFormatIndex = formatPopup.indexOfSelectedItem
+                deleteOriginal = deleteCheck.state == .on
+                let password = passField.stringValue
+                let confirm = confirmField.stringValue
+
+                if password.isEmpty {
+                    NSSound.beep()
+                    validationError = L10n.t("密码不能为空，请输入加密密码。", "Password cannot be empty.", lang: lang)
+                    continue
+                }
+                if password != confirm {
+                    NSSound.beep()
+                    validationError = L10n.t("两次输入的密码不一致，请重新输入。", "Passwords do not match. Please try again.", lang: lang)
+                    continue
+                }
+                finalPassword = password
+                break
             }
 
-            let use7z = formatPopup.indexOfSelectedItem == 1 && has7z
-            let deleteOriginal = deleteCheck.state == .on
+            guard let password = finalPassword else { return }
+            let use7z = selectedFormatIndex == 1 && has7z
+            let shouldDelete = deleteOriginal
 
             let label = L10n.t("正在加密压缩…", "Creating encrypted archive…", lang: lang)
             let detail = all.count == 1 ? all[0].lastPathComponent : L10n.t("\(all.count) 项", "\(all.count) items", lang: lang)
             self.enqueueHeavyTask(label: label, detail: detail, systemImage: "lock.doc.fill") { token in
                 if use7z {
-                    self.compressTo7z(command, password: password, deleteOriginal: deleteOriginal, snapshot: snapshot, taskID: token)
+                    self.compressTo7z(command, password: password, deleteOriginal: shouldDelete, snapshot: snapshot, taskID: token)
                 } else {
-                    self.compressEncryptedZip(all: all, password: password, deleteOriginal: deleteOriginal, snapshot: snapshot, taskID: token)
+                    self.compressEncryptedZip(all: all, password: password, deleteOriginal: shouldDelete, snapshot: snapshot, taskID: token)
                 }
             }
         }
@@ -516,10 +635,13 @@ extension AppModel {
 
     private func compressEncryptedZip(all: [URL], password: String, deleteOriginal: Bool, snapshot: RightyConfig, taskID: UUID? = nil) {
         let lang = snapshot.language
+        let sep = Self.localizedSeparator(lang: lang)
         let fm = FileManager.default
         let groups = groupURLsByParent(all)
         var failures: [String] = []
-        for (parent, urls) in groups {
+        var createdCount = 0
+
+        for (groupIdx, (parent, urls)) in groups.enumerated() {
             if Shell.isCancelled(taskID: taskID) { return }
             let baseName = urls.count == 1 ? urls[0].lastPathComponent : L10n.t("归档", "Archive", lang: lang)
             let desiredName = baseName + ".zip"
@@ -527,7 +649,7 @@ extension AppModel {
             do {
                 stagingDir = try makeArchiveStagingDir(in: parent, taskID: taskID)
             } catch {
-                failures.append("\(desiredName)：\(error.localizedDescription)")
+                failures.append("\(desiredName)\(sep)\(error.localizedDescription)")
                 continue
             }
             defer { finishArchiveStagingDir(stagingDir, taskID: taskID) }
@@ -543,6 +665,7 @@ extension AppModel {
                 let dest = uniqueURL(in: parent, name: desiredName, isDirectory: false)
                 do {
                     try fm.moveItem(at: tempDest, to: dest)
+                    createdCount += 1
                     AppLog.write("加密压缩 zip: \(dest.path) delete=\(deleteOriginal) status=0")
                     if Shell.isCancelled(taskID: taskID) { return }
                     if deleteOriginal {
@@ -567,18 +690,24 @@ extension AppModel {
                         }
                     }
                 } catch {
-                    failures.append("\(desiredName)：\(error.localizedDescription)")
+                    failures.append("\(desiredName)\(sep)\(error.localizedDescription)")
                 }
             } else {
                 AppLog.write("加密压缩 zip 失败: \(desiredName) status=\(result.status)")
-                failures.append("\(desiredName)：\(output.isEmpty ? L10n.t("加密压缩失败", "Encrypted compression failed", lang: lang) : output)")
+                failures.append("\(desiredName)\(sep)\(output.isEmpty ? L10n.t("加密压缩失败", "Encrypted compression failed", lang: lang) : output)")
+            }
+            if let taskID, groups.count > 1 {
+                updateBackgroundTaskProgress(taskID, percent: Int(Double(groupIdx + 1) / Double(groups.count) * 100))
             }
         }
         if !failures.isEmpty {
             showErrorAlert(title: L10n.t("加密压缩失败", "Encrypted Compression Failed", lang: lang), message: failures.prefix(5).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
-            showHUD(L10n.t("已生成加密 ZIP", "Encrypted ZIP Created", lang: lang), systemImage: "lock.doc.fill", snapshot: snapshot)
+            let hudText = groups.count > 1
+                ? L10n.t("已在 \(createdCount) 个目录生成加密 ZIP", "Created encrypted ZIP in \(createdCount) folders", lang: lang)
+                : L10n.t("已生成加密 ZIP", "Encrypted ZIP Created", lang: lang)
+            showHUD(hudText, systemImage: "lock.doc.fill", snapshot: snapshot)
         }
     }
 
@@ -586,6 +715,7 @@ extension AppModel {
 
     func decompressArchives(_ command: PendingCommand, forceSubfolder: Bool, deleteOriginal: Bool, snapshot: RightyConfig, taskID: UUID? = nil) {
         let lang = snapshot.language
+        let sep = Self.localizedSeparator(lang: lang)
         let archives = selectedURLs(command).filter { ToolboxCatalog.isArchiveURL($0) }
         guard !archives.isEmpty else {
             AppLog.write("解压: 没有选中的压缩包")
@@ -636,7 +766,7 @@ extension AppModel {
                     continue
                 }
                 AppLog.write("解压失败: \(archive.path) \(error.localizedDescription)")
-                failures.append("\(archive.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(archive.lastPathComponent)\(sep)\(error.localizedDescription)")
             }
         }
         if !failures.isEmpty {
@@ -647,18 +777,24 @@ extension AppModel {
         }
     }
 
-    private static let archiveWrongPasswordCode = 401
-
     private func isPasswordError(_ error: Error) -> Bool {
         let nsError = error as NSError
+        // 不支持的加密方式（缺少 7zz 或 AES-256 ZIP）绝不能触发重试密码弹窗
+        if nsError.code == Self.archiveUnsupportedEncryptionCode {
+            return false
+        }
         if nsError.code == Self.archiveWrongPasswordCode {
             return true
         }
         let msg = error.localizedDescription.lowercased()
-        return msg.contains("password")
-            || msg.contains("encrypted")
-            || msg.contains("incorrect password")
+        if msg.contains("requires 7zz") || msg.contains("not supported") || msg.contains("unsupported") || msg.contains("需要安装 7zz") || msg.contains("需要 7zz") {
+            return false
+        }
+        return msg.contains("incorrect password")
             || msg.contains("wrong password")
+            || msg.contains("cannot open encrypted archive")
+            || msg.contains("can not open encrypted archive")
+            || msg.contains("requires password")
             || msg.contains("密码错误")
     }
 
@@ -794,12 +930,23 @@ extension AppModel {
         let timeout = Self.archiveCommandTimeout
         let onChunk = progressCallback(for: taskID, itemIndex: itemIndex, totalItems: totalItems)
 
-        func fail(_ fallback: String, _ result: ShellResult) throws {
+        func fail(_ fallback: String, _ result: ShellResult, is7z: Bool = false) throws {
             if result.cancelled || Shell.isCancelled(taskID: taskID) {
                 throw Self.cancelledError(lang: lang)
             }
-            let out = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            let out = is7z
+                ? Self.sanitize7zOutput(result.output, fallback: fallback)
+                : result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             throw NSError(domain: "Righty", code: 1, userInfo: [NSLocalizedDescriptionKey: out.isEmpty ? fallback : out])
+        }
+
+        func check7zPasswordFailure(_ result: ShellResult) throws {
+            let lower = result.output.lowercased()
+            if lower.contains("wrong password")
+                || lower.contains("cannot open encrypted archive")
+                || lower.contains("can not open encrypted archive") {
+                throw Self.wrongPasswordError(lang: lang)
+            }
         }
 
         // 1. 明确有密码时：优先 7zz，其次 unzip（zip）
@@ -808,20 +955,33 @@ extension AppModel {
                 let res = Shell.run(sevenZip, ["x", "-bsp1", "-y", "-spd", "-p\(password)", "-o\(stagingDir.path)", archive.path], timeout: timeout, lang: lang, taskID: taskID, onOutputChunk: onChunk)
                 if res.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
                 if res.status == 0 { return }
-                try fail(L10n.t("密码错误或解压失败", "Wrong password or extraction failed", lang: lang), res)
+                try check7zPasswordFailure(res)
+                try fail(L10n.t("解压失败", "Extraction failed", lang: lang), res, is7z: true)
             }
             if ext == "zip" {
                 let safePath = Self.escapeInfoZipWildcards(archive.path)
-                let res = Shell.run("/usr/bin/unzip", ["-P", password, "-o", "-q", safePath, "-d", stagingDir.path], timeout: timeout, lang: lang, taskID: taskID)
+                // 不加 -q 以保留 "incorrect password" / "need PK compat" 精准诊断信息
+                let res = Shell.run("/usr/bin/unzip", ["-P", password, "-o", safePath, "-d", stagingDir.path], timeout: timeout, lang: lang, taskID: taskID)
                 if res.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
                 if res.status == 0 { return }
-                // Info-ZIP 静默模式（-q）下密码错误返回退出码 82 且无文本输出
-                if res.status == 82 {
-                    throw NSError(domain: "Righty", code: Self.archiveWrongPasswordCode, userInfo: [NSLocalizedDescriptionKey: L10n.t("密码错误", "Wrong password", lang: lang)])
+                let lowerOut = res.output.lowercased()
+                if res.status == 81 || lowerOut.contains("need pk compat") || lowerOut.contains("unsupported compression") {
+                    throw Self.unsupportedEncryptionError(L10n.t(
+                        "此 ZIP 使用了系统 unzip 不支持的加密或压缩方式（如 AES-256），请安装 7zz 后重试：\nbrew install sevenzip",
+                        "This ZIP uses encryption or compression unsupported by macOS unzip (e.g., AES-256). Install 7zz and retry:\nbrew install sevenzip",
+                        lang: lang
+                    ))
                 }
-                try fail(L10n.t("密码错误或 zip 解压失败", "Wrong password or ZIP extraction failed", lang: lang), res)
+                if res.status == 82 || lowerOut.contains("incorrect password") {
+                    throw Self.wrongPasswordError(lang: lang)
+                }
+                try fail(L10n.t("ZIP 解压失败", "ZIP extraction failed", lang: lang), res)
             }
-            throw NSError(domain: "Righty", code: 1, userInfo: [NSLocalizedDescriptionKey: L10n.t("解压加密 \(ext) 需要 7zz，请执行 brew install sevenzip", "Extracting encrypted .\(ext) requires 7zz (brew install sevenzip)", lang: lang)])
+            throw Self.unsupportedEncryptionError(L10n.t(
+                "解压加密 .\(ext) 需要安装 7zz，请在终端执行：\nbrew install sevenzip",
+                "Extracting encrypted .\(ext) requires 7zz. Run in Terminal:\nbrew install sevenzip",
+                lang: lang
+            ))
         }
 
         // 2. 复合 tar 包 (.tar.gz / .tar.bz2 / .tar.xz / .tgz / .tbz2 / .txz / .tar / .cpio / .xar / .iso)
@@ -836,6 +996,7 @@ extension AppModel {
                 let res7 = Shell.run(sevenZip, ["x", "-bsp1", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout, lang: lang, taskID: taskID, onOutputChunk: onChunk)
                 if res7.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
                 if res7.status == 0 { return }
+                try check7zPasswordFailure(res7)
             }
             try fail(L10n.t("bsdtar 解压失败", "bsdtar extraction failed", lang: lang), res)
         }
@@ -846,15 +1007,28 @@ extension AppModel {
                 let res = Shell.run(sevenZip, ["x", "-bsp1", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout, lang: lang, taskID: taskID, onOutputChunk: onChunk)
                 if res.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
                 if res.status == 0 { return }
-                try fail(L10n.t("\(ext) 解压失败", "\(ext) extraction failed", lang: lang), res)
+                try check7zPasswordFailure(res)
+                try fail(L10n.t("\(ext) 解压失败", "\(ext) extraction failed", lang: lang), res, is7z: true)
             }
             if ext == "7z" {
                 let res = Shell.run("/usr/bin/bsdtar", ["--no-same-owner", "-xf", archive.path, "-C", stagingDir.path], timeout: timeout, lang: lang, taskID: taskID)
                 if res.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
                 if res.status == 0 { return }
+                let lowerOut = res.output.lowercased()
+                if lowerOut.contains("encrypted") {
+                    throw Self.unsupportedEncryptionError(L10n.t(
+                        "此 7z 压缩包已加密，解压需要安装 7zz，请在终端执行：\nbrew install sevenzip",
+                        "This 7z archive is encrypted. Extracting encrypted .7z requires 7zz. Run in Terminal:\nbrew install sevenzip",
+                        lang: lang
+                    ))
+                }
                 try fail(L10n.t("7z 解压失败（如需加密/高级 7z 支持请执行 brew install sevenzip）", "7z extraction failed (for encrypted/advanced 7z support, run: brew install sevenzip)", lang: lang), res)
             }
-            throw NSError(domain: "Righty", code: 1, userInfo: [NSLocalizedDescriptionKey: L10n.t("解压 .rar 需要安装 7zz，请在终端执行：brew install sevenzip", "Extracting .rar requires 7zz. Run in Terminal: brew install sevenzip", lang: lang)])
+            throw Self.unsupportedEncryptionError(L10n.t(
+                "解压 .rar 需要安装 7zz，请在终端执行：\nbrew install sevenzip",
+                "Extracting .rar requires 7zz. Run in Terminal:\nbrew install sevenzip",
+                lang: lang
+            ))
         }
 
         // 4. 单文件流压缩 (.gz / .bz2 / .xz)：直接写目标 FileHandle，避免整文件读入内存
@@ -865,7 +1039,7 @@ extension AppModel {
                 if res.status == 0 { return }
                 Self.clearDirectoryContents(stagingDir)
                 if ext == "xz" && Self.findXZTool() == nil {
-                    try fail(L10n.t("xz 解压失败", "xz extraction failed", lang: lang), res)
+                    try fail(L10n.t("xz 解压失败", "xz extraction failed", lang: lang), res, is7z: true)
                 }
             }
             try streamDecompressSingleFile(archive: archive, ext: ext, into: stagingDir, timeout: timeout, lang: lang, taskID: taskID)
@@ -882,7 +1056,8 @@ extension AppModel {
                 let res7 = Shell.run(sevenZip, ["x", "-bsp1", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout, lang: lang, taskID: taskID, onOutputChunk: onChunk)
                 if res7.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
                 if res7.status == 0 { return }
-                try fail(L10n.t("zip 解压失败", "ZIP extraction failed", lang: lang), res7)
+                try check7zPasswordFailure(res7)
+                try fail(L10n.t("zip 解压失败", "ZIP extraction failed", lang: lang), res7, is7z: true)
             } else {
                 let dittoRes = Shell.run("/usr/bin/ditto", ["-x", "-k", archive.path, stagingDir.path], timeout: timeout, lang: lang, taskID: taskID)
                 if dittoRes.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
@@ -894,7 +1069,15 @@ extension AppModel {
                     line.contains("file security status:") && line.contains("encrypted") && !line.contains("not encrypted")
                 }
                 if isEncrypted {
-                    throw NSError(domain: "Righty", code: 1, userInfo: [NSLocalizedDescriptionKey: "encrypted zip archive requires password"])
+                    let isAES = info.contains("compression method:") && (info.contains("aes") || info.contains("unknown (99)"))
+                    if isAES {
+                        throw Self.unsupportedEncryptionError(L10n.t(
+                            "此 ZIP 使用了 AES 加密，系统自带 unzip 不支持，请安装 7zz 后重试：\nbrew install sevenzip",
+                            "This ZIP uses AES encryption, which macOS unzip does not support. Install 7zz and retry:\nbrew install sevenzip",
+                            lang: lang
+                        ))
+                    }
+                    throw Self.wrongPasswordError(lang: lang)
                 }
                 try fail(L10n.t("zip 解压失败", "ZIP extraction failed", lang: lang), dittoRes)
             }
@@ -904,6 +1087,13 @@ extension AppModel {
         let fallback = Shell.run("/usr/bin/bsdtar", ["--no-same-owner", "-xf", archive.path, "-C", stagingDir.path], timeout: timeout, lang: lang, taskID: taskID)
         if fallback.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
         if fallback.status != 0 {
+            if fallback.output.lowercased().contains("encrypted") && sevenZip == nil {
+                throw Self.unsupportedEncryptionError(L10n.t(
+                    "解压加密压缩包需要安装 7zz，请在终端执行：\nbrew install sevenzip",
+                    "Extracting this encrypted archive requires 7zz. Run in Terminal:\nbrew install sevenzip",
+                    lang: lang
+                ))
+            }
             try fail(L10n.t("不支持的压缩格式或文件已损坏", "Unsupported archive format or corrupted file", lang: lang), fallback)
         }
     }
@@ -953,21 +1143,32 @@ extension AppModel {
     private func promptArchivePassword(message: String, lang: AppLanguage, taskID: UUID? = nil) -> String? {
         var entered: String?
         DispatchQueue.main.sync {
-            guard !Shell.isCancelled(taskID: taskID) else { return }
-            let alert = NSAlert()
-            self.applyAppearance(to: alert)
-            alert.alertStyle = .informational
-            alert.messageText = L10n.t("输入解压密码", "Enter Archive Password", lang: lang)
-            alert.informativeText = message
-            let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
-            field.placeholderString = L10n.t("压缩包密码", "Password", lang: lang)
-            alert.accessoryView = field
-            alert.addButton(withTitle: L10n.t("解压", "Extract", lang: lang))
-            alert.addButton(withTitle: L10n.t("取消", "Cancel", lang: lang))
-            NSApp.activate(ignoringOtherApps: true)
-            alert.window.initialFirstResponder = field
-            if alert.runModal() == .alertFirstButtonReturn {
-                entered = field.stringValue
+            var currentMessage = message
+            while true {
+                guard !Shell.isCancelled(taskID: taskID) else { return }
+                let alert = NSAlert()
+                self.applyAppearance(to: alert)
+                alert.alertStyle = .informational
+                alert.messageText = L10n.t("输入解压密码", "Enter Archive Password", lang: lang)
+                alert.informativeText = currentMessage
+                let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+                field.placeholderString = L10n.t("压缩包密码", "Password", lang: lang)
+                alert.accessoryView = field
+                alert.addButton(withTitle: L10n.t("解压", "Extract", lang: lang))
+                alert.addButton(withTitle: L10n.t("取消", "Cancel", lang: lang))
+                NSApp.activate(ignoringOtherApps: true)
+                alert.window.initialFirstResponder = field
+                guard alert.runModal() == .alertFirstButtonReturn else {
+                    return
+                }
+                let value = field.stringValue
+                if value.isEmpty {
+                    NSSound.beep()
+                    currentMessage = L10n.t("密码不能为空，请输入解压密码：", "Password cannot be empty. Enter archive password:", lang: lang)
+                    continue
+                }
+                entered = value
+                return
             }
         }
         return entered

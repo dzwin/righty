@@ -47,7 +47,7 @@
 			<key>NSMenuItem</key>
 			<dict>
 				<key>default</key>
-				<string>小右键：转换成二维码</string>
+				<string>Righty: Generate QR Code</string>
 			</dict>
 			<key>NSMessage</key>
 			<string>generateQRCodeService</string>

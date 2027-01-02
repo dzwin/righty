@@ -77,7 +77,7 @@ enum L10n {
         "shortcutDesktop": "Send Shortcut to Desktop",
         "airDrop": "AirDrop",
         "copyName": "Copy Name",
-        "newFolderByName": "New Folder from Selection",
+        "newFolderByName": "New Folder per File",
         "dissolveFolder": "Dissolve Folder",
         "cut": "Cut",
         "copyPath": "Copy Path",
@@ -158,7 +158,7 @@ enum L10n {
         "copyName": "Copy file or folder names only",
         "newFolderByName": "Create a matching folder and move the file inside",
         "dissolveFolder": "Move contents up to parent and remove empty folder",
-        "cut": "Cut items and paste in target folder (or press ⌥⌘V)",
+        "cut": "Cut items and paste in target folder (when hiding cut items, use Righty's Paste menu instead of ⌥⌘V)",
         "copyPath": "Copy full path of selected items or current folder",
         "addCommonDir": "Add current folder to Favorite Folders",
         "permanentDelete": "Delete immediately without moving to Trash",
@@ -277,6 +277,66 @@ enum L10n {
         if dir.name == "下载" && expanded == home + "/Downloads" { return "Downloads" }
         if dir.name == "文稿" && expanded == home + "/Documents" { return "Documents" }
         return dir.name
+    }
+
+    static func canonicalBuiltinName(edited: String, canonicalKey: String, defaultEnglish: String) -> String {
+        let trimmed = edited.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty
+            || trimmed == canonicalKey
+            || (!defaultEnglish.isEmpty && trimmed.caseInsensitiveCompare(defaultEnglish) == .orderedSame) {
+            return canonicalKey
+        }
+        return trimmed
+    }
+
+    static func canonicalToolboxName(edited: String, descriptor: ToolboxDescriptor) -> String {
+        let defaultEnglish = toolboxEnglishNames[descriptor.key] ?? descriptor.name
+        return canonicalBuiltinName(edited: edited, canonicalKey: descriptor.name, defaultEnglish: defaultEnglish)
+    }
+
+    static func canonicalNewFileName(edited: String, type: NewFileType) -> String {
+        let trimmed = edited.trimmingCharacters(in: .whitespacesAndNewlines)
+        let canonicalKey: String? = {
+            if newFileEnglishNames[type.name] != nil {
+                return type.name
+            }
+            let normalized = type.normalizedExt
+            guard !normalized.isEmpty else { return nil }
+            return RightyConfig.default.newFileTypes.first {
+                $0.normalizedExt.caseInsensitiveCompare(normalized) == .orderedSame
+            }?.name
+        }()
+        guard let canonicalKey else {
+            return trimmed.isEmpty ? type.name : trimmed
+        }
+        let defaultEnglish = newFileEnglishNames[canonicalKey] ?? canonicalKey
+        return canonicalBuiltinName(edited: edited, canonicalKey: canonicalKey, defaultEnglish: defaultEnglish)
+    }
+
+    static func canonicalFolderIconName(edited: String, item: FolderIconItem) -> String {
+        let trimmed = edited.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard item.isBuiltin else {
+            return trimmed.isEmpty ? item.name : trimmed
+        }
+        let canonicalKey = BuiltinFolderIcons.all.first(where: { $0.key == item.key })?.name ?? item.name
+        let defaultEnglish = folderIconEnglishNames[canonicalKey] ?? canonicalKey
+        return canonicalBuiltinName(edited: edited, canonicalKey: canonicalKey, defaultEnglish: defaultEnglish)
+    }
+
+    static func canonicalCommonDirName(edited: String, dir: CommonDir) -> String {
+        let trimmed = edited.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expanded = MenuModelBuilder.expandTildePath(dir.path)
+        let home = ConfigStore.realHomeDirectory
+        if expanded == home + "/Desktop" {
+            return canonicalBuiltinName(edited: edited, canonicalKey: "桌面", defaultEnglish: "Desktop")
+        }
+        if expanded == home + "/Downloads" {
+            return canonicalBuiltinName(edited: edited, canonicalKey: "下载", defaultEnglish: "Downloads")
+        }
+        if expanded == home + "/Documents" {
+            return canonicalBuiltinName(edited: edited, canonicalKey: "文稿", defaultEnglish: "Documents")
+        }
+        return trimmed.isEmpty ? dir.name : trimmed
     }
 
     // MARK: - 扩展状态文本

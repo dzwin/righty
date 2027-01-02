@@ -28,6 +28,7 @@ struct GuidePage: View {
                     extensionCard
                     quickGuideCard
                     filesCard
+                    uninstallCard
                 }
                 .padding(.horizontal, 26)
                 .padding(.top, 4)
@@ -58,7 +59,7 @@ struct GuidePage: View {
                     Text(L10n.t("小右键 Righty", "Righty", lang: lang))
                         .font(.system(size: 20, weight: .bold, design: .rounded))
                         .foregroundStyle(UI.text)
-                    StatusPill(text: "v\(rightyVersion)", tint: UI.accent)
+                    StatusPill(text: "v\(rightyVersion)", tint: UI.link)
                 }
                 Text(L10n.t(
                     "为 macOS 访达打造的开源纯净右键增强工具。零广告、零账号、纯本地原生运行，支持中英双语、深浅液态玻璃与 36 款主流开发工具。",
@@ -124,7 +125,7 @@ struct GuidePage: View {
                             model.disableExtension()
                         }
                     } else {
-                        GlassButton(title: L10n.t("启用访达扩展", "Enable Extension", lang: lang), systemImage: "play.circle.fill", role: .primary, disabled: model.isExtensionBusy) {
+                        GlassButton(title: L10n.t("启用并重启访达", "Enable & Restart Finder", lang: lang), systemImage: "play.circle.fill", role: .primary, disabled: model.isExtensionBusy) {
                             model.enableExtension()
                         }
                     }
@@ -136,16 +137,23 @@ struct GuidePage: View {
                     ) {
                         model.restartFinder()
                     }
+                    GlassButton(
+                        title: L10n.t("扩展设置", "Extension Settings", lang: lang),
+                        systemImage: "arrow.up.forward"
+                    ) {
+                        model.openExtensionSettings()
+                    }
                     Spacer()
                 }
 
                 Text(L10n.t(
-                    "右键菜单未刷新时点击上方「重启访达」即可生效。",
-                    "Click Restart Finder above if the context menu does not refresh immediately.",
+                    "右键菜单未刷新时点击上方「重启访达」即可生效；也可前往系统设置手动确认开关（macOS 15+：通用 → 登录项与扩展 → 访达扩展；macOS 14：隐私与安全性 → 扩展 → 已添加的扩展）。",
+                    "Click Restart Finder above if the context menu does not refresh. You can also check System Settings manually (macOS 15+: General → Login Items & Extensions → Finder Extensions; macOS 14: Privacy & Security → Extensions → Added Extensions).",
                     lang: lang
                 ))
                     .font(.system(size: 12))
                     .foregroundStyle(UI.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 Button {
                     withAnimation(.easeOut(duration: 0.16)) {
@@ -218,7 +226,21 @@ struct GuidePage: View {
     }
 
     private var quickGuideCard: some View {
-        GlassSectionCard(icon: "ui_nav_help", title: L10n.t("快速上手", "Quick Start", lang: lang)) {
+        GlassSectionCard(
+            icon: "ui_nav_help",
+            title: L10n.t("快速上手", "Quick Start", lang: lang),
+            accessory: {
+                if model.hasDismissedReadinessTips {
+                    GlassButton(title: L10n.t("恢复就绪提示", "Show Setup Check", lang: lang), systemImage: "arrow.counterclockwise", role: .subtle) {
+                        model.resetDismissedReadinessTips()
+                        model.showHUD(
+                            L10n.t("已恢复「通用设置」中的就绪提示", "Restored Setup Check tips in General", lang: lang),
+                            systemImage: "checkmark.circle.fill"
+                        )
+                    }
+                }
+            }
+        ) {
             HStack(alignment: .top, spacing: 14) {
                 guideStepTile(
                     number: "1",
@@ -233,7 +255,7 @@ struct GuidePage: View {
                 guideStepTile(
                     number: "3",
                     title: L10n.t("云盘与全局服务", "Cloud & Global Services", lang: lang),
-                    detail: L10n.t("iCloud / OneDrive 可用「通用设置」云盘快捷键呼出；任意 App 划选文本支持「服务 → 小右键：转换成二维码」。", "Use the cloud shortcut in General for iCloud/OneDrive. Select text in any app and invoke Services → Righty: Generate QR Code.", lang: lang)
+                    detail: L10n.t("iCloud / OneDrive 可用「通用设置」云盘快捷键呼出；任意 App 划选文本支持「服务 → 小右键：转换成二维码」（系统服务菜单名称跟随 macOS 系统语言）。", "Use the cloud shortcut in General for iCloud/OneDrive. Select text in any app and invoke Services → Righty: Generate QR Code (Services menu language follows macOS system language).", lang: lang)
                 )
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -296,6 +318,58 @@ struct GuidePage: View {
                 pathRow(label: L10n.t("配置文件", "Config", lang: lang), path: ConfigStore.fileURL.path)
                 pathRow(label: L10n.t("运行日志", "Log", lang: lang), path: ConfigStore.directoryURL.appendingPathComponent("log.txt").path)
             }
+        }
+    }
+
+    private var uninstallCard: some View {
+        GlassSectionCard(
+            icon: "ui_tool_permanentDelete",
+            title: L10n.t("彻底卸载小右键", "Clean Uninstall", lang: lang),
+            accessory: {
+                GlassButton(title: L10n.t("准备卸载…", "Prepare for Uninstall…", lang: lang), systemImage: "trash", role: .destructive) {
+                    confirmPrepareForUninstall()
+                }
+            }
+        ) {
+            Text(L10n.t(
+                "直接把应用拖入废纸篓可能会残留访达扩展注册与登录项。点击「准备卸载…」将先注销访达扩展、移除开机自启、重启访达并退出程序，之后再将「应用程序」中的小右键移入废纸篓即可干净卸载。",
+                "Dragging Righty.app to the Trash directly can leave Finder extension registrations and login items behind. Click Prepare for Uninstall… to unregister the extension, remove the login item, restart Finder, and quit Righty cleanly before moving Righty.app to the Trash.",
+                lang: lang
+            ))
+                .font(.system(size: 12))
+                .foregroundStyle(UI.secondary)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func confirmPrepareForUninstall() {
+        let alert = NSAlert()
+        model.applyAppearance(to: alert)
+        alert.alertStyle = .warning
+        alert.messageText = L10n.t("准备卸载小右键？", "Prepare Righty for Uninstall?", lang: lang)
+        alert.informativeText = L10n.t(
+            "将停用并注销访达扩展、取消开机自动启动、重启访达并退出小右键。完成后请将「应用程序」中的小右键拖入废纸篓。",
+            "This will disable and unregister the Finder extension, remove Launch at Login, restart Finder, and quit Righty. Afterward, drag Righty.app from /Applications to the Trash.",
+            lang: lang
+        )
+        let removeDataCheck = NSButton(
+            checkboxWithTitle: L10n.t("同时删除本地配置、自定义图标与运行日志", "Also remove settings, custom icons, and logs", lang: lang),
+            target: nil,
+            action: nil
+        )
+        removeDataCheck.state = .off
+        removeDataCheck.sizeToFit()
+        alert.accessoryView = removeDataCheck
+
+        let cancelButton = alert.addButton(withTitle: L10n.t("取消", "Cancel", lang: lang))
+        cancelButton.keyEquivalent = "\u{1b}"
+        let proceedButton = alert.addButton(withTitle: L10n.t("停用并退出", "Disable & Quit", lang: lang))
+        proceedButton.hasDestructiveAction = true
+        proceedButton.keyEquivalent = ""
+
+        if alert.runModal() == .alertSecondButtonReturn {
+            model.prepareForUninstall(removeUserData: removeDataCheck.state == .on)
         }
     }
 

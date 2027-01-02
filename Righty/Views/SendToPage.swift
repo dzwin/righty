@@ -45,16 +45,102 @@ struct SendToPage: View {
     }
 
     private func syncCurrentModeFromCommonDirs() {
-        let copied = model.config.commonDirs.map { CommonDir(name: $0.name, path: $0.path) }
+        let favorites = model.config.commonDirs
+        guard !favorites.isEmpty else {
+            model.showHUD(
+                L10n.t("常用目录列表为空，无需同步", "Favorite Folders is empty", lang: lang),
+                systemImage: "star.slash",
+                style: .warning
+            )
+            return
+        }
+
+        let current = mode.isMove ? model.config.moveToDirs : model.config.copyToDirs
+        let currentKeys = current.map { MenuModelBuilder.normalizedPath($0.path).lowercased() }
+        let favoriteKeys = favorites.map { MenuModelBuilder.normalizedPath($0.path).lowercased() }
+
+        if current.isEmpty {
+            replaceCurrentMode(with: favorites)
+            return
+        }
+        if currentKeys == favoriteKeys {
+            model.showHUD(
+                L10n.t("已与常用目录一致", "Already matches Favorites", lang: lang),
+                systemImage: "checkmark.circle.fill"
+            )
+            return
+        }
+
+        let alert = NSAlert()
+        model.applyAppearance(to: alert)
+        alert.alertStyle = .informational
+        alert.messageText = L10n.t(
+            "同步常用目录到「\(mode.title(lang: lang))」？",
+            "Sync Favorites to \"\(mode.title(lang: lang))\"?",
+            lang: lang
+        )
+        alert.informativeText = L10n.t(
+            "当前列表已有 \(current.count) 个目录。选择「追加缺失项」可保留现有自定义目录，选择「全部替换」将用常用目录覆盖当前列表。",
+            "This list currently has \(current.count) folder(s). Choose \"Append Missing\" to keep your custom targets, or \"Replace All\" to overwrite them.",
+            lang: lang
+        )
+        let appendButton = alert.addButton(withTitle: L10n.t("追加缺失项", "Append Missing", lang: lang))
+        appendButton.keyEquivalent = "\r"
+        let replaceButton = alert.addButton(withTitle: L10n.t("全部替换", "Replace All", lang: lang))
+        replaceButton.hasDestructiveAction = true
+        replaceButton.keyEquivalent = ""
+        let cancelButton = alert.addButton(withTitle: L10n.t("取消", "Cancel", lang: lang))
+        cancelButton.keyEquivalent = "\u{1b}"
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            appendMissingToCurrentMode(from: favorites)
+        case .alertSecondButtonReturn:
+            replaceCurrentMode(with: favorites)
+        default:
+            break
+        }
+    }
+
+    private func replaceCurrentMode(with favorites: [CommonDir]) {
+        let copied = favorites.map { CommonDir(name: $0.name, path: $0.path) }
         if mode.isMove {
             model.config.moveToDirs = copied
         } else {
             model.config.copyToDirs = copied
         }
         model.showHUD(
-            L10n.t("已从常用目录同步", "Synced from Favorites", lang: lang),
+            L10n.t("已用常用目录替换当前列表", "Replaced with Favorites", lang: lang),
             systemImage: "arrow.triangle.2.circlepath.circle.fill"
         )
+    }
+
+    private func appendMissingToCurrentMode(from favorites: [CommonDir]) {
+        var next = mode.isMove ? model.config.moveToDirs : model.config.copyToDirs
+        var existing = Set(next.map { MenuModelBuilder.normalizedPath($0.path).lowercased() })
+        var addedCount = 0
+        for dir in favorites {
+            let key = MenuModelBuilder.normalizedPath(dir.path).lowercased()
+            guard !key.isEmpty, existing.insert(key).inserted else { continue }
+            next.append(CommonDir(name: dir.name, path: dir.path))
+            addedCount += 1
+        }
+        if addedCount > 0 {
+            if mode.isMove {
+                model.config.moveToDirs = next
+            } else {
+                model.config.copyToDirs = next
+            }
+            model.showHUD(
+                L10n.t("已追加 \(addedCount) 个常用目录", "Appended \(addedCount) favorite(s)", lang: lang),
+                systemImage: "plus.circle.fill"
+            )
+        } else {
+            model.showHUD(
+                L10n.t("常用目录均已存在，无新增项", "All favorites are already in this list", lang: lang),
+                systemImage: "checkmark.circle.fill"
+            )
+        }
     }
 
     var body: some View {
@@ -253,7 +339,7 @@ private struct SyncedDirectoryPreviewRow: View {
         HStack(spacing: 12) {
             Image(systemName: "star.fill")
                 .font(.system(size: 11))
-                .foregroundStyle(UI.accent.opacity(0.7))
+                .foregroundStyle(UI.link.opacity(0.85))
                 .frame(width: 18)
 
             DirIcon(path: trimmedPath, refreshToken: model.assetRefreshToken)

@@ -1,12 +1,152 @@
 import AppKit
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+// 乱码文件名预览与实时切换编码控制器
+private final class GarbledPreviewAccessoryController: NSObject {
+    let urls: [URL]
+    let lang: AppLanguage
+    let containerView: NSView
+    let encodingPopup: NSPopUpButton
+    let previewTextView: NSTextView
+    weak var confirmButton: NSButton?
+    private(set) var selectedEncoding: GarbledTargetEncoding = .auto
+    private(set) var currentProposals: [GarbledRenameProposal]
+
+    init(urls: [URL], initialProposals: [GarbledRenameProposal], lang: AppLanguage) {
+        self.urls = urls
+        self.lang = lang
+        self.currentProposals = initialProposals
+
+        let width: CGFloat = 440
+        let height: CGFloat = 210
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+
+        let encLabel = NSTextField(labelWithString: L10n.t("目标编码：", "Encoding:", lang: lang))
+        encLabel.frame = NSRect(x: 0, y: height - 26, width: 76, height: 22)
+
+        let popup = NSPopUpButton(frame: NSRect(x: 78, y: height - 29, width: width - 78, height: 26), pullsDown: false)
+        for enc in GarbledTargetEncoding.allCases {
+            popup.addItem(withTitle: enc.displayTitle(lang: lang))
+        }
+        popup.selectItem(at: 0)
+
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: width, height: height - 38))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        scroll.drawsBackground = true
+
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: width - 16, height: height - 42))
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        textView.textContainerInset = NSSize(width: 6, height: 6)
+        textView.autoresizingMask = [.width]
+        scroll.documentView = textView
+
+        view.addSubview(encLabel)
+        view.addSubview(popup)
+        view.addSubview(scroll)
+
+        self.containerView = view
+        self.encodingPopup = popup
+        self.previewTextView = textView
+        super.init()
+
+        popup.target = self
+        popup.action = #selector(encodingChanged(_:))
+        refreshPreview()
+    }
+
+    @objc private func encodingChanged(_ sender: NSPopUpButton) {
+        let idx = sender.indexOfSelectedItem
+        let all = GarbledTargetEncoding.allCases
+        selectedEncoding = (idx >= 0 && idx < all.count) ? all[idx] : .auto
+        currentProposals = GarbledNameFixer.propose(for: urls, preferredEncoding: selectedEncoding)
+        refreshPreview()
+    }
+
+    func refreshPreview() {
+        if currentProposals.isEmpty {
+            previewTextView.string = L10n.t(
+                "当前编码下未检测到可修复的文件名，可尝试切换其他编码。",
+                "No fixable filenames detected under this encoding. Try another encoding.",
+                lang: lang
+            )
+            confirmButton?.isEnabled = false
+            return
+        }
+        var lines = currentProposals.prefix(20).map { item in
+            let suffix = L10n.t("（\(item.detectedEncoding)）", " (\(item.detectedEncoding))", lang: lang)
+            return "\(item.originalName)  →  \(item.proposedName)\(suffix)"
+        }
+        if currentProposals.count > 20 {
+            lines.append(L10n.t("…另有 \(currentProposals.count - 20) 项", "…and \(currentProposals.count - 20) more", lang: lang))
+        }
+        previewTextView.string = lines.joined(separator: "\n")
+        confirmButton?.isEnabled = true
+    }
+}
+
 // 文件操作与系统交互
 
 extension AppModel {
+
+    // 用 stat (st_dev + st_ino) 判断是否为同一目录，兼容大小写敏感与不敏感卷
+    private static func isSameDirectory(_ a: URL, _ b: URL) -> Bool {
+        var stA = stat()
+        var stB = stat()
+        if stat(a.path, &stA) == 0 && stat(b.path, &stB) == 0 {
+            return stA.st_dev == stB.st_dev && stA.st_ino == stB.st_ino
+        }
+        return MenuModelBuilder.normalizedPath(a.path) == MenuModelBuilder.normalizedPath(b.path)
+    }
+
+    private static func isSameVolume(source: URL, destination: URL) -> Bool {
+        var stSrc = stat()
+        var stDst = stat()
+        let srcParent = source.deletingLastPathComponent().path
+        return stat(srcParent, &stSrc) == 0
+            && stat(destination.path, &stDst) == 0
+            && stSrc.st_dev == stDst.st_dev
+    }
+
+    private static func localizedErrorSeparator(lang: AppLanguage) -> String {
+        L10n.t("：", ": ", lang: lang)
+    }
+
+    // 配置破坏性确认弹窗：禁止将回车 (\r) 绑定到危险按钮，并将 Esc (\u{1b}) 显式绑定到取消按钮（中英文均可用 Esc 取消）
+    private static func configureDestructiveAlertButtons(
+        alert: NSAlert,
+        destructiveTitle: String,
+        cancelTitle: String
+    ) {
+        let destructiveBtn = alert.addButton(withTitle: destructiveTitle)
+        let cancelBtn = alert.addButton(withTitle: cancelTitle)
+        destructiveBtn.hasDestructiveAction = true
+        destructiveBtn.keyEquivalent = ""
+        cancelBtn.keyEquivalent = "\u{1b}"
+    }
+
+    // 解析普通文件夹、指向文件夹的符号链接或访达替身（绝不弹系统挂载窗）
+    private static func resolveFolderLikeTargetURL(_ url: URL) -> URL? {
+        if MenuModelBuilder.isPlainFolderEntry(url) {
+            return url
+        }
+        if MenuModelBuilder.isSymbolicLinkEntry(atPath: url.path) {
+            let resolved = url.resolvingSymlinksInPath()
+            return MenuModelBuilder.isPlainFolderEntry(resolved) ? resolved : nil
+        }
+        if (try? url.resourceValues(forKeys: [.isAliasFileKey]).isAliasFile) == true,
+           let resolved = try? URL(resolvingAliasFileAt: url, options: [.withoutUI, .withoutMounting]),
+           MenuModelBuilder.isPlainFolderEntry(resolved) {
+            return resolved
+        }
+        return nil
+    }
 
     // MARK: - 文件信息
 
@@ -30,30 +170,67 @@ extension AppModel {
 
     func makeDesktopShortcuts(_ command: PendingCommand, snapshot: RightyConfig) {
         let lang = snapshot.language
+        let sep = Self.localizedErrorSeparator(lang: lang)
         let urls = selectedURLs(command)
         guard !urls.isEmpty else { return }
         let desktop = URL(fileURLWithPath: ConfigStore.realHomeDirectory).appendingPathComponent("Desktop", isDirectory: true)
         let fm = FileManager.default
         var failures: [String] = []
+        var createdCount = 0
+        var skippedOnDesktopCount = 0
+
         for source in urls {
-            var isDir: ObjCBool = false
-            fm.fileExists(atPath: source.path, isDirectory: &isDir)
+            if Self.isSameDirectory(source.deletingLastPathComponent(), desktop) {
+                skippedOnDesktopCount += 1
+                continue
+            }
+            let isSymlink = MenuModelBuilder.isSymbolicLinkEntry(atPath: source.path)
+            let rv = isSymlink ? nil : (try? source.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]))
+            let isDir = !isSymlink && rv?.isDirectory == true
+            let isPkg = !isSymlink && rv?.isPackage == true
             let rawName = source.lastPathComponent
             let linkName = (rawName.isEmpty || rawName == "/") ? L10n.t("根目录", "Root", lang: lang) : rawName
-            let dest = uniqueURL(in: desktop, name: linkName, isDirectory: isDir.boolValue)
+            let dest = uniqueURL(
+                in: desktop,
+                name: linkName,
+                isDirectory: isDir,
+                preservePackageExtension: isPkg
+            )
             do {
-                try fm.createSymbolicLink(at: dest, withDestinationURL: source)
-                AppLog.write("发送快捷方式到桌面: \(dest.path) -> \(source.path)")
+                // 优先创建 macOS 原生替身（Finder Alias），支持源文件移动/改名及 iCloud 桌面；失败时回退符号链接
+                do {
+                    let bookmark = try source.bookmarkData(
+                        options: [.suitableForBookmarkFile],
+                        includingResourceValuesForKeys: nil,
+                        relativeTo: nil
+                    )
+                    try URL.writeBookmarkData(bookmark, to: dest)
+                    AppLog.write("发送快捷方式到桌面(Alias): \(dest.path) -> \(source.path)")
+                } catch {
+                    try fm.createSymbolicLink(at: dest, withDestinationURL: source)
+                    AppLog.write("发送快捷方式到桌面(Symlink): \(dest.path) -> \(source.path)")
+                }
+                createdCount += 1
             } catch {
                 AppLog.write("发送快捷方式失败: \(source.path) \(error.localizedDescription)")
-                failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(source.lastPathComponent)\(sep)\(error.localizedDescription)")
             }
         }
         if !failures.isEmpty {
             showErrorAlert(title: L10n.t("发送快捷方式到桌面失败", "Failed to Create Shortcut", lang: lang), message: failures.prefix(5).joined(separator: "\n"))
+        } else if createdCount == 0 && skippedOnDesktopCount > 0 {
+            showHUD(
+                L10n.t("选中项已在桌面", "Selected item(s) already on Desktop", lang: lang),
+                systemImage: "desktopcomputer",
+                style: .warning,
+                snapshot: snapshot
+            )
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
-            showHUD(L10n.t("已发送快捷方式到桌面", "Shortcut Created on Desktop", lang: lang), systemImage: "arrow.up.forward.app.fill", snapshot: snapshot)
+            let msg = skippedOnDesktopCount > 0
+                ? L10n.t("已发送 \(createdCount) 项快捷方式到桌面（跳过 \(skippedOnDesktopCount) 项桌面文件）", "Created \(createdCount) shortcut(s) on Desktop (skipped \(skippedOnDesktopCount) already there)", lang: lang)
+                : L10n.t("已发送快捷方式到桌面", "Shortcut Created on Desktop", lang: lang)
+            showHUD(msg, systemImage: "arrow.up.forward.app.fill", snapshot: snapshot)
         }
     }
 
@@ -62,15 +239,17 @@ extension AppModel {
         let urls = selectedURLs(command)
         guard !urls.isEmpty else { return }
         DispatchQueue.main.async {
-            guard let service = NSSharingService(named: .sendViaAirDrop) else {
-                AppLog.writeAsync("隔空投送: 服务不可用")
+            guard let service = NSSharingService(named: .sendViaAirDrop),
+                  service.canPerform(withItems: urls) else {
+                AppLog.writeAsync("隔空投送: 服务不可用或当前选中项不支持")
                 self.showErrorAlert(
                     title: L10n.t("隔空投送不可用", "AirDrop Unavailable", lang: lang),
-                    message: L10n.t("当前系统未启用隔空投送服务，请检查蓝牙与 Wi-Fi 状态。", "AirDrop is not available. Check Bluetooth and Wi-Fi settings.", lang: lang)
+                    message: L10n.t("当前系统未启用隔空投送服务或不支持发送所选项目，请检查蓝牙与 Wi-Fi 状态。", "AirDrop is unavailable or cannot share the selected items. Check Bluetooth and Wi-Fi settings.", lang: lang)
                 )
                 return
             }
             AppLog.writeAsync("隔空投送: \(AppLog.summarize(paths: urls.map(\.path)))")
+            NSApp.activate(ignoringOtherApps: true)
             service.perform(withItems: urls)
         }
     }
@@ -94,7 +273,7 @@ extension AppModel {
         }
         guard !paths.isEmpty else {
             AppLog.write("拷贝路径失败: 无目标")
-            showErrorAlert(title: L10n.t("拷贝路径失败", "Copy Path Failed", lang: snapshot.language), message: L10n.t("无法确定当前访达目录，请确认已允许小右键控制访达。", "Unable to determine active Finder folder. Allow Automation access to Finder.", lang: snapshot.language))
+            showAutomationPermissionAlert(appName: nil, lang: snapshot.language)
             return
         }
         if snapshot.copyRealPath {
@@ -110,7 +289,7 @@ extension AppModel {
     }
 
     func addCommonDirectory(_ command: PendingCommand, snapshot: RightyConfig) {
-        let selectedFolders = selectedURLs(command).filter { MenuModelBuilder.isPlainFolderEntry($0) }
+        let selectedFolders = selectedURLs(command).compactMap { Self.resolveFolderLikeTargetURL($0) }
         let targets: [URL]
         if !selectedFolders.isEmpty {
             targets = selectedFolders
@@ -118,7 +297,7 @@ extension AppModel {
             targets = [directory]
         } else {
             AppLog.write("添加到常用目录失败: 无法确定目录")
-            showErrorAlert(title: L10n.t("添加到常用目录失败", "Failed to Add Favorite", lang: snapshot.language), message: L10n.t("无法确定当前访达目录，请确认已允许小右键控制访达。", "Unable to determine active Finder folder. Allow Automation access to Finder.", lang: snapshot.language))
+            showAutomationPermissionAlert(appName: nil, lang: snapshot.language)
             return
         }
         DispatchQueue.main.async {
@@ -150,13 +329,15 @@ extension AppModel {
     // MARK: - 文件夹整理
 
     func createFoldersByFileName(_ command: PendingCommand, snapshot: RightyConfig) {
+        let lang = snapshot.language
+        let sep = Self.localizedErrorSeparator(lang: lang)
         let fm = FileManager.default
         var failures: [String] = []
         var createdCount = 0
         for url in selectedURLs(command) {
             if ToolboxCatalog.isDirectoryURL(url) { continue }
             let parent = url.deletingLastPathComponent()
-            let name = MenuModelBuilder.folderNameFromFileName(url.lastPathComponent, lang: snapshot.language)
+            let name = MenuModelBuilder.folderNameFromFileName(url.lastPathComponent, lang: lang)
             // 无后缀文件（如 Makefile）同名目录会先与文件自身冲突，先建临时目录移入后再精确改名
             let exactFolder = parent.appendingPathComponent(name)
             let collidesWithSelf = exactFolder.standardizedFileURL.path == url.standardizedFileURL.path
@@ -185,10 +366,9 @@ extension AppModel {
                     _ = Darwin.rmdir(workFolder.path)
                 }
                 AppLog.write("根据文件名新建文件夹失败: \(url.path) \(error.localizedDescription)")
-                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(url.lastPathComponent)\(sep)\(error.localizedDescription)")
             }
         }
-        let lang = snapshot.language
         if !failures.isEmpty {
             showErrorAlert(title: L10n.t("根据文件名新建文件夹失败", "Failed to Create Folder", lang: lang), message: failures.prefix(5).joined(separator: "\n"))
         } else if createdCount > 0 {
@@ -204,6 +384,56 @@ extension AppModel {
             AppLog.write("解散文件夹: 没有选中普通文件夹")
             return
         }
+
+        // 统计所有非受保护文件夹内的真实子项数量，非空时先弹确认框（默认取消，避免误散落数百文件）
+        let fm = FileManager.default
+        var totalItemCount = 0
+        for folder in folders where !MenuModelBuilder.isProtectedCriticalPath(folder) {
+            if let names = try? fm.contentsOfDirectory(atPath: folder.path) {
+                totalItemCount += names.filter { $0 != ".DS_Store" && $0 != "Icon\r" }.count
+            }
+        }
+
+        if totalItemCount > 0 {
+            DispatchQueue.main.async {
+                let alert = NSAlert()
+                self.applyAppearance(to: alert, mode: snapshot.appearance)
+                alert.alertStyle = .warning
+                alert.messageText = L10n.t(
+                    "确定解散 \(folders.count) 个文件夹（共 \(totalItemCount) 项内容）？",
+                    "Dissolve \(folders.count) folder(s) (\(totalItemCount) item(s))?",
+                    lang: lang
+                )
+                var listText = folders.prefix(5).map(\.lastPathComponent).joined(separator: "\n")
+                if folders.count > 5 { listText += "\n…" }
+                alert.informativeText = listText + L10n.t(
+                    "\n\n其中的 \(totalItemCount) 项内容（含隐藏文件）将被提到上级目录，同名项会自动顺延编号，原空文件夹将被移除。此操作无法通过 ⌘Z 撤销。",
+                    "\n\nAll \(totalItemCount) item(s) (including hidden files) will be moved up to the parent folder, colliding names will be auto-renamed, and the empty folder(s) will be removed. This cannot be undone via ⌘Z.",
+                    lang: lang
+                )
+                Self.configureDestructiveAlertButtons(
+                    alert: alert,
+                    destructiveTitle: L10n.t("解散文件夹", "Dissolve Folder", lang: lang),
+                    cancelTitle: L10n.t("取消", "Cancel", lang: lang)
+                )
+                NSApp.activate(ignoringOtherApps: true)
+                guard alert.runModal() == .alertFirstButtonReturn else {
+                    AppLog.writeAsync("解散文件夹: 用户取消")
+                    return
+                }
+                self.commandQueue.async {
+                    self.performDissolveFolders(folders, snapshot: snapshot)
+                }
+            }
+            return
+        }
+
+        performDissolveFolders(folders, snapshot: snapshot)
+    }
+
+    private func performDissolveFolders(_ folders: [URL], snapshot: RightyConfig) {
+        let lang = snapshot.language
+        let sep = Self.localizedErrorSeparator(lang: lang)
         let fm = FileManager.default
         var failures: [String] = []
         for folder in folders {
@@ -241,7 +471,7 @@ extension AppModel {
                         }
                     } catch {
                         allMoved = false
-                        failures.append("\(childName)：\(error.localizedDescription)")
+                        failures.append("\(childName)\(sep)\(error.localizedDescription)")
                     }
                 }
                 if allMoved {
@@ -268,7 +498,7 @@ extension AppModel {
                 }
             } catch {
                 AppLog.write("解散文件夹失败: \(folder.path) \(error.localizedDescription)")
-                failures.append("\(folder.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(folder.lastPathComponent)\(sep)\(error.localizedDescription)")
             }
         }
         if !failures.isEmpty {
@@ -277,15 +507,6 @@ extension AppModel {
             playCompletionSoundIfEnabled(snapshot: snapshot)
             showHUD(L10n.t("已解散 \(folders.count) 个文件夹", "Dissolved \(folders.count) Folder(s)", lang: lang), systemImage: "folder.badge.minus", snapshot: snapshot)
         }
-    }
-
-    private static func isSameVolume(source: URL, destination: URL) -> Bool {
-        var stSrc = stat()
-        var stDst = stat()
-        let srcParent = source.deletingLastPathComponent().path
-        return stat(srcParent, &stSrc) == 0
-            && stat(destination.path, &stDst) == 0
-            && stSrc.st_dev == stDst.st_dev
     }
 
     func transferFiles(isMove: Bool, destinationPath: String?, command: PendingCommand, snapshot: RightyConfig) {
@@ -300,6 +521,7 @@ extension AppModel {
         }
 
         let detail = urls.count == 1 ? urls[0].lastPathComponent : L10n.t("\(urls.count) 项", "\(urls.count) items", lang: lang)
+        let defaultDir = urls.first?.deletingLastPathComponent()
         DispatchQueue.main.async {
             let panel = NSOpenPanel()
             self.applyAppearance(to: panel, mode: snapshot.appearance)
@@ -307,6 +529,7 @@ extension AppModel {
             panel.canChooseFiles = false
             panel.allowsMultipleSelection = false
             panel.canCreateDirectories = true
+            panel.directoryURL = defaultDir
             panel.title = isMove ? L10n.t("移动文件到", "Move to", lang: lang) : L10n.t("复制文件到", "Copy to", lang: lang)
             panel.prompt = isMove ? L10n.t("移动到此处", "Move Here", lang: lang) : L10n.t("复制到此处", "Copy Here", lang: lang)
             NSApp.activate(ignoringOtherApps: true)
@@ -327,6 +550,7 @@ extension AppModel {
     @discardableResult
     func performTransfer(urls: [URL], to destination: URL, isMove: Bool, snapshot: RightyConfig, taskID: UUID? = nil) -> Bool {
         let lang = snapshot.language
+        let sep = Self.localizedErrorSeparator(lang: lang)
         let actionLabel = isMove ? "移动文件到" : "复制文件到"
         let localizedActionTitle = isMove
             ? L10n.t("移动文件到失败", "Move Failed", lang: lang)
@@ -342,8 +566,10 @@ extension AppModel {
             return false
         }
 
-        let destLower = MenuModelBuilder.normalizedPath(destination.path).lowercased()
         var failures: [String] = []
+        var transferredCount = 0
+        var renamedTargets: [String] = []
+
         for (idx, source) in urls.enumerated() {
             if Shell.isCancelled(taskID: taskID) { return false }
             if MenuModelBuilder.wouldTransferIntoSelf(source: source, destination: destination) {
@@ -354,8 +580,7 @@ extension AppModel {
                 ))
                 continue
             }
-            let srcParentLower = MenuModelBuilder.normalizedPath(source.deletingLastPathComponent().path).lowercased()
-            if isMove && srcParentLower == destLower {
+            if isMove && Self.isSameDirectory(source.deletingLastPathComponent(), destination) {
                 if let taskID, urls.count > 1 {
                     updateBackgroundTaskProgress(taskID, percent: Int(Double(idx + 1) / Double(urls.count) * 100))
                 }
@@ -371,13 +596,17 @@ extension AppModel {
                 isDirectory: srcIsDir,
                 preservePackageExtension: srcIsPkg
             )
-            if !srcIsSymlink && !Self.isSameVolume(source: source, destination: destination) {
-                // 跨卷拷贝/移动改用可中断 ditto 写入同卷隐藏暂存目录，再原子改名落盘，杜绝半成品与不可取消阻塞
+            let wasAutoRenamed = target.lastPathComponent != source.lastPathComponent
+            let sameVol = Self.isSameVolume(source: source, destination: destination)
+
+            // 跨卷搬运以及同卷复制均改用可中断 ditto 写入隐藏暂存目录后再原子落盘，支持随时取消并杜绝半成品残留
+            let useStagedDitto = !srcIsSymlink && (!sameVol || !isMove)
+            if useStagedDitto {
                 let stagingDir = destination.appendingPathComponent(".righty-transfer-\(UUID().uuidString)", isDirectory: true)
                 do {
                     try fm.createDirectory(at: stagingDir, withIntermediateDirectories: false)
                 } catch {
-                    failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
+                    failures.append("\(source.lastPathComponent)\(sep)\(error.localizedDescription)")
                     continue
                 }
                 Shell.registerStagingURL(stagingDir, for: taskID)
@@ -395,8 +624,8 @@ extension AppModel {
                 }
                 guard res.status == 0 else {
                     let output = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
-                    AppLog.write("\(actionLabel)跨卷失败: \(source.path) status=\(res.status) out=\(output)")
-                    failures.append("\(source.lastPathComponent)：\(output.isEmpty ? L10n.t("跨磁盘复制失败", "Cross-volume copy failed", lang: lang) : output)")
+                    AppLog.write("\(actionLabel)失败(ditto): \(source.path) status=\(res.status) out=\(output)")
+                    failures.append("\(source.lastPathComponent)\(sep)\(output.isEmpty ? L10n.t("复制失败", "Copy failed", lang: lang) : output)")
                     continue
                 }
                 if Shell.isCancelled(taskID: taskID) { return false }
@@ -413,10 +642,14 @@ extension AppModel {
                             try fm.removeItem(at: source)
                         }
                     }
-                    AppLog.write("\(actionLabel)(跨卷): \(source.path) -> \(target.path)")
+                    transferredCount += 1
+                    if wasAutoRenamed {
+                        renamedTargets.append(target.lastPathComponent)
+                    }
+                    AppLog.write("\(actionLabel)(\(sameVol ? "同卷ditto" : "跨卷")): \(source.path) -> \(target.path)")
                 } catch {
-                    AppLog.write("\(actionLabel)跨卷落盘失败: \(source.path) \(error.localizedDescription)")
-                    failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
+                    AppLog.write("\(actionLabel)落盘失败: \(source.path) \(error.localizedDescription)")
+                    failures.append("\(source.lastPathComponent)\(sep)\(error.localizedDescription)")
                 }
             } else {
                 do {
@@ -425,10 +658,14 @@ extension AppModel {
                     } else {
                         try fm.copyItem(at: source, to: target)
                     }
+                    transferredCount += 1
+                    if wasAutoRenamed {
+                        renamedTargets.append(target.lastPathComponent)
+                    }
                     AppLog.write("\(actionLabel): \(source.path) -> \(target.path)")
                 } catch {
                     AppLog.write("\(actionLabel)失败: \(source.path) \(error.localizedDescription)")
-                    failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
+                    failures.append("\(source.lastPathComponent)\(sep)\(error.localizedDescription)")
                 }
             }
             if let taskID, urls.count > 1 {
@@ -439,14 +676,33 @@ extension AppModel {
         if !failures.isEmpty {
             showErrorAlert(title: localizedActionTitle, message: failures.prefix(5).joined(separator: "\n"))
             return false
-        } else {
-            playCompletionSoundIfEnabled(snapshot: snapshot)
-            let msg = isMove
-                ? L10n.t("已移动 \(urls.count) 项", "Moved \(urls.count) item(s)", lang: lang)
-                : L10n.t("已复制 \(urls.count) 项", "Copied \(urls.count) item(s)", lang: lang)
-            showHUD(msg, systemImage: isMove ? "arrow.right.doc.on.clipboard" : "doc.on.doc.fill", snapshot: snapshot)
+        }
+        if transferredCount == 0 {
+            showHUD(
+                L10n.t("文件已在目标目录", "Item(s) already in destination", lang: lang),
+                systemImage: "checkmark.circle",
+                style: .warning,
+                snapshot: snapshot
+            )
             return true
         }
+        playCompletionSoundIfEnabled(snapshot: snapshot)
+        let msg: String
+        if transferredCount == 1, let renamed = renamedTargets.first {
+            msg = isMove
+                ? L10n.t("已移动并重命名为 \(renamed)", "Moved & renamed to \(renamed)", lang: lang)
+                : L10n.t("已复制并重命名为 \(renamed)", "Copied & renamed to \(renamed)", lang: lang)
+        } else if !renamedTargets.isEmpty {
+            msg = isMove
+                ? L10n.t("已移动 \(transferredCount) 项（\(renamedTargets.count) 项重名已顺延）", "Moved \(transferredCount) item(s) (\(renamedTargets.count) renamed)", lang: lang)
+                : L10n.t("已复制 \(transferredCount) 项（\(renamedTargets.count) 项重名已顺延）", "Copied \(transferredCount) item(s) (\(renamedTargets.count) renamed)", lang: lang)
+        } else {
+            msg = isMove
+                ? L10n.t("已移动 \(transferredCount) 项", "Moved \(transferredCount) item(s)", lang: lang)
+                : L10n.t("已复制 \(transferredCount) 项", "Copied \(transferredCount) item(s)", lang: lang)
+        }
+        showHUD(msg, systemImage: isMove ? "arrow.right.doc.on.clipboard" : "doc.on.doc.fill", snapshot: snapshot)
+        return true
     }
 
     // MARK: - 剪切与粘贴
@@ -468,6 +724,7 @@ extension AppModel {
     }
 
     func cutFilesWithState(_ command: PendingCommand, snapshot: RightyConfig) {
+        let lang = snapshot.language
         let urls = selectedURLs(command)
         guard !urls.isEmpty else { return }
 
@@ -475,41 +732,71 @@ extension AppModel {
         if let prev = CutClipboardStore.load() {
             let prevHidden = prev.effectiveHiddenPaths.filter { ConfigStore.entryExists(atPath: $0) }
             if !prevHidden.isEmpty {
-                _ = setHiddenFlag(false, paths: prevHidden)
+                let restoreErrors = setHiddenFlag(false, paths: prevHidden, lang: lang)
+                if !restoreErrors.isEmpty {
+                    AppLog.write("剪切覆盖前恢复旧隐藏文件失败: \(restoreErrors.joined(separator: "; "))")
+                }
             }
         }
 
         let paths = urls.map(\.path)
         let shouldHide = snapshot.hideFilesWhenCutting
         let pathsToHide = shouldHide ? paths.filter { !MenuModelBuilder.isHiddenEntry(atPath: $0) } : []
+        var hideErrors: [String] = []
+        var actuallyHiddenPaths: [String] = []
         if !pathsToHide.isEmpty {
-            _ = setHiddenFlag(true, paths: pathsToHide)
+            hideErrors = setHiddenFlag(true, paths: pathsToHide, lang: lang)
+            actuallyHiddenPaths = pathsToHide.filter { MenuModelBuilder.isHiddenEntry(atPath: $0) }
+            if !hideErrors.isEmpty {
+                AppLog.write("剪切隐藏部分项目失败: \(hideErrors.joined(separator: "; "))")
+            }
         }
 
+        let didHideAny = !actuallyHiddenPaths.isEmpty
         let changeCount: Int = DispatchQueue.main.sync {
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
-            pasteboard.writeObjects(urls.map { $0 as NSURL })
+            // 开启剪切隐藏时绝不写入文件 NSURL，防止用户按 ⌥⌘V / ⌘V 把带 UF_HIDDEN 标记的文件移到新位置后永久消失
+            if !shouldHide {
+                pasteboard.writeObjects(urls.map { $0 as NSURL })
+            }
             pasteboard.setData(Data(), forType: NSPasteboard.PasteboardType("com.dzwin.righty.cut"))
             return pasteboard.changeCount
         }
         CutClipboardStore.save(
             paths: paths,
             pasteboardChangeCount: changeCount,
-            hiddenByCut: !pathsToHide.isEmpty,
-            hiddenPaths: pathsToHide
+            hiddenByCut: didHideAny,
+            hiddenPaths: actuallyHiddenPaths
         )
-        if !pathsToHide.isEmpty {
+        if didHideAny {
             startCutHiddenMonitorIfNeeded()
         } else {
             stopCutHiddenMonitor()
         }
+        let hudMessage: String
+        if !hideErrors.isEmpty {
+            hudMessage = L10n.t(
+                "已剪切 \(paths.count) 项（部分项目无法隐藏）",
+                "Cut \(paths.count) item(s) (some could not be hidden)",
+                lang: lang
+            )
+        } else if shouldHide {
+            hudMessage = L10n.t(
+                "已剪切 \(paths.count) 项（在目标目录右键「粘贴」移动）",
+                "Cut \(paths.count) item(s) (use Righty Paste in target)",
+                lang: lang
+            )
+        } else {
+            hudMessage = L10n.t("已剪切 \(paths.count) 项", "Cut \(paths.count) item(s)", lang: lang)
+        }
         showHUD(
-            L10n.t("已剪切 \(paths.count) 项", "Cut \(paths.count) item(s)", lang: snapshot.language),
+            hudMessage,
             systemImage: "scissors",
+            style: hideErrors.isEmpty ? .success : .warning,
             snapshot: snapshot
         )
-        AppLog.write("剪切: \(AppLog.summarize(paths: paths)) hide=\(!pathsToHide.isEmpty) hiddenCount=\(pathsToHide.count) changeCount=\(changeCount)")
+        AppLog.write("剪切: \(AppLog.summarize(paths: paths)) hide=\(didHideAny) hiddenCount=\(actuallyHiddenPaths.count) hideErrors=\(hideErrors.count) changeCount=\(changeCount)")
     }
 
     func pasteCutFiles(_ command: PendingCommand, snapshot: RightyConfig) {
@@ -517,7 +804,7 @@ extension AppModel {
         let changeCount: Int = DispatchQueue.main.sync { NSPasteboard.general.changeCount }
         guard let state = CutClipboardStore.activeState(currentPasteboardChangeCount: changeCount) else {
             if let abandoned = CutClipboardStore.abandonedHiddenState(currentPasteboardChangeCount: changeCount) {
-                let errors = setHiddenFlag(false, paths: abandoned.paths)
+                let errors = setHiddenFlag(false, paths: abandoned.paths, lang: lang)
                 if errors.isEmpty {
                     CutClipboardStore.clearIfMatching(pasteboardChangeCount: abandoned.stateChangeCount)
                 }
@@ -532,22 +819,18 @@ extension AppModel {
         }
         guard let destination = resolveWorkDirectory(command) else {
             AppLog.write("粘贴剪切项失败: 无法确定目标目录")
-            showErrorAlert(
-                title: L10n.t("粘贴失败", "Paste Failed", lang: lang),
-                message: L10n.t("无法确定当前访达目录，请确认已允许小右键控制访达。", "Unable to determine active Finder folder. Allow Righty to control Finder in Automation settings.", lang: lang)
-            )
+            showAutomationPermissionAlert(appName: nil, lang: lang)
             return
         }
 
         let urls = state.paths.map { URL(fileURLWithPath: $0) }
-        let destLower = MenuModelBuilder.normalizedPath(destination.path).lowercased()
         let allInSameDir = urls.allSatisfy {
-            MenuModelBuilder.normalizedPath($0.deletingLastPathComponent().path).lowercased() == destLower
+            Self.isSameDirectory($0.deletingLastPathComponent(), destination)
         }
         let hiddenToRestore = state.effectiveHiddenPaths
         if allInSameDir {
             if !hiddenToRestore.isEmpty {
-                _ = setHiddenFlag(false, paths: hiddenToRestore)
+                _ = setHiddenFlag(false, paths: hiddenToRestore, lang: lang)
             }
             CutClipboardStore.clear()
             stopCutHiddenMonitor()
@@ -572,7 +855,10 @@ extension AppModel {
         ) { [weak self] taskID in
             guard let self else { return }
             if !hiddenToRestore.isEmpty {
-                _ = self.setHiddenFlag(false, paths: hiddenToRestore)
+                let restoreErrs = self.setHiddenFlag(false, paths: hiddenToRestore, lang: lang)
+                if !restoreErrs.isEmpty {
+                    AppLog.write("粘贴前恢复隐藏文件失败: \(restoreErrs.joined(separator: "; "))")
+                }
             }
             let succeeded = self.performTransfer(urls: urls, to: destination, isMove: true, snapshot: snapshot, taskID: taskID)
             if succeeded {
@@ -605,6 +891,7 @@ extension AppModel {
 
     func confirmAndDelete(_ command: PendingCommand, snapshot: RightyConfig) {
         let lang = snapshot.language
+        let sep = Self.localizedErrorSeparator(lang: lang)
         let all = selectedURLs(command)
         guard !all.isEmpty else { return }
         let (urls, blocked) = MenuModelBuilder.partitionProtectedPaths(all)
@@ -642,11 +929,11 @@ extension AppModel {
                     )
                 }
                 alert.informativeText = text + L10n.t("\n\n删除后不进入废纸篓，无法恢复。", "\n\nItems will be removed immediately without moving to Trash. This cannot be undone.", lang: lang)
-                alert.addButton(withTitle: L10n.t("彻底删除", "Delete Permanently", lang: lang))
-                alert.addButton(withTitle: L10n.t("取消", "Cancel", lang: lang))
-                if let first = alert.buttons.first {
-                    first.hasDestructiveAction = true
-                }
+                Self.configureDestructiveAlertButtons(
+                    alert: alert,
+                    destructiveTitle: L10n.t("彻底删除", "Delete Permanently", lang: lang),
+                    cancelTitle: L10n.t("取消", "Cancel", lang: lang)
+                )
                 NSApp.activate(ignoringOtherApps: true)
                 guard alert.runModal() == .alertFirstButtonReturn else {
                     AppLog.writeAsync("彻底删除: 已取消")
@@ -663,12 +950,30 @@ extension AppModel {
                 var failures: [String] = []
                 for (idx, url) in urls.enumerated() {
                     if Shell.isCancelled(taskID: taskID) { return }
-                    do {
-                        try fm.removeItem(at: url)
-                        AppLog.write("彻底删除: \(url.path)")
-                    } catch {
-                        AppLog.write("彻底删除失败: \(url.path) \(error.localizedDescription)")
-                        failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                    let isSymlink = MenuModelBuilder.isSymbolicLinkEntry(atPath: url.path)
+                    let isDir = !isSymlink && ((try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true)
+                    if isDir {
+                        // 目录删除改用可中断 /bin/rm -rf --，用户点击取消时能真正中止而非在后台继续删完
+                        let res = Shell.run("/bin/rm", ["-rf", "--", url.path], timeout: 3600, lang: lang, taskID: taskID)
+                        if res.cancelled || Shell.isCancelled(taskID: taskID) {
+                            AppLog.write("彻底删除已取消: \(url.path)")
+                            return
+                        }
+                        if res.status != 0 {
+                            let output = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                            AppLog.write("彻底删除目录失败: \(url.path) status=\(res.status) out=\(output)")
+                            failures.append("\(url.lastPathComponent)\(sep)\(output.isEmpty ? L10n.t("删除失败", "Deletion failed", lang: lang) : output)")
+                        } else {
+                            AppLog.write("彻底删除目录: \(url.path)")
+                        }
+                    } else {
+                        do {
+                            try fm.removeItem(at: url)
+                            AppLog.write("彻底删除: \(url.path)")
+                        } catch {
+                            AppLog.write("彻底删除失败: \(url.path) \(error.localizedDescription)")
+                            failures.append("\(url.lastPathComponent)\(sep)\(error.localizedDescription)")
+                        }
                     }
                     if urls.count > 1 {
                         self.updateBackgroundTaskProgress(taskID, percent: Int(Double(idx + 1) / Double(urls.count) * 100))
@@ -704,18 +1009,24 @@ extension AppModel {
 
     func grantWritePermission(_ command: PendingCommand, snapshot: RightyConfig, taskID: UUID? = nil) {
         let lang = snapshot.language
+        let sep = Self.localizedErrorSeparator(lang: lang)
         let urls = selectedURLs(command)
         guard !urls.isEmpty else { return }
         var failures: [String] = []
         for (idx, url) in urls.enumerated() {
             if Shell.isCancelled(taskID: taskID) { return }
             // BSD chmod 要求 -- 放在 mode (u+w) 之前，否则会把 -- 当作文件名报错
-            let result = Shell.run("/bin/chmod", ["-R", "--", "u+w", url.path], timeout: 60, lang: lang, taskID: taskID)
+            let result = Shell.run("/bin/chmod", ["-R", "--", "u+w", url.path], timeout: 300, lang: lang, taskID: taskID)
             if result.cancelled || Shell.isCancelled(taskID: taskID) { return }
             let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.write("授予写权限: \(url.path) status=\(result.status) out=\(output)")
             if result.status != 0 {
-                failures.append("\(url.lastPathComponent)：\(output.isEmpty ? L10n.t("权限不足", "Permission denied", lang: lang) : output)")
+                let isLocked = MenuModelBuilder.isLockedEntry(atPath: url.path)
+                let baseMsg = output.isEmpty ? L10n.t("权限不足", "Permission denied", lang: lang) : output
+                let lockHint = isLocked
+                    ? L10n.t("（该项目已锁定，请先右键「取消锁定」）", " (item is locked — unlock it first)", lang: lang)
+                    : ""
+                failures.append("\(url.lastPathComponent)\(sep)\(baseMsg)\(lockHint)")
             }
             if let taskID, urls.count > 1 {
                 updateBackgroundTaskProgress(taskID, percent: Int(Double(idx + 1) / Double(urls.count) * 100))
@@ -758,7 +1069,7 @@ extension AppModel {
         let lang = snapshot.language
         guard let directory = resolveContainingDirectory(command) else {
             AppLog.write("\(hidden ? "隐藏" : "取消隐藏")所有文件失败: 无法确定目录")
-            showErrorAlert(title: L10n.t("\(hidden ? "隐藏" : "取消隐藏")失败", hidden ? "Hide Failed" : "Unhide Failed", lang: lang), message: L10n.t("无法确定当前访达目录，请确认已允许小右键控制访达。", "Unable to determine active Finder folder.", lang: lang))
+            showAutomationPermissionAlert(appName: nil, lang: lang)
             return
         }
         // 隐藏所有文件时禁止作用于系统根目录/系统关键目录，并对普通目录二次确认防止误操作
@@ -776,10 +1087,23 @@ extension AppModel {
         do {
             let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
             // 跳过 Icon\r 等系统隐藏文件，避免取消隐藏后在访达里冒出 Icon?
-            let paths = names
+            var paths = names
                 .filter { !Self.systemMetadataFileNames.contains($0) }
                 .map { directory.appendingPathComponent($0).path }
-            if paths.isEmpty {
+            if !hidden {
+                // 仅处理真正带有 UF_HIDDEN 标记的项，避免对普通可见文件和点开头文件（.env/.git）误报数量
+                paths = paths.filter { MenuModelBuilder.isHiddenEntry(atPath: $0) }
+                if paths.isEmpty {
+                    showHUD(
+                        L10n.t("没有带隐藏标记的项目（点开头文件请按 ⇧⌘. 查看）", "No hidden-flag items found (press ⇧⌘. for dotfiles)", lang: lang),
+                        systemImage: "eye",
+                        style: .warning,
+                        duration: 2.6,
+                        snapshot: snapshot
+                    )
+                    return
+                }
+            } else if paths.isEmpty {
                 showHUD(
                     L10n.t("当前目录为空", "Folder is Empty", lang: lang),
                     systemImage: "folder",
@@ -804,9 +1128,11 @@ extension AppModel {
                         "You can restore them via \"Unhide All Files\" or press ⇧⌘. in Finder.",
                         lang: lang
                     )
-                    alert.addButton(withTitle: L10n.t("隐藏全部", "Hide All", lang: lang))
-                    alert.addButton(withTitle: L10n.t("取消", "Cancel", lang: lang))
-                    if let first = alert.buttons.first { first.hasDestructiveAction = true }
+                    Self.configureDestructiveAlertButtons(
+                        alert: alert,
+                        destructiveTitle: L10n.t("隐藏全部", "Hide All", lang: lang),
+                        cancelTitle: L10n.t("取消", "Cancel", lang: lang)
+                    )
                     NSApp.activate(ignoringOtherApps: true)
                     guard alert.runModal() == .alertFirstButtonReturn else { return }
                     self.commandQueue.async {
@@ -864,16 +1190,19 @@ extension AppModel {
         }
         guard !targets.isEmpty else {
             AppLog.write("锁定/取消锁定失败: 无目标路径")
-            showErrorAlert(
-                title: L10n.t("锁定/取消锁定失败", "Lock / Unlock Failed", lang: lang),
-                message: L10n.t("无法确定目标文件或目录，请确认已允许小右键控制访达。", "Unable to determine target file or folder. Allow Righty to control Finder in Automation settings.", lang: lang)
-            )
+            showAutomationPermissionAlert(appName: nil, lang: lang)
             return
         }
-        let allLocked = targets.allSatisfy {
-            MenuModelBuilder.isLockedEntry(atPath: $0.path)
+        let targetLocked: Bool
+        if let explicit = command.targetState {
+            targetLocked = explicit
+        } else {
+            let allLocked = targets.allSatisfy {
+                MenuModelBuilder.isLockedEntry(atPath: $0.path)
+            }
+            targetLocked = !allLocked
         }
-        setLocked(!allLocked, targets: targets, snapshot: snapshot)
+        setLocked(targetLocked, targets: targets, snapshot: snapshot)
     }
 
     func setLocked(_ locked: Bool, targets: [URL], snapshot: RightyConfig) {
@@ -909,15 +1238,22 @@ extension AppModel {
     }
 
     func toggleFileExtensions(_ command: PendingCommand, snapshot: RightyConfig) {
+        let lang = snapshot.language
+        let sep = Self.localizedErrorSeparator(lang: lang)
         let urls = selectedURLs(command).filter { MenuModelBuilder.isFileWithExtensionEntry($0) }
         guard !urls.isEmpty else {
             AppLog.write("隐藏/显示扩展名: 没有选中文件")
             return
         }
-        let allHidden = urls.allSatisfy {
-            (try? $0.resourceValues(forKeys: [.hasHiddenExtensionKey]).hasHiddenExtension) == true
+        let targetHidden: Bool
+        if let explicit = command.targetState {
+            targetHidden = explicit
+        } else {
+            let allHidden = urls.allSatisfy {
+                (try? $0.resourceValues(forKeys: [.hasHiddenExtensionKey]).hasHiddenExtension) == true
+            }
+            targetHidden = !allHidden
         }
-        let targetHidden = !allHidden
         var failures: [String] = []
         for var url in urls {
             do {
@@ -927,17 +1263,17 @@ extension AppModel {
                 AppLog.write("\(targetHidden ? "隐藏" : "显示")扩展名: \(url.path)")
             } catch {
                 AppLog.write("切换扩展名显示失败: \(url.path) \(error.localizedDescription)")
-                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(url.lastPathComponent)\(sep)\(error.localizedDescription)")
             }
         }
         if !failures.isEmpty {
-            showErrorAlert(title: L10n.t("切换文件扩展名失败", "Toggle Extension Failed", lang: snapshot.language), message: failures.prefix(5).joined(separator: "\n"))
+            showErrorAlert(title: L10n.t("切换文件扩展名失败", "Toggle Extension Failed", lang: lang), message: failures.prefix(5).joined(separator: "\n"))
         } else {
             playCompletionSoundIfEnabled(snapshot: snapshot)
             showHUD(
                 targetHidden
-                    ? L10n.t("已隐藏扩展名", "Extensions Hidden", lang: snapshot.language)
-                    : L10n.t("已显示扩展名", "Extensions Shown", lang: snapshot.language),
+                    ? L10n.t("已隐藏扩展名", "Extensions Hidden", lang: lang)
+                    : L10n.t("已显示扩展名", "Extensions Shown", lang: lang),
                 snapshot: snapshot
             )
         }
@@ -990,12 +1326,12 @@ extension AppModel {
                 let alert = NSAlert()
                 self.applyAppearance(to: alert, mode: snapshot.appearance)
                 alert.alertStyle = .informational
-                alert.messageText = L10n.t("此类文档暂不支持直接静默打印", "Direct Silent Printing Unavailable", lang: lang)
+                alert.messageText = L10n.t("此类文件暂不支持直接静默打印", "Direct Silent Printing Unavailable", lang: lang)
                 let names = unsupported.prefix(5).map(\.lastPathComponent).joined(separator: "\n")
                 let more = unsupported.count > 5 ? "\n…" : ""
                 alert.informativeText = L10n.t(
-                    "系统命令行打印（lpr）仅支持 PDF、图片和纯文本。直接打印 Word / Excel / PPT / Pages 等富文本文档可能导致输出乱码。\n\n\(names)\(more)\n\n是否改用默认应用打开后按 ⌘P 打印？",
-                    "System lpr only renders PDF, images, and plain text directly. Sending Office/iWork documents directly can print raw garbage.\n\n\(names)\(more)\n\nOpen with the default app to print via ⌘P instead?",
+                    "系统命令行打印（lpr）仅支持 PDF、常见位图图片和纯文本。直接打印富文本文档、网页或压缩包/媒体文件可能导致输出乱码。\n\n\(names)\(more)\n\n是否改用默认应用打开后按 ⌘P 打印？",
+                    "System lpr only renders PDF, standard raster images, and plain text directly. Sending other files directly can print raw garbage.\n\n\(names)\(more)\n\nOpen with the default app to print via ⌘P instead?",
                     lang: lang
                 )
                 alert.addButton(withTitle: L10n.t("用默认应用打开", "Open in Default App", lang: lang))
@@ -1022,8 +1358,8 @@ extension AppModel {
             if !unsupported.isEmpty {
                 let skippedNames = unsupported.prefix(3).map(\.lastPathComponent).joined(separator: L10n.t("、", ", ", lang: lang))
                 detail += L10n.t(
-                    "\n\n已自动跳过不支持直接静默打印的办公文档：\(skippedNames)",
-                    "\n\nSkipped Office/rich document(s) that require app printing: \(skippedNames)",
+                    "\n\n已自动跳过不支持直接静默打印的文件：\(skippedNames)",
+                    "\n\nSkipped file(s) requiring app printing: \(skippedNames)",
                     lang: lang
                 )
             }
@@ -1058,6 +1394,7 @@ extension AppModel {
 
     func fixGarbledFilenames(_ command: PendingCommand, snapshot: RightyConfig) {
         let lang = snapshot.language
+        let sep = Self.localizedErrorSeparator(lang: lang)
         let urls = selectedURLs(command)
         guard !urls.isEmpty else { return }
         let proposals = GarbledNameFixer.propose(for: urls)
@@ -1074,25 +1411,41 @@ extension AppModel {
             let alert = NSAlert()
             self.applyAppearance(to: alert, mode: snapshot.appearance)
             alert.alertStyle = .informational
-            alert.messageText = L10n.t("检测到 \(proposals.count) 项可修复的乱码文件名", "Found \(proposals.count) garbled filename(s) to fix", lang: lang)
-            var lines = proposals.prefix(10).map { "\($0.originalName)  →  \($0.proposedName)（\($0.detectedEncoding)）" }
-            if proposals.count > 10 {
-                lines.append(L10n.t("…另有 \(proposals.count - 10) 项", "…and \(proposals.count - 10) more", lang: lang))
-            }
-            alert.informativeText = lines.joined(separator: "\n")
-            alert.addButton(withTitle: L10n.t("确认修复", "Rename", lang: lang))
+            alert.messageText = L10n.t("预览修复乱码文件名", "Preview Garbled Filename Fix", lang: lang)
+            alert.informativeText = L10n.t(
+                "确认还原结果；如简体/繁体/日文识别有偏差，可切换下方目标编码实时预览：",
+                "Verify the proposed names below. Switch the target encoding to preview GB18030, Big5, Shift-JIS, or UTF-8:",
+                lang: lang
+            )
+
+            let accessoryController = GarbledPreviewAccessoryController(
+                urls: urls,
+                initialProposals: proposals,
+                lang: lang
+            )
+            alert.accessoryView = accessoryController.containerView
+
+            let renameBtn = alert.addButton(withTitle: L10n.t("确认修复", "Rename", lang: lang))
             alert.addButton(withTitle: L10n.t("取消", "Cancel", lang: lang))
+            accessoryController.confirmButton = renameBtn
+            accessoryController.refreshPreview()
+
             NSApp.activate(ignoringOtherApps: true)
-            guard alert.runModal() == .alertFirstButtonReturn else {
+            let response = withExtendedLifetime(accessoryController) {
+                alert.runModal()
+            }
+            guard response == .alertFirstButtonReturn else {
                 AppLog.writeAsync("修复乱码文件名: 用户取消")
                 return
             }
+            let chosenProposals = accessoryController.currentProposals
+            guard !chosenProposals.isEmpty else { return }
 
             self.commandQueue.async {
                 let fm = FileManager.default
                 var failures: [String] = []
                 // 按路径深度倒序重命名（先子项后父目录），避免先改父目录导致子项路径失效
-                let ordered = proposals.sorted {
+                let ordered = chosenProposals.sorted {
                     $0.originalURL.pathComponents.count > $1.originalURL.pathComponents.count
                 }
                 for item in ordered {
@@ -1106,7 +1459,7 @@ extension AppModel {
                         AppLog.write("修复乱码文件名: \(item.originalName) -> \(target.lastPathComponent)")
                     } catch {
                         AppLog.write("修复乱码文件名失败: \(item.originalName) \(error.localizedDescription)")
-                        failures.append("\(item.originalName)：\(error.localizedDescription)")
+                        failures.append("\(item.originalName)\(sep)\(error.localizedDescription)")
                     }
                 }
                 if !failures.isEmpty {
@@ -1119,11 +1472,52 @@ extension AppModel {
         }
     }
 
+    // 解码小文本文件（支持 UTF-8 / 带 BOM 的 UTF-16 / GB18030）
+    private static func decodeTextFileForQR(_ data: Data) -> String? {
+        if let utf8 = String(data: data, encoding: .utf8) {
+            let trimmed = utf8.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !trimmed.contains("\0") {
+                return trimmed
+            }
+        }
+        // UTF-16 仅在存在 BOM (FF FE / FE FF) 时解码，避免随机二进制误判为 UTF-16
+        if data.count >= 2 && ((data[0] == 0xFF && data[1] == 0xFE) || (data[0] == 0xFE && data[1] == 0xFF)),
+           let utf16 = String(data: data, encoding: .utf16) {
+            let trimmed = utf16.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !trimmed.contains("\0") {
+                return trimmed
+            }
+        }
+        if !data.contains(0) {
+            let cfEnc = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
+            if let gb = String(data: data, encoding: String.Encoding(rawValue: cfEnc)) {
+                let trimmed = gb.trimmingCharacters(in: .whitespacesAndNewlines)
+                let hasBadControl = trimmed.unicodeScalars.contains { s in
+                    s.value < 0x20 && s.value != 0x09 && s.value != 0x0A && s.value != 0x0D
+                }
+                if !trimmed.isEmpty && !hasBadControl {
+                    return trimmed
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func looksLikeTextFile(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        guard !ext.isEmpty else { return false }
+        if ["txt", "md", "markdown", "json", "xml", "csv", "log", "yaml", "yml", "ini", "conf", "url"].contains(ext) {
+            return true
+        }
+        return UTType(filenameExtension: ext)?.conforms(to: .plainText) == true
+    }
+
     func showQRCode(_ command: PendingCommand, snapshot: RightyConfig) {
         let lang = snapshot.language
         let urls = selectedURLs(command)
         let primaryText: String
         var alternateContent: String?
+        var fallbackHint: String?
         let subtitle: String
 
         if !urls.isEmpty {
@@ -1135,12 +1529,25 @@ extension AppModel {
                 if let rv = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
                    rv.isRegularFile == true,
                    let size = rv.fileSize,
-                   size > 0 && size <= 2900,
-                   let data = try? Data(contentsOf: resolved),
-                   let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !text.isEmpty,
-                   !text.contains("\0") {
-                    alternateContent = text
+                   size > 0 {
+                    if size <= QRCodeGenerator.maxRecommendedBytes {
+                        if let data = try? Data(contentsOf: resolved),
+                           let text = Self.decodeTextFileForQR(data) {
+                            alternateContent = text
+                        } else if Self.looksLikeTextFile(resolved) {
+                            fallbackHint = L10n.t(
+                                "无法以 UTF-8 / UTF-16 / GB18030 读取该文本内容，已显示文件路径。",
+                                "Could not decode file text as UTF-8 / UTF-16 / GB18030; showing file path instead.",
+                                lang: lang
+                            )
+                        }
+                    } else if Self.looksLikeTextFile(resolved) {
+                        fallbackHint = L10n.t(
+                            "文本内容超出二维码容量上限（\(QRCodeGenerator.maxRecommendedBytes) 字节），已改为显示文件路径。",
+                            "Text file exceeds the \(QRCodeGenerator.maxRecommendedBytes)-byte QR limit; showing file path instead.",
+                            lang: lang
+                        )
+                    }
                 }
             }
         } else if let dir = resolveWorkDirectory(command) {
@@ -1148,10 +1555,7 @@ extension AppModel {
             subtitle = dir.lastPathComponent
         } else {
             AppLog.write("转换成二维码失败: 无法确定目标路径")
-            showErrorAlert(
-                title: L10n.t("生成二维码失败", "QR Code Failed", lang: lang),
-                message: L10n.t("无法确定当前访达目录，请确认已允许小右键控制访达。", "Unable to determine active Finder folder. Allow Righty to control Finder in Automation settings.", lang: lang)
-            )
+            showAutomationPermissionAlert(appName: nil, lang: lang)
             return
         }
 
@@ -1160,6 +1564,7 @@ extension AppModel {
             initialText: primaryText,
             alternateContent: alternateContent,
             title: subtitle,
+            fallbackHint: fallbackHint,
             appearance: snapshot.appearance,
             language: lang
         )
@@ -1229,6 +1634,6 @@ extension AppModel {
             }
             return NSImage(contentsOf: url)
         }
-        return NSImage(contentsOfFile: iconPath)
+        return NSImage(contentsOfFile: MenuModelBuilder.expandTildePath(iconPath))
     }
 }

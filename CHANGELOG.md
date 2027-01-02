@@ -2,6 +2,13 @@
 
 All notable changes to Righty are documented here.
 
+## [Unreleased]
+
+### Improved
+- **Onboarding, Extension Status & Clean Uninstall**: Critical setup blockers in Quick Setup Check are never suppressed by dismissing optional tips (which can be restored from About & Status), added a **Prepare for Uninstall…** workflow in About & Status, included a bilingual `Install-Guide.txt` inside release `.dmg` images, and updated macOS 14 / 15+ System Settings & Gatekeeper documentation.
+- **Settings UX & Accessibility**: Added confirmation (Append Missing / Replace All) before Send To's **Copy Favorites** overwrites custom folders, canonical built-in name preservation on inline rename (keeping dynamic Finder titles and bilingual switching intact), automatic built-in template sync on inline extension edit and duplicate detection in Add File Type, `~` home-path preservation in Favorites, missing custom folder-icon indicators with one-click re-pick, disabled-menu dimming on Folder Icons & Favorites, clickable `Requires 7zz`/`cwebp` copy-install badges with in-page Re-check on Toolbox, keyboard/VoiceOver support for custom toggles/segmented controls/filter tabs, and improved WCAG AA contrast in Light & Dark modes.
+- **Localization & Services Fallback**: Aligned bundle `developmentLanguage` and `NSServices` default entry to English (`Righty: Generate QR Code`) with localized `zh-Hans` Services strings so non-EN/ZH macOS locales no longer fall back to Chinese system strings, updated `newFolderByName` to *"New Folder per File"*, and clarified terminal Window/Tab support and macOS Services language behavior.
+
 ## [1.0.0]
 
 ### Added

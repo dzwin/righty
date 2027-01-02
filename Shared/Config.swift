@@ -381,11 +381,10 @@ struct RightyConfig: Codable, Equatable {
     }
 
     static func defaultSendToDirs() -> [CommonDir] {
-        let home = ConfigStore.realHomeDirectory
-        return [
-            CommonDir(name: "桌面", path: home + "/Desktop"),
-            CommonDir(name: "下载", path: home + "/Downloads"),
-            CommonDir(name: "文稿", path: home + "/Documents"),
+        [
+            CommonDir(name: "桌面", path: "~/Desktop"),
+            CommonDir(name: "下载", path: "~/Downloads"),
+            CommonDir(name: "文稿", path: "~/Documents"),
         ]
     }
 
@@ -562,12 +561,11 @@ struct RightyConfig: Codable, Equatable {
     }
 
     static var `default`: RightyConfig {
-        let home = ConfigStore.realHomeDirectory
-        return RightyConfig(
+        RightyConfig(
             commonDirs: [
-                CommonDir(name: "桌面", path: home + "/Desktop"),
-                CommonDir(name: "下载", path: home + "/Downloads"),
-                CommonDir(name: "文稿", path: home + "/Documents"),
+                CommonDir(name: "桌面", path: "~/Desktop"),
+                CommonDir(name: "下载", path: "~/Downloads"),
+                CommonDir(name: "文稿", path: "~/Documents"),
             ],
             newFileTypes: [
                 // 默认只勾常用的几个
@@ -622,6 +620,7 @@ struct PendingCommand: Codable, Equatable {
     var toolboxKey: String?
     var iconPath: String?
     var isTerminalApp: Bool?
+    var targetState: Bool? = nil
     // 右键时的原始上下文，主程序靠这几个字段找目标目录
     var selectedPaths: [String]?
     var targetedPath: String?
@@ -636,6 +635,8 @@ extension Notification.Name {
     static let rightyConfigChanged = Notification.Name("com.dzwin.righty.configChanged")
     // 切换页面或关闭窗口前提交行内编辑
     static let rightyCommitInlineEdits = Notification.Name("com.dzwin.righty.commitInlineEdits")
+    // 单实例保护：通知已在运行的实例唤起主设置窗口
+    static let rightyReopenMainWindow = Notification.Name("com.dzwin.righty.reopenMainWindow")
 }
 
 // 配置和动作队列都在 ~/Library/Application Support/Righty。
@@ -750,34 +751,45 @@ enum ConfigStore {
 
     // MARK: - 动作队列
 
-    static func enqueue(_ command: PendingCommand) {
+    static let commandExpirationSeconds: TimeInterval = 60
+
+    @discardableResult
+    static func enqueue(_ command: PendingCommand, in directoryURL: URL = commandsDirectoryURL) -> Bool {
         do {
-            try FileManager.default.createDirectory(at: commandsDirectoryURL, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             let data = try encoder.encode(command)
             let name = String(format: "%.6f-%@.json", command.createdAt, UUID().uuidString)
-            try data.write(to: commandsDirectoryURL.appendingPathComponent(name), options: .atomic)
+            try data.write(to: directoryURL.appendingPathComponent(name), options: .atomic)
+            return true
         } catch {
             NSLog("Righty: 写入动作队列失败: \(error)")
+            AppLog.writeAsync("写入动作队列失败: \(error.localizedDescription)")
+            return false
         }
     }
 
-    // 按文件名（时间戳）顺序取走并删除队列里的动作（加锁并先原子改名认领，避免并发重复消费）
-    static func drainCommands() -> [PendingCommand] {
+    // 按文件名（时间戳）顺序取走并删除队列里的动作（加锁并先原子改名认领，避免并发重复消费；过期超过 60s 的陈旧命令自动丢弃）
+    static func drainCommands(
+        maxAge: TimeInterval = commandExpirationSeconds,
+        in directoryURL: URL = commandsDirectoryURL
+    ) -> [PendingCommand] {
         drainLock.lock()
         defer { drainLock.unlock() }
 
         let fileManager = FileManager.default
-        guard let names = try? fileManager.contentsOfDirectory(atPath: commandsDirectoryURL.path) else {
+        guard let names = try? fileManager.contentsOfDirectory(atPath: directoryURL.path) else {
             return []
         }
         var commands: [PendingCommand] = []
+        var droppedExpiredCount = 0
         let now = Date()
+        let nowEpoch = now.timeIntervalSince1970
         for name in names.sorted() {
             // 清理超过 2 分钟未删掉的残留临时队列文件
             if name.contains(".processing-") {
-                let staleURL = commandsDirectoryURL.appendingPathComponent(name)
+                let staleURL = directoryURL.appendingPathComponent(name)
                 if let mtime = (try? fileManager.attributesOfItem(atPath: staleURL.path)[.modificationDate]) as? Date,
                    now.timeIntervalSince(mtime) > 120 {
                     try? fileManager.removeItem(at: staleURL)
@@ -785,8 +797,8 @@ enum ConfigStore {
                 continue
             }
             guard name.hasSuffix(".json") else { continue }
-            let sourceURL = commandsDirectoryURL.appendingPathComponent(name)
-            let claimedURL = commandsDirectoryURL.appendingPathComponent("\(name).processing-\(UUID().uuidString)")
+            let sourceURL = directoryURL.appendingPathComponent(name)
+            let claimedURL = directoryURL.appendingPathComponent("\(name).processing-\(UUID().uuidString)")
             do {
                 try fileManager.moveItem(at: sourceURL, to: claimedURL)
             } catch {
@@ -795,11 +807,18 @@ enum ConfigStore {
             do {
                 let data = try Data(contentsOf: claimedURL)
                 let command = try JSONDecoder().decode(PendingCommand.self, from: data)
-                commands.append(command)
+                if maxAge > 0, command.createdAt > 0, (nowEpoch - command.createdAt) > maxAge {
+                    droppedExpiredCount += 1
+                } else {
+                    commands.append(command)
+                }
             } catch {
                 AppLog.write("动作队列解码失败，已丢弃 \(name): \(error.localizedDescription)")
             }
             try? fileManager.removeItem(at: claimedURL)
+        }
+        if droppedExpiredCount > 0 {
+            AppLog.writeAsync("动作队列已丢弃 \(droppedExpiredCount) 条过期命令（>\(Int(maxAge))s）")
         }
         return commands
     }

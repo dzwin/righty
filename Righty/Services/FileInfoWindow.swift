@@ -43,12 +43,13 @@ final class FileInfoWindowPresenter: NSObject, NSWindowDelegate {
 
             let window = NSWindow(contentViewController: hosting)
             window.title = L10n.t("文件信息", "File Info", lang: language)
-            window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             window.titlebarAppearsTransparent = true
             window.isOpaque = true
             window.backgroundColor = .windowBackgroundColor
             window.appearance = RightyAppDelegate.nsAppearance(for: appearance)
-            window.setContentSize(NSSize(width: 480, height: urls.count == 1 ? 520 : 500))
+            window.minSize = NSSize(width: 440, height: 420)
+            window.setContentSize(NSSize(width: 496, height: urls.count == 1 ? 520 : 540))
             window.center()
             window.isReleasedWhenClosed = false
             window.delegate = self
@@ -95,11 +96,13 @@ struct FileInfoEntry: Identifiable {
 final class FileInfoState: ObservableObject {
     @Published var entries: [FileInfoEntry]
     @Published var language: AppLanguage
+    @Published var multiSelectSummaryText: String?
     @Published var sha256: String?
     @Published var md5: String?
     @Published var isComputingHash = false
     @Published var hashError: String?
     @Published var copiedKey: String?
+    let allURLs: [URL]
     let totalCount: Int
     let extraCount: Int
     private let onCopyFeedback: ((String) -> Void)?
@@ -108,12 +111,17 @@ final class FileInfoState: ObservableObject {
     private var copyResetWork: DispatchWorkItem?
 
     private static let autoHashMaxBytes: Int64 = 50 * 1024 * 1024
+    private static let maxFolderScanItems = 50_000
 
     init(urls: [URL], language: AppLanguage, onCopyFeedback: ((String) -> Void)?) {
+        self.allURLs = urls
         self.language = language
         self.totalCount = urls.count
         self.extraCount = max(0, urls.count - 5)
         self.onCopyFeedback = onCopyFeedback
+        if urls.count > 1 {
+            self.multiSelectSummaryText = L10n.t("正在统计全部 \(urls.count) 项总大小…", "Calculating total size of \(urls.count) items…", lang: language)
+        }
 
         let df = DateFormatter()
         df.dateStyle = .medium
@@ -206,15 +214,47 @@ final class FileInfoState: ObservableObject {
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 for (index, url) in targets {
                     guard let self, !self.isCancelled() else { return }
-                    let summary = Self.folderSizeSummary(for: url, lang: lang) { [weak self] in
-                        self?.isCancelled() ?? true
-                    }
+                    let summary = Self.folderSizeSummary(
+                        for: url,
+                        maxItems: Self.maxFolderScanItems,
+                        lang: lang,
+                        shouldCancel: { [weak self] in self?.isCancelled() ?? true },
+                        onProgress: { [weak self] partial in
+                            DispatchQueue.main.async {
+                                guard let self, !self.isCancelled(), index < self.entries.count else { return }
+                                self.entries[index].sizeText = partial
+                            }
+                        }
+                    )
                     guard !self.isCancelled() else { return }
                     DispatchQueue.main.async {
                         if index < self.entries.count {
                             self.entries[index].sizeText = summary
                         }
                     }
+                }
+            }
+        }
+
+        if totalCount > 1 {
+            let urls = allURLs
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                guard let self, !self.isCancelled() else { return }
+                let summary = Self.combinedSelectionSummary(
+                    for: urls,
+                    maxItems: Self.maxFolderScanItems,
+                    lang: lang,
+                    shouldCancel: { [weak self] in self?.isCancelled() ?? true },
+                    onProgress: { [weak self] partial in
+                        DispatchQueue.main.async {
+                            guard let self, !self.isCancelled() else { return }
+                            self.multiSelectSummaryText = partial
+                        }
+                    }
+                )
+                guard !self.isCancelled() else { return }
+                DispatchQueue.main.async {
+                    self.multiSelectSummaryText = summary
                 }
             }
         }
@@ -269,7 +309,11 @@ final class FileInfoState: ObservableObject {
     }
 
     func summaryText() -> String {
+        let sep = L10n.t("：", ": ", lang: language)
         var blocks: [String] = []
+        if totalCount > 1, let totalSummary = multiSelectSummaryText {
+            blocks.append("\(L10n.t("选中汇总", "Selection Summary", lang: language))\(sep)\(totalSummary)")
+        }
         for entry in entries {
             let statusHidden = entry.hidden
                 ? L10n.t("已隐藏", "Hidden", lang: language)
@@ -279,45 +323,74 @@ final class FileInfoState: ObservableObject {
                 : L10n.t("未锁定", "Unlocked", lang: language)
             var lines = [
                 entry.name,
-                "\(L10n.t("类型", "Kind", lang: language))：\(entry.kind)",
-                "\(L10n.t("大小", "Size", lang: language))：\(entry.sizeText)",
+                "\(L10n.t("类型", "Kind", lang: language))\(sep)\(entry.kind)",
+                "\(L10n.t("大小", "Size", lang: language))\(sep)\(entry.sizeText)",
             ]
             if let dims = entry.dimensions {
-                lines.append("\(L10n.t("尺寸", "Dimensions", lang: language))：\(dims)")
+                lines.append("\(L10n.t("尺寸", "Dimensions", lang: language))\(sep)\(dims)")
             }
             lines += [
-                "\(L10n.t("修改", "Modified", lang: language))：\(entry.modified)",
-                "\(L10n.t("创建", "Created", lang: language))：\(entry.created)",
-                "\(L10n.t("状态", "Flags", lang: language))：\(statusHidden) · \(statusLocked)",
-                "\(L10n.t("路径", "Path", lang: language))：\(entry.path)",
+                "\(L10n.t("修改", "Modified", lang: language))\(sep)\(entry.modified)",
+                "\(L10n.t("创建", "Created", lang: language))\(sep)\(entry.created)",
+                "\(L10n.t("状态", "Flags", lang: language))\(sep)\(statusHidden) · \(statusLocked)",
+                "\(L10n.t("路径", "Path", lang: language))\(sep)\(entry.path)",
             ]
             blocks.append(lines.joined(separator: "\n"))
         }
         if totalCount == 1 {
             if let sha256 {
-                blocks[0] += "\nSHA-256：\(sha256)"
+                blocks[0] += "\nSHA-256\(sep)\(sha256)"
             }
             if let md5 {
-                blocks[0] += "\nMD5：\(md5)"
+                blocks[0] += "\nMD5\(sep)\(md5)"
             }
         } else if extraCount > 0 {
-            blocks.append(L10n.t("…另有 \(extraCount) 项", "…and \(extraCount) more", lang: language))
+            blocks.append(L10n.t("…另有 \(extraCount) 项未展开", "…and \(extraCount) more item(s) not expanded", lang: language))
         }
         return blocks.joined(separator: "\n\n")
     }
 
+    // 读取图像像素尺寸：多帧图（如 .icns）取最大帧，并按 EXIF 方向（5...8）自动交换竖拍宽高
     private static func imageDimensions(for url: URL) -> String? {
         guard ToolboxCatalog.isImageURL(url),
-              let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
-              let w = props[kCGImagePropertyPixelWidth] as? Int,
-              let h = props[kCGImagePropertyPixelHeight] as? Int else {
+              let src = CGImageSourceCreateWithURL(url as CFURL, nil) else {
             return nil
         }
-        return "\(w) × \(h) px"
+        let count = CGImageSourceGetCount(src)
+        guard count > 0 else { return nil }
+        var bestW = 0
+        var bestH = 0
+        var bestArea = 0
+        for idx in 0..<count {
+            guard let props = CGImageSourceCopyPropertiesAtIndex(src, idx, nil) as? [CFString: Any],
+                  var w = props[kCGImagePropertyPixelWidth] as? Int,
+                  var h = props[kCGImagePropertyPixelHeight] as? Int else {
+                continue
+            }
+            let orientation = (props[kCGImagePropertyOrientation] as? Int)
+                ?? ((props[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFOrientation] as? Int)
+                ?? 1
+            if (5...8).contains(orientation) {
+                swap(&w, &h)
+            }
+            let area = w * h
+            if area > bestArea {
+                bestArea = area
+                bestW = w
+                bestH = h
+            }
+        }
+        guard bestW > 0 && bestH > 0 else { return nil }
+        return "\(bestW) × \(bestH) px"
     }
 
-    private static func folderSizeSummary(for directory: URL, maxItems: Int = 6000, lang: AppLanguage, shouldCancel: () -> Bool) -> String {
+    private static func folderSizeSummary(
+        for directory: URL,
+        maxItems: Int = maxFolderScanItems,
+        lang: AppLanguage,
+        shouldCancel: () -> Bool,
+        onProgress: ((String) -> Void)? = nil
+    ) -> String {
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(
             at: directory,
@@ -326,9 +399,11 @@ final class FileInfoState: ObservableObject {
         ) else {
             return "—"
         }
+        let bcf = ByteCountFormatter()
         var totalBytes: Int64 = 0
         var count = 0
         var truncated = false
+        var lastReportAt = Date()
         for case let fileURL as URL in enumerator {
             if shouldCancel() { return "—" }
             count += 1
@@ -341,13 +416,83 @@ final class FileInfoState: ObservableObject {
                let size = values.fileSize {
                 totalBytes += Int64(size)
             }
+            if let onProgress, count % 1500 == 0 {
+                let now = Date()
+                if now.timeIntervalSince(lastReportAt) >= 0.2 {
+                    lastReportAt = now
+                    let partialSize = bcf.string(fromByteCount: totalBytes)
+                    onProgress(L10n.t("正在计算：\(partialSize)（\(count) 项）…", "Calculating: \(partialSize) (\(count) items)…", lang: lang))
+                }
+            }
         }
-        let bcf = ByteCountFormatter()
         let sizeText = bcf.string(fromByteCount: totalBytes)
         if truncated {
             return L10n.t("约 \(sizeText)+（超过 \(maxItems) 项）", "~\(sizeText)+ (>\(maxItems) items)", lang: lang)
         }
         return L10n.t("\(sizeText)（\(count) 项）", "\(sizeText) (\(count) items)", lang: lang)
+    }
+
+    private static func combinedSelectionSummary(
+        for urls: [URL],
+        maxItems: Int = maxFolderScanItems,
+        lang: AppLanguage,
+        shouldCancel: () -> Bool,
+        onProgress: ((String) -> Void)? = nil
+    ) -> String {
+        let fm = FileManager.default
+        let bcf = ByteCountFormatter()
+        var totalBytes: Int64 = 0
+        var scannedItems = 0
+        var truncated = false
+        var lastReportAt = Date()
+
+        for url in urls {
+            if shouldCancel() { return "—" }
+            if MenuModelBuilder.isSymbolicLinkEntry(atPath: url.path) {
+                continue
+            }
+            let attrs = try? fm.attributesOfItem(atPath: url.path)
+            let fileType = attrs?[.type] as? FileAttributeType
+            if fileType == .typeRegular {
+                totalBytes += (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                scannedItems += 1
+            } else if fileType == .typeDirectory {
+                if let enumerator = fm.enumerator(
+                    at: url,
+                    includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                    options: []
+                ) {
+                    for case let fileURL as URL in enumerator {
+                        if shouldCancel() { return "—" }
+                        scannedItems += 1
+                        if scannedItems > maxItems {
+                            truncated = true
+                            break
+                        }
+                        if let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                           values.isRegularFile == true,
+                           let size = values.fileSize {
+                            totalBytes += Int64(size)
+                        }
+                        if let onProgress, scannedItems % 1500 == 0 {
+                            let now = Date()
+                            if now.timeIntervalSince(lastReportAt) >= 0.2 {
+                                lastReportAt = now
+                                let partial = bcf.string(fromByteCount: totalBytes)
+                                onProgress(L10n.t("共 \(urls.count) 项 · 统计中 \(partial)…", "\(urls.count) items · Calculating \(partial)…", lang: lang))
+                            }
+                        }
+                    }
+                }
+            }
+            if truncated { break }
+        }
+
+        let sizeText = bcf.string(fromByteCount: totalBytes)
+        if truncated {
+            return L10n.t("共 \(urls.count) 项 · 约 \(sizeText)+（扫描超 \(maxItems) 个子项）", "\(urls.count) items · ~\(sizeText)+ (>\(maxItems) nested items)", lang: lang)
+        }
+        return L10n.t("共 \(urls.count) 项 · 总大小 \(sizeText)", "\(urls.count) items · Total \(sizeText)", lang: lang)
     }
 }
 
@@ -363,11 +508,31 @@ private struct FileInfoSheetView: View {
             VStack(spacing: 14) {
                 ScrollView(.vertical) {
                     VStack(spacing: 12) {
+                        if state.totalCount > 1, let totalSummary = state.multiSelectSummaryText {
+                            HStack(spacing: 10) {
+                                Image(systemName: "square.stack.3d.up.fill")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(UI.accent)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L10n.t("多项汇总", "Selection Summary", lang: lang))
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(UI.text)
+                                    Text(totalSummary)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(UI.secondary)
+                                        .textSelection(.enabled)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                            .liquidGlassCard(cornerRadius: 12)
+                        }
                         ForEach(state.entries) { entry in
                             entryCard(entry)
                         }
                         if state.extraCount > 0 {
-                            Text(L10n.t("…另有 \(state.extraCount) 项未展开", "…and \(state.extraCount) more items", lang: lang))
+                            Text(L10n.t("…另有 \(state.extraCount) 项未展开（已计入上方总大小）", "…and \(state.extraCount) more item(s) not expanded (included in total above)", lang: lang))
                                 .font(.system(size: 12))
                                 .foregroundStyle(UI.secondary)
                         }
@@ -409,7 +574,8 @@ private struct FileInfoSheetView: View {
                 .padding(.bottom, 18)
             }
         }
-        .frame(width: 480, height: state.totalCount == 1 ? 520 : 500)
+        .frame(minWidth: 440, minHeight: 420)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(OverlayScrollbarsConfigurator(trigger: state.entries.count))
     }
 

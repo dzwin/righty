@@ -55,6 +55,15 @@ struct RightyCoreTests {
         run("Bundled assets, templates and FileWithExtension consistency") { try testBundledAssetsAndExtensionConsistency() }
         run("Missing CLI hiding, SendTo sync, template restore and direct lpr guard") { try testUXFixesAndSafetyGuards() }
         run("Security hardening: single-root unwrap, chmod, cut race, URL whitelist, pipe close") { try testSecurityHardeningAndConcurrencyFixes() }
+        run("MenuModelBuilder Trash suppression, read-only filtering and virtual container") { try testMenuTrashReadOnlyAndVirtualContainer() }
+        run("MenuModelBuilder isFolderLikeEntry, Folder Icon scoping and Paste cut guard") { try testMenuFolderLikeIconScopingAndPasteGuard() }
+        run("MenuModelBuilder isOnExternalVolume secondary internal volume and middle truncation") { try testExternalVolumeAndMiddleTruncation() }
+        run("ToolboxCatalog CUPS-safe direct lpr allowlist and terminal open mode support") { try testDirectLprAllowlistAndTerminalOpenMode() }
+        run("GarbledNameFixer Japanese Shift-JIS and Traditional Chinese Big5 repair") { try testGarbledNameFixerShiftJISAndBig5() }
+        run("Shell.parseLastPercentage ignores filename percents while tracking real progress") { try testShellParsePercentageIgnoresFilenames() }
+        run("VersionCompare SemVer pre-release ordering") { try testVersionCompareSemVerPrerelease() }
+        run("L10n.canonicalBuiltinName and portable tilde default directories") { try testCanonicalBuiltinNamesAndTildeDefaults() }
+        run("ConfigStore.drainCommands 60s expiration and PendingCommand.targetState") { try testConfigStoreDrainCommandsExpirationAndTargetState() }
 
         print("\nSummary: \(passed) passed, \(failed) failed")
         if failed > 0 {
@@ -2237,5 +2246,702 @@ struct RightyCoreTests {
         for id in createdIDs {
             try expect(!Shell.isCancelled(taskID: id), "已结束的任务 UUID 不得残留于 Shell.cancelledTaskIDs")
         }
+    }
+
+    // MARK: - 45. MenuModelBuilder 废纸篓拦截、只读目录过滤与虚拟容器
+
+    private static func testMenuTrashReadOnlyAndVirtualContainer() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-trash-ro-\(UUID().uuidString)", isDirectory: true)
+        let roDir = base.appendingPathComponent("readonly_dir", isDirectory: true)
+        let roFile = roDir.appendingPathComponent("doc.txt")
+        let roSubFolder = roDir.appendingPathComponent("sub_folder", isDirectory: true)
+        let roImage = roDir.appendingPathComponent("photo.png")
+        let roArchive = roDir.appendingPathComponent("bundle.zip")
+        try fm.createDirectory(at: roSubFolder, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: roFile)
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: roImage)
+        try Data("PK".utf8).write(to: roArchive)
+        defer {
+            _ = try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roDir.path)
+            _ = try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roSubFolder.path)
+            try? fm.removeItem(at: base)
+        }
+
+        // 45a. 废纸篓路径检测（~/.Trash、真实主目录 .Trash、外置卷 /.Trashes，不误伤同前缀兄弟目录）
+        let userTrash = ConfigStore.realHomeDirectory + "/.Trash"
+        try expect(MenuModelBuilder.isTrashPath(userTrash), "~/.Trash 应命中废纸篓")
+        try expect(MenuModelBuilder.isTrashPath(userTrash + "/deleted_file.txt"), "~/.Trash 子文件应命中废纸篓")
+        try expect(MenuModelBuilder.isTrashPath("~/.Trash"), "波浪号 ~/.Trash 应命中废纸篓")
+        try expect(MenuModelBuilder.isTrashPath("~/.Trash/sub/item.pdf"), "波浪号 ~/.Trash 子路径应命中废纸篓")
+        try expect(MenuModelBuilder.isTrashPath("/Volumes/USB/.Trashes"), "外置卷 /.Trashes 应命中废纸篓")
+        try expect(MenuModelBuilder.isTrashPath("/Volumes/USB/.Trashes/501/old.doc"), "外置卷 /.Trashes 子项应命中废纸篓")
+        try expect(!MenuModelBuilder.isTrashPath(ConfigStore.realHomeDirectory + "/.TrashBackup/a.txt"), "同前缀兄弟目录 .TrashBackup 不应误判为废纸篓")
+        try expect(!MenuModelBuilder.isTrashPath("/tmp/Trash/a.txt"), "普通 Trash 文件夹不应误判为系统废纸篓")
+        try expect(MenuModelBuilder.isInTrash(selectedPaths: [], targetedPath: userTrash), "targetedPath 在废纸篓时 isInTrash 应为 true")
+        try expect(MenuModelBuilder.isInTrash(selectedPaths: [userTrash + "/a.txt"], targetedPath: "/tmp"), "selectedPaths 在废纸篓时 isInTrash 应为 true")
+        try expect(!MenuModelBuilder.isInTrash(selectedPaths: [roFile.path], targetedPath: roDir.path), "普通目录 isInTrash 应为 false")
+
+        // 45b. 只读目录权限检测与菜单过滤：隐藏写入/变更项，保留只读项
+        try expect(MenuModelBuilder.isDirectoryWritable(base), "普通临时目录应可写")
+        try expect(!MenuModelBuilder.isDirectoryWritable(nil), "nil 目录应不可写")
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: roSubFolder.path)
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: roDir.path)
+        if geteuid() != 0 {
+            try expect(!MenuModelBuilder.isDirectoryWritable(roDir), "chmod 0555 只读目录应返回 isDirectoryWritable == false")
+        }
+
+        var cfg = RightyConfig.default
+        for i in cfg.toolboxItems.indices {
+            if cfg.toolboxItems[i].key == "openVSCode" {
+                cfg.toolboxItems[i].enabled = true
+            }
+        }
+        func keys(of plan: BuiltMenuPlan) -> Set<String> {
+            Set(plan.entries.compactMap { entry -> String? in
+                if case .builtin(let item, _) = entry { return item.key }
+                return nil
+            })
+        }
+
+        // 只读目录选中普通文件（显式传 isWritable: false，确保在任何权限环境下都覆盖过滤路径）
+        let roFilePlan = MenuModelBuilder.buildPlan(
+            config: cfg,
+            isItemContext: true,
+            selected: [roFile],
+            targeted: roDir,
+            appURLResolver: { desc in URL(fileURLWithPath: "/Applications/\(desc.appName ?? desc.key).app") },
+            customAppExists: { _ in true },
+            isWritable: false
+        )
+        let roFileKeys = keys(of: roFilePlan)
+        try expect(roFilePlan.showCopyToMenu, "只读目录应保留「复制到」")
+        try expect(!roFilePlan.showMoveToMenu, "只读目录应隐藏「移动到」")
+        try expect(!roFilePlan.showFileIconMenu, "只读目录应隐藏「文件夹图标」")
+        try expect(!roFilePlan.showPasteCutMenu, "只读目录应隐藏「粘贴」")
+        for kept in ["copyPath", "copyName", "fileInfo", "shortcutDesktop", "airDrop", "printFiles", "generateQRCode", "openVSCode"] {
+            try expect(roFileKeys.contains(kept), "只读目录选中文件应保留只读项 \(kept)")
+        }
+        for hidden in ["cut", "permanentDelete", "hideSelected", "toggleLock", "toggleFileExtension", "newFolderByName", "compressZip"] {
+            try expect(!roFileKeys.contains(hidden), "只读目录选中文件应隐藏变更项 \(hidden)")
+        }
+
+        // 只读目录选中图片/压缩包/文件夹同样隐藏转换/解压/解散/修改图标等写入项，保留只读查看/终端/外部 App
+        let roImgKeys = keys(of: MenuModelBuilder.buildPlan(
+            config: cfg,
+            isItemContext: true,
+            selected: [roImage],
+            targeted: roDir,
+            appURLResolver: { _ in nil },
+            customAppExists: { _ in false },
+            isWritable: false
+        ))
+        try expect(roImgKeys.contains("setAsWallpaper") && roImgKeys.contains("fileInfo"), "只读目录图片应保留设为壁纸与文件详情")
+        try expect(!roImgKeys.contains("convertPNG") && !roImgKeys.contains("convertJPG"), "只读目录图片应隐藏图片转换")
+
+        let roArchKeys = keys(of: MenuModelBuilder.buildPlan(
+            config: cfg,
+            isItemContext: true,
+            selected: [roArchive],
+            targeted: roDir,
+            appURLResolver: { _ in nil },
+            customAppExists: { _ in false },
+            isWritable: false
+        ))
+        try expect(!roArchKeys.contains("decompressHere") && !roArchKeys.contains("decompressToFolder"), "只读目录压缩包应隐藏就地解压")
+
+        let roFolderPlan = MenuModelBuilder.buildPlan(
+            config: cfg,
+            isItemContext: true,
+            selected: [roSubFolder],
+            targeted: roDir,
+            appURLResolver: { _ in nil },
+            customAppExists: { _ in false },
+            isWritable: false
+        )
+        let roFolderKeys = keys(of: roFolderPlan)
+        try expect(roFolderKeys.contains("terminal") && roFolderKeys.contains("addCommonDir") && roFolderKeys.contains("copyPath"), "只读目录文件夹应保留终端/常用目录/拷贝路径")
+        try expect(!roFolderKeys.contains("dissolveFolder") && !roFolderPlan.showFileIconMenu, "只读目录文件夹应隐藏解散与文件夹图标")
+        if geteuid() != 0 {
+            try expect(!roFolderPlan.showPasteCutMenu, "只读子文件夹自身不可写时应隐藏粘贴")
+            // 自动检测（isWritable == nil）在真实 0555 目录上也应生效
+            let autoROPlan = MenuModelBuilder.buildPlan(
+                config: cfg,
+                isItemContext: true,
+                selected: [roFile],
+                targeted: roDir,
+                appURLResolver: { _ in nil },
+                customAppExists: { _ in false }
+            )
+            try expect(!autoROPlan.showMoveToMenu && autoROPlan.showCopyToMenu, "自动检测真实只读目录时应隐藏移动并保留复制")
+            try expect(!keys(of: autoROPlan).contains("permanentDelete") && keys(of: autoROPlan).contains("copyPath"), "自动检测真实只读目录时应隐藏彻底删除并保留拷贝路径")
+        }
+
+        // 只读目录空白处：隐藏新建/粘贴/全部隐藏，保留常用目录与只读工具
+        let roBlankPlan = MenuModelBuilder.buildPlan(
+            config: cfg,
+            isItemContext: false,
+            selected: [],
+            targeted: roDir,
+            appURLResolver: { desc in URL(fileURLWithPath: "/Applications/\(desc.appName ?? desc.key).app") },
+            customAppExists: { _ in false },
+            isWritable: false
+        )
+        let roBlankKeys = keys(of: roBlankPlan)
+        try expect(!roBlankPlan.showNewFileMenu && !roBlankPlan.showPasteCutMenu, "只读目录空白处应隐藏新建与粘贴")
+        try expect(roBlankPlan.showCommonDirectoryMenu, "只读目录空白处应保留常用目录跳转")
+        try expect(roBlankKeys.contains("copyPath") && roBlankKeys.contains("terminal") && roBlankKeys.contains("addCommonDir"), "只读目录空白处应保留只读动作")
+        try expect(!roBlankKeys.contains("hideAll") && !roBlankKeys.contains("unhideAll"), "只读目录空白处应隐藏全局隐藏/取消隐藏")
+
+        // 45c. 虚拟容器空白处（targeted == nil，如最近使用/搜索/网络）省略所有目录绑定动作
+        let virtualBlankPlan = MenuModelBuilder.buildPlan(
+            config: cfg,
+            isItemContext: false,
+            selected: [],
+            targeted: nil,
+            appURLResolver: { desc in URL(fileURLWithPath: "/Applications/\(desc.appName ?? desc.key).app") },
+            customAppExists: { _ in true }
+        )
+        try expect(!virtualBlankPlan.showNewFileMenu && !virtualBlankPlan.showPasteCutMenu, "虚拟容器空白处不应显示新建或粘贴")
+        try expect(virtualBlankPlan.entries.isEmpty, "虚拟容器空白处不应展示目录绑定工具项")
+        try expect(MenuModelBuilder.destructiveToolboxKeys.contains("permanentDelete") && MenuModelBuilder.destructiveToolboxKeys.contains("hideAll"), "破坏性分隔线集合应包含 permanentDelete 与 hideAll")
+    }
+
+    // MARK: - 46. isFolderLikeEntry vs isPlainFolderEntry、文件夹图标范围限制与剪贴板防粘贴进剪切目录
+
+    private static func testMenuFolderLikeIconScopingAndPasteGuard() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-folderlike-\(UUID().uuidString)", isDirectory: true)
+        let realDir = base.appendingPathComponent("RealFolder", isDirectory: true)
+        let nestedDir = realDir.appendingPathComponent("Child/GrandChild", isDirectory: true)
+        let siblingDir = base.appendingPathComponent("SiblingFolder", isDirectory: true)
+        let appPkg = base.appendingPathComponent("Sample.app", isDirectory: true)
+        let regularFile = base.appendingPathComponent("notes.txt")
+        let otherFile = base.appendingPathComponent("readme.md")
+        try fm.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: siblingDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: appPkg.appendingPathComponent("Contents", isDirectory: true), withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: regularFile)
+        try Data("# hi".utf8).write(to: otherFile)
+        defer { try? fm.removeItem(at: base) }
+
+        let symToDir = base.appendingPathComponent("FolderLink")
+        let symToDirWithExt = base.appendingPathComponent("ProjectLink.v1")
+        let symToFile = base.appendingPathComponent("FileLink.txt")
+        let symToApp = base.appendingPathComponent("AppLink.app")
+        let danglingSym = base.appendingPathComponent("BrokenLink")
+        try fm.createSymbolicLink(at: symToDir, withDestinationURL: realDir)
+        try fm.createSymbolicLink(at: symToDirWithExt, withDestinationURL: realDir)
+        try fm.createSymbolicLink(at: symToFile, withDestinationURL: regularFile)
+        try fm.createSymbolicLink(at: symToApp, withDestinationURL: appPkg)
+        try fm.createSymbolicLink(atPath: danglingSym.path, withDestinationPath: "/nonexistent/righty-\(UUID().uuidString)")
+
+        // 46a. isFolderLikeEntry vs 严格的 isPlainFolderEntry
+        try expect(MenuModelBuilder.isPlainFolderEntry(realDir) && MenuModelBuilder.isFolderLikeEntry(realDir), "真实文件夹两者均应为 true")
+        try expect(!MenuModelBuilder.isPlainFolderEntry(symToDir), "文件夹符号链接的 isPlainFolderEntry 必须为 false")
+        try expect(MenuModelBuilder.isFolderLikeEntry(symToDir), "文件夹符号链接的 isFolderLikeEntry 必须为 true")
+        try expect(!MenuModelBuilder.isFileWithExtensionEntry(symToDirWithExt), "带点后缀的文件夹符号链接不应被视为带扩展名文件")
+        try expect(!MenuModelBuilder.isPrintableFileEntry(symToDirWithExt), "文件夹符号链接不应被视为可打印文件")
+        try expect(!MenuModelBuilder.isFolderLikeEntry(symToFile), "指向普通文件的符号链接不是 folder-like")
+        try expect(MenuModelBuilder.isPrintableFileEntry(symToFile), "指向普通文件的符号链接应保留可打印能力")
+        try expect(!MenuModelBuilder.isPrintableFileEntry(symToApp), "指向 .app 包的符号链接不应判为可打印文件")
+        try expect(!MenuModelBuilder.isFolderLikeEntry(appPkg) && !MenuModelBuilder.isFolderLikeEntry(symToApp), ".app 包及指向包的符号链接均不是 folder-like")
+        try expect(!MenuModelBuilder.isFolderLikeEntry(danglingSym), "悬空符号链接不是 folder-like")
+
+        // resolvedFolderURL 对真实目录、符号链接与替身均解析为目标目录，对文件/包/悬空链接返回 nil
+        let normRealDir = MenuModelBuilder.normalizedPath(realDir.path)
+        try expectEqual(MenuModelBuilder.resolvedFolderURL(for: realDir).map { MenuModelBuilder.normalizedPath($0.path) }, normRealDir, "真实文件夹应解析为自身")
+        try expectEqual(MenuModelBuilder.resolvedFolderURL(for: symToDir).map { MenuModelBuilder.normalizedPath($0.path) }, normRealDir, "文件夹符号链接应解析为目标文件夹")
+        for nonFolder in [regularFile, symToFile, appPkg, symToApp, danglingSym] {
+            try expect(MenuModelBuilder.resolvedFolderURL(for: nonFolder) == nil, "\(nonFolder.lastPathComponent) 的 resolvedFolderURL 应为 nil")
+        }
+
+        // Finder Alias（书签文件）指向普通文件夹也应识别为 isFolderLikeEntry，但不是 isPlainFolderEntry
+        let aliasToDir = base.appendingPathComponent("FolderAlias")
+        let aliasToRODir = base.appendingPathComponent("ROFolderAlias")
+        let roTargetDir = base.appendingPathComponent("ROTarget", isDirectory: true)
+        try fm.createDirectory(at: roTargetDir, withIntermediateDirectories: true)
+        defer { _ = try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roTargetDir.path) }
+        if let bookmark = try? realDir.bookmarkData(options: .suitableForBookmarkFile, includingResourceValuesForKeys: nil, relativeTo: nil) {
+            try URL.writeBookmarkData(bookmark, to: aliasToDir)
+            try expect(!MenuModelBuilder.isPlainFolderEntry(aliasToDir), "文件夹替身的 isPlainFolderEntry 必须为 false")
+            try expect(MenuModelBuilder.isFolderLikeEntry(aliasToDir), "文件夹替身的 isFolderLikeEntry 必须为 true")
+            try expectEqual(MenuModelBuilder.resolvedFolderURL(for: aliasToDir).map { MenuModelBuilder.normalizedPath($0.path) }, normRealDir, "文件夹替身应解析为目标文件夹")
+            try expect(!MenuModelBuilder.canPasteCut(paths: [realDir.path], into: aliasToDir), "禁止将剪切的文件夹粘贴到指向其自身的访达替身")
+        }
+        if let roBookmark = try? roTargetDir.bookmarkData(options: .suitableForBookmarkFile, includingResourceValuesForKeys: nil, relativeTo: nil) {
+            try URL.writeBookmarkData(roBookmark, to: aliasToRODir)
+            try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: roTargetDir.path)
+            if geteuid() != 0 {
+                try expect(!MenuModelBuilder.isDirectoryWritable(aliasToRODir), "指向只读目录的访达替身应检测为不可写")
+                try expect(!MenuModelBuilder.canPasteCut(paths: [regularFile.path], into: aliasToRODir), "指向只读目录的访达替身应禁止粘贴")
+            }
+        }
+
+        // 选中文件夹符号链接时：不展示 dissolveFolder，但展示 terminal/addCommonDir/自定义终端/文件夹图标/粘贴
+        var cfg = RightyConfig.default
+        cfg.enableFileIconMenu = true
+        cfg.customOpenApps = [CustomOpenApp(name: "CustomTerm", appPath: "/Applications/CustomTerm.app", isTerminal: true, enabled: true)]
+        let symPlan = MenuModelBuilder.buildPlan(
+            config: cfg,
+            isItemContext: true,
+            selected: [symToDir],
+            targeted: base,
+            appURLResolver: { _ in nil },
+            customAppExists: { _ in true }
+        )
+        let symKeys = Set(symPlan.entries.compactMap { entry -> String? in
+            switch entry {
+            case .builtin(let item, _): return item.key
+            case .customApp(let app): return "custom:\(app.name)"
+            }
+        })
+        try expect(!symKeys.contains("dissolveFolder"), "文件夹符号链接绝不能展示「解散文件夹」")
+        try expect(symKeys.contains("terminal") && symKeys.contains("addCommonDir") && symKeys.contains("custom:CustomTerm"), "文件夹符号链接应展示终端/常用目录/自定义终端")
+        try expect(!symKeys.contains("printFiles") && !symKeys.contains("newFolderByName") && !symKeys.contains("toggleFileExtension"), "文件夹符号链接不应展示文件专属操作")
+        try expect(symPlan.showFileIconMenu, "文件夹符号链接应显示文件夹图标菜单")
+        try expect(symPlan.showPasteCutMenu, "单选可写文件夹符号链接应允许粘贴")
+
+        // 46b. 顶层「文件夹图标」菜单限定于含文件夹的选集
+        let singleFilePlan = MenuModelBuilder.buildPlan(
+            config: cfg,
+            isItemContext: true,
+            selected: [regularFile],
+            targeted: base,
+            appURLResolver: { _ in nil },
+            customAppExists: { _ in false }
+        )
+        let multiFilePlan = MenuModelBuilder.buildPlan(
+            config: cfg,
+            isItemContext: true,
+            selected: [regularFile, otherFile],
+            targeted: base,
+            appURLResolver: { _ in nil },
+            customAppExists: { _ in false }
+        )
+        let folderPlan = MenuModelBuilder.buildPlan(
+            config: cfg,
+            isItemContext: true,
+            selected: [realDir],
+            targeted: base,
+            appURLResolver: { _ in nil },
+            customAppExists: { _ in false }
+        )
+        let mixedPlan = MenuModelBuilder.buildPlan(
+            config: cfg,
+            isItemContext: true,
+            selected: [regularFile, realDir],
+            targeted: base,
+            appURLResolver: { _ in nil },
+            customAppExists: { _ in false }
+        )
+        try expect(!singleFilePlan.showFileIconMenu, "单选普通文件不应显示「文件夹图标」")
+        try expect(!multiFilePlan.showFileIconMenu, "多选纯普通文件不应显示「文件夹图标」")
+        try expect(folderPlan.showFileIconMenu, "选中文件夹应显示「文件夹图标」")
+        try expect(mixedPlan.showFileIconMenu, "混选含文件夹时应显示「文件夹图标」")
+
+        // 46c. 目标位于被剪切文件夹自身或子目录内时抑制「粘贴」
+        try expect(!MenuModelBuilder.canPasteCut(paths: [realDir.path], into: realDir), "禁止将剪切的文件夹粘贴到其自身")
+        try expect(!MenuModelBuilder.canPasteCut(paths: [realDir.path], into: nestedDir), "禁止将剪切的文件夹粘贴到其深层子目录")
+        try expect(!MenuModelBuilder.canPasteCut(paths: [regularFile.path, realDir.path], into: nestedDir), "批量剪切含目标祖先文件夹时必须禁止粘贴")
+        try expect(MenuModelBuilder.canPasteCut(paths: [realDir.path], into: siblingDir), "剪切文件夹应允许粘贴到兄弟目录")
+        try expect(MenuModelBuilder.canPasteCut(paths: [symToDir.path], into: realDir), "指向目标目录的符号链接快捷方式应允许粘贴")
+        try expect(!MenuModelBuilder.canPasteCut(paths: [], into: siblingDir), "空剪切列表不应允许粘贴")
+        try expect(!MenuModelBuilder.canPasteCut(paths: [regularFile.path], into: nil), "目标目录为 nil 时不应允许粘贴")
+    }
+
+    // MARK: - 47. isOnExternalVolume 内置第二 APFS 卷逻辑与单选文件名中间截断
+
+    private static func testExternalVolumeAndMiddleTruncation() throws {
+        // 47a. isOnExternalVolume：系统卷与内置第二分区（volumeIsInternal == true）均返回 false；外置卷返回 true
+        try expect(!MenuModelBuilder.isOnExternalVolume(URL(fileURLWithPath: "/")), "根卷 / 不应判为外接磁盘")
+        try expect(!MenuModelBuilder.isOnExternalVolume(URL(fileURLWithPath: ConfigStore.realHomeDirectory)), "主目录所在系统卷不应判为外接磁盘")
+
+        let fm = FileManager.default
+        if let volNames = try? fm.contentsOfDirectory(atPath: "/Volumes") {
+            for name in volNames {
+                let volURL = URL(fileURLWithPath: "/Volumes").appendingPathComponent(name)
+                if let rv = try? volURL.resourceValues(forKeys: [.volumeIsRootFileSystemKey, .volumeIsInternalKey]) {
+                    if rv.volumeIsRootFileSystem == true {
+                        try expect(!MenuModelBuilder.isOnExternalVolume(volURL), "根卷 \(name) 不应判为外接磁盘")
+                    } else if rv.volumeIsInternal == true {
+                        try expect(!MenuModelBuilder.isOnExternalVolume(volURL), "内置第二卷 \(name)（volumeIsInternal == true）不应误判为外接磁盘")
+                    } else if rv.volumeIsInternal == false {
+                        try expect(MenuModelBuilder.isOnExternalVolume(volURL), "真实外接卷 \(name)（volumeIsInternal == false）应判为外接磁盘")
+                    }
+                }
+            }
+        }
+        // 不存在的合成路径回退逻辑：/Volumes/... 视为外置，其余本地路径视为内置
+        let syntheticExternal = URL(fileURLWithPath: "/Volumes/RightyFakeUSB-\(UUID().uuidString)/data.txt")
+        let syntheticLocal = URL(fileURLWithPath: "/tmp/RightyFakeLocal-\(UUID().uuidString)/data.txt")
+        try expect(MenuModelBuilder.isOnExternalVolume(syntheticExternal), "无法查询属性时 /Volumes/ 路径应回退判为外接磁盘")
+        try expect(!MenuModelBuilder.isOnExternalVolume(syntheticLocal), "无法查询属性时本地路径应回退判为非外接磁盘")
+
+        // 47b. singleSelectedName 中间省略（默认 28 字符）
+        let exact28 = String(repeating: "a", count: 28)
+        try expectEqual(MenuModelBuilder.truncatedMenuDisplayName("notes.md"), "notes.md", "短文件名不应截断")
+        try expectEqual(MenuModelBuilder.truncatedMenuDisplayName(exact28), exact28, "恰好 28 字符不应截断")
+
+        let longName = "Quarterly_Financial_Report_2026_Final_Reviewed.docx"
+        let truncated = MenuModelBuilder.truncatedMenuDisplayName(longName)
+        try expectEqual(truncated.count, 28, "超长文件名应中间截断至 28 字符，实际=\(truncated)")
+        try expect(truncated.contains("…"), "截断结果应包含中间省略号")
+        try expect(truncated.hasPrefix("Quarterly_Fin"), "截断结果应保留开头前缀: \(truncated)")
+        try expect(truncated.hasSuffix("_Reviewed.docx"), "截断结果应保留末尾后缀与扩展名: \(truncated)")
+
+        // dynamicTitle 在中英文下均使用中间截断后的名称
+        let zipDesc = ToolboxCatalog.descriptor(for: "compressZip")!
+        let defaultZip = ToolboxItem(key: "compressZip", name: zipDesc.name, enabled: true)
+        try expectEqual(
+            MenuModelBuilder.dynamicTitle(for: defaultZip, descriptor: zipDesc, allTargetsLocked: false, singleSelectedName: longName, lang: .en),
+            "Compress to \"\(truncated).zip\"",
+            "英文单选压缩标题应对超长文件名做中间省略"
+        )
+        try expectEqual(
+            MenuModelBuilder.dynamicTitle(for: defaultZip, descriptor: zipDesc, allTargetsLocked: false, singleSelectedName: longName, lang: .zhHans),
+            "压缩为 \"\(truncated).zip\"",
+            "中文单选压缩标题应对超长文件名做中间省略"
+        )
+    }
+
+    // MARK: - 48. ToolboxCatalog CUPS 直接打印白名单与终端打开模式支持矩阵
+
+    private static func testDirectLprAllowlistAndTerminalOpenMode() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-lpr-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+
+        // 48a. CUPS-safe 白名单：拒绝不支持直打的二进制/富文本/网页/现代图片格式，放行 PDF/纯文本/常见位图
+        for rejected in [
+            "archive.zip", "installer.dmg", "movie.mp4", "page.html", "page.htm",
+            "photo.heic", "banner.webp", "report.docx", "sheet.xlsx", "deck.pptx",
+            "notes.rtf", "doc.pages", "Archive.ZIP", "Image.HEIC", "Web.HTML",
+        ] {
+            try expect(
+                ToolboxCatalog.isUnsupportedDirectLprFile(URL(fileURLWithPath: "/tmp/\(rejected)")),
+                "\(rejected) 应被 CUPS 白名单拒绝直接 lpr 打印"
+            )
+        }
+        for accepted in [
+            "manual.pdf", "doc.PDF", "notes.txt", "README.md", "photo.png",
+            "picture.jpg", "picture.JPEG", "anim.gif", "scan.tiff", "bitmap.bmp",
+            "Main.swift", "config.json", "data.csv", "diagram.ps",
+        ] {
+            try expect(
+                !ToolboxCatalog.isUnsupportedDirectLprFile(URL(fileURLWithPath: "/tmp/\(accepted)")),
+                "\(accepted) 应被 CUPS 白名单允许直接 lpr 打印"
+            )
+        }
+
+        // 无后缀文件：纯文本放行，含 NUL 字节的二进制可执行文件拒绝
+        let plainMakefile = base.appendingPathComponent("Makefile")
+        let binaryBlob = base.appendingPathComponent("my_binary")
+        try Data("all:\n\techo ok\n".utf8).write(to: plainMakefile)
+        try Data([0xCF, 0xFA, 0xED, 0xFE, 0x00, 0x00, 0x01, 0x00]).write(to: binaryBlob)
+        try expect(!ToolboxCatalog.isUnsupportedDirectLprFile(plainMakefile), "无后缀纯文本文件应允许直接 lpr 打印")
+        try expect(ToolboxCatalog.isUnsupportedDirectLprFile(binaryBlob), "含 NUL 字节的无后缀二进制文件应拒绝直接 lpr 打印")
+
+        // 48b. 终端新窗口/新标签页模式支持矩阵
+        for supported in ["terminal", "openITerm2", "openWarp", "openWezTerm"] {
+            try expect(ToolboxCatalog.supportsTerminalOpenMode(for: supported), "\(supported) 应支持区分窗口/标签页模式")
+        }
+        for unsupported in ["openTabby", "openHyper", "openKitty", "openAlacritty", "openGhostty", "openVSCode", "copyPath", ""] {
+            try expect(!ToolboxCatalog.supportsTerminalOpenMode(for: unsupported), "\(unsupported) 不应标记为支持窗口/标签页模式")
+        }
+    }
+
+    // MARK: - 49. GarbledNameFixer 日文 Shift-JIS 与繁体中文 Big5 乱码修复
+
+    private static func testGarbledNameFixerShiftJISAndBig5() throws {
+        let big5Encoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.big5.rawValue)
+        ))
+
+        func makeGarbled(_ original: String, from srcEnc: String.Encoding, as wrongEnc: String.Encoding) throws -> String {
+            guard let raw = original.data(using: srcEnc, allowLossyConversion: false),
+                  let garbled = String(data: raw, encoding: wrongEnc) else {
+                throw AssertionFailure(message: "无法构造乱码测试样本: \(original)")
+            }
+            return garbled
+        }
+
+        // 49a. 日文 Shift-JIS（汉字与平假名，绝不能被 GB18030 生僻字抢分）
+        for jpName in ["報告書.docx", "ありがとう.txt"] {
+            let garbled = try makeGarbled(jpName, from: .shiftJIS, as: .isoLatin1)
+            let repaired = GarbledNameFixer.repairFilename(garbled)
+            try expectEqual(repaired?.0, jpName, "Shift-JIS 乱码应准确还原为「\(jpName)」")
+            try expect(repaired?.1.contains("Shift-JIS") == true, "「\(jpName)」应识别为 Shift-JIS 而非 GB18030，实际=\(repaired?.1 ?? "nil")")
+        }
+
+        // 49b. 繁体中文 Big5（含普通高字节对与尾字节落入 ASCII 0x40-0x7E 的 mojibake 如「計畫.docx」）
+        for twName in ["發票.pdf", "會議記錄.docx", "計畫.docx"] {
+            let garbledLatin1 = try makeGarbled(twName, from: big5Encoding, as: .isoLatin1)
+            let repairedLatin1 = GarbledNameFixer.repairFilename(garbledLatin1)
+            try expectEqual(repairedLatin1?.0, twName, "Big5->Latin1 乱码应准确还原为「\(twName)」")
+            try expect(repairedLatin1?.1.contains("Big5") == true, "「\(twName)」(Latin1) 应识别为 Big5 而非 GB18030，实际=\(repairedLatin1?.1 ?? "nil")")
+
+            let garbledMacRoman = try makeGarbled(twName, from: big5Encoding, as: .macOSRoman)
+            let repairedMacRoman = GarbledNameFixer.repairFilename(garbledMacRoman)
+            try expectEqual(repairedMacRoman?.0, twName, "Big5->MacRoman 乱码应准确还原为「\(twName)」")
+            try expect(repairedMacRoman?.1.contains("Big5") == true, "「\(twName)」(MacRoman) 应识别为 Big5 而非 GB18030，实际=\(repairedMacRoman?.1 ?? "nil")")
+        }
+
+        // 49c. 显式 preferredEncoding 选择器（propose 与 repairFilename）
+        let planGarbled = try makeGarbled("計畫.docx", from: big5Encoding, as: .macOSRoman)
+        let proposals = GarbledNameFixer.propose(for: [URL(fileURLWithPath: "/tmp/\(planGarbled)")], preferredEncoding: .big5)
+        try expectEqual(proposals.first?.proposedName, "計畫.docx", "显式指定 Big5 时 propose 应准确修复「計畫.docx」")
+        try expect(proposals.first?.detectedEncoding.contains("Big5") == true, "显式指定 Big5 时编码标签应包含 Big5")
+    }
+
+    // MARK: - 50. Shell.parseLastPercentage 忽略文件名内嵌 % 同时准确追踪真实进度
+
+    private static func testShellParsePercentageIgnoresFilenames() throws {
+        // 含 % 的文件名绝不能误触发进度跳变
+        try expectEqual(
+            Shell.parseLastPercentage(in: Data("Sale_50%_off.pdf".utf8)),
+            nil,
+            "纯文件名中的 50% 不应被解析为进度"
+        )
+        try expectEqual(
+            Shell.parseLastPercentage(in: Data(" 12% + Sale_50%_off.pdf".utf8)),
+            12,
+            "带前导进度的 7zz 行应返回前导 12% 而忽略文件名中的 50%"
+        )
+        try expectEqual(
+            Shell.parseLastPercentage(in: Data("  34% U docs/discount 80% off/report_99%_final.docx".utf8)),
+            34,
+            "路径目录与文件名中的 80% / 99% 均不应覆盖行首进度 34%"
+        )
+        try expectEqual(
+            Shell.parseLastPercentage(in: Data("Adding Sale_50%_off.pdf (75% done)".utf8)),
+            nil,
+            "非行首文本后的百分比不应被误认为 7zz 进度令牌"
+        )
+        // 真实的 7zz 退格/回车分隔进度流应持续追踪最后一个有效进度
+        try expectEqual(
+            Shell.parseLastPercentage(in: Data("  0%\u{08}\u{08}\u{08}\u{08} 25% + Sale_50%_off.pdf\u{08}\u{08}\u{08}\u{08} 73% + Big_90%_Archive.zip".utf8)),
+            73,
+            "退格分隔的多段 7zz 输出应返回最后一段行首的 73%"
+        )
+        try expectEqual(
+            Shell.parseLastPercentage(in: Data("\r  5% + a\r 64% + Sale_50%_off.pdf\r 98% ".utf8)),
+            98,
+            "回车分隔的进度输出应返回最后的 98%"
+        )
+        try expectEqual(
+            Shell.parseLastPercentage(in: Data("100% 1  : 0% : 0 MiB / 81 MiB : temporary".utf8)),
+            100,
+            "7zz 结尾重命名行应返回 100% 而非冒号后的 0%"
+        )
+        try expectEqual(
+            Shell.parseLastPercentage(in: Data("  50%x".utf8)),
+            nil,
+            "紧跟非空白字符的 50%x 不应解析为进度"
+        )
+    }
+
+    // MARK: - 51. VersionCompare SemVer 预发布版本排序
+
+    private static func testVersionCompareSemVerPrerelease() throws {
+        try expectEqual(VersionCompare.compare("1.2.0-beta.1", "1.2.0"), .orderedAscending, "1.2.0-beta.1 应小于正式版 1.2.0")
+        try expectEqual(VersionCompare.compare("1.2.0", "1.2.0-beta.1"), .orderedDescending, "正式版 1.2.0 应大于 1.2.0-beta.1")
+        try expectEqual(VersionCompare.compare("1.2.0-beta.1", "1.2.0-rc.1"), .orderedAscending, "1.2.0-beta.1 应小于 1.2.0-rc.1")
+        try expectEqual(VersionCompare.compare("1.2.0-rc.1", "1.2.0-beta.1"), .orderedDescending, "1.2.0-rc.1 应大于 1.2.0-beta.1")
+        try expectEqual(VersionCompare.compare("1.2.0-alpha", "1.2.0-alpha.1"), .orderedAscending, "更短预发布标识应小于更长同前缀标识")
+        try expectEqual(VersionCompare.compare("1.2.0-beta.2", "1.2.0-beta.11"), .orderedAscending, "数字预发布段应按数值比较 (2 < 11)")
+        try expectEqual(VersionCompare.compare("1.2.0-1", "1.2.0-alpha"), .orderedAscending, "数字预发布标识应小于非数字标识")
+        try expectEqual(VersionCompare.compare("v1.2.0-beta.1+build.42", "1.2.0-beta.1+other"), .orderedSame, "带 v 前缀与 +build 元数据的相同预发布版应相等")
+        try expectEqual(VersionCompare.compare("1.2.0+20260101", "1.2.0"), .orderedSame, "仅构建元数据不同时版本号应相等")
+    }
+
+    // MARK: - 52. L10n.canonicalBuiltinName 恢复内置键与可移植 ~/ 默认目录
+
+    private static func testCanonicalBuiltinNamesAndTildeDefaults() throws {
+        // 52a. canonicalBuiltinName：空白、原中文键、或默认英文（忽略大小写与首尾空白）均恢复 canonicalKey
+        try expectEqual(
+            L10n.canonicalBuiltinName(edited: "Compress to ZIP", canonicalKey: "压缩为 ZIP", defaultEnglish: "Compress to ZIP"),
+            "压缩为 ZIP",
+            "编辑为默认英文名时应恢复内置中文键"
+        )
+        try expectEqual(
+            L10n.canonicalBuiltinName(edited: "  compress to zip  ", canonicalKey: "压缩为 ZIP", defaultEnglish: "Compress to ZIP"),
+            "压缩为 ZIP",
+            "忽略大小写与空白的默认英文名也应恢复内置键"
+        )
+        try expectEqual(
+            L10n.canonicalBuiltinName(edited: "   ", canonicalKey: "压缩为 ZIP", defaultEnglish: "Compress to ZIP"),
+            "压缩为 ZIP",
+            "空白编辑应恢复内置键"
+        )
+        try expectEqual(
+            L10n.canonicalBuiltinName(edited: "压缩为 ZIP", canonicalKey: "压缩为 ZIP", defaultEnglish: "Compress to ZIP"),
+            "压缩为 ZIP",
+            "原内置键应原样保留"
+        )
+        try expectEqual(
+            L10n.canonicalBuiltinName(edited: "  My Custom ZIP  ", canonicalKey: "压缩为 ZIP", defaultEnglish: "Compress to ZIP"),
+            "My Custom ZIP",
+            "自定义名称应去空白并保留"
+        )
+
+        // 各域辅助函数校验（Toolbox / NewFile / FolderIcon / CommonDir）
+        let newFolderDesc = ToolboxCatalog.descriptor(for: "newFolderByName")!
+        try expectEqual(
+            L10n.canonicalToolboxName(edited: "New Folder per File", descriptor: newFolderDesc),
+            newFolderDesc.name,
+            "工具箱编辑为默认英文名时应恢复内置 canonicalKey"
+        )
+        try expectEqual(
+            L10n.canonicalToolboxName(edited: "", descriptor: newFolderDesc),
+            newFolderDesc.name,
+            "工具箱清空编辑时应恢复内置 canonicalKey"
+        )
+        let txtType = NewFileType(name: "My Notes", ext: "txt")
+        try expectEqual(
+            L10n.canonicalNewFileName(edited: "Plain Text (.txt)", type: txtType),
+            "文本文件 (.txt)",
+            "内置扩展名类型恢复为英文默认名时应还原 canonicalKey"
+        )
+        try expectEqual(
+            L10n.canonicalNewFileName(edited: "", type: txtType),
+            "文本文件 (.txt)",
+            "内置扩展名类型清空名称时应还原 canonicalKey"
+        )
+        let codeIcon = FolderIconItem(key: "code", name: "自定义代码", imagePath: "builtin:code")
+        try expectEqual(
+            L10n.canonicalFolderIconName(edited: "Code", item: codeIcon),
+            "代码",
+            "内置文件夹图标恢复为默认英文名应还原 canonicalKey"
+        )
+        let desktopDir = CommonDir(name: "My Desk", path: "~/Desktop")
+        try expectEqual(
+            L10n.canonicalCommonDirName(edited: "Desktop", dir: desktopDir),
+            "桌面",
+            "~/Desktop 恢复为 Desktop 应还原 canonicalKey"
+        )
+
+        // 52b. 默认 commonDirs 与 defaultSendToDirs() 必须使用可移植的 ~/ 主目录相对路径
+        let expectedPaths = ["~/Desktop", "~/Downloads", "~/Documents"]
+        let fresh = RightyConfig.default
+        try expectEqual(fresh.commonDirs.map(\.path), expectedPaths, "默认 commonDirs 应使用可移植 ~/ 路径")
+        try expectEqual(RightyConfig.defaultSendToDirs().map(\.path), expectedPaths, "defaultSendToDirs() 应使用可移植 ~/ 路径")
+        try expectEqual(fresh.copyToDirs.map(\.path), expectedPaths, "默认 copyToDirs 应使用可移植 ~/ 路径")
+        try expectEqual(fresh.moveToDirs.map(\.path), expectedPaths, "默认 moveToDirs 应使用可移植 ~/ 路径")
+        for dir in fresh.commonDirs {
+            try expect(!dir.path.hasPrefix("/Users/"), "默认目录不得硬编码本机 /Users/ 绝对路径: \(dir.path)")
+            try expect(MenuModelBuilder.expandTildePath(dir.path).hasPrefix(ConfigStore.realHomeDirectory + "/"), "默认 ~/ 路径应正确展开到当前真实主目录")
+        }
+        try expectEqual(
+            fresh.commonDirs.map { L10n.commonDirName(for: $0, lang: .en) },
+            ["Desktop", "Downloads", "Documents"],
+            "~/ 路径默认常用目录在英文界面下应正确本地化"
+        )
+    }
+
+    // MARK: - 53. ConfigStore.drainCommands 60 秒过期丢弃与 PendingCommand.targetState 透传
+
+    private static func testConfigStoreDrainCommandsExpirationAndTargetState() throws {
+        let fm = FileManager.default
+        let tempCmdDir = fm.temporaryDirectory.appendingPathComponent("righty-cmd-queue-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tempCmdDir) }
+
+        // 53a. PendingCommand.targetState 编解码及旧版 JSON 兼容
+        let legacyJSON = Data(#"{"action":"toolbox","toolboxKey":"toggleLock","createdAt":1700000000}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(PendingCommand.self, from: legacyJSON)
+        try expectEqual(decodedLegacy.targetState, nil, "旧版不含 targetState 字段的命令应解码为 nil")
+
+        let now = Date().timeIntervalSince1970
+        try expectEqual(ConfigStore.commandExpirationSeconds, 60, "命令过期阈值应为 60 秒")
+
+        // 53b. 超过 60s 的陈旧命令自动丢弃并清理文件；新鲜命令按时间顺序返回且保留 targetState
+        let expiredOld = PendingCommand(
+            action: .toolbox,
+            toolboxKey: "toggleLock",
+            targetState: true,
+            selectedPaths: ["/tmp/expired1.txt"],
+            targetedPath: "/tmp",
+            isContainer: false,
+            createdAt: now - 120
+        )
+        let expiredEdge = PendingCommand(
+            action: .toolbox,
+            toolboxKey: "toggleFileExtension",
+            targetState: false,
+            selectedPaths: ["/tmp/expired2.txt"],
+            targetedPath: "/tmp",
+            isContainer: false,
+            createdAt: now - 65
+        )
+        let freshLockTrue = PendingCommand(
+            action: .toolbox,
+            toolboxKey: "toggleLock",
+            targetState: true,
+            selectedPaths: ["/tmp/a.txt"],
+            targetedPath: "/tmp",
+            isContainer: false,
+            createdAt: now - 5
+        )
+        let freshExtFalse = PendingCommand(
+            action: .toolbox,
+            toolboxKey: "toggleFileExtension",
+            targetState: false,
+            selectedPaths: ["/tmp/b.txt"],
+            targetedPath: "/tmp",
+            isContainer: false,
+            createdAt: now - 1
+        )
+        let freshNilState = PendingCommand(
+            action: .toolbox,
+            toolboxKey: "copyPath",
+            targetState: nil,
+            selectedPaths: ["/tmp/c.txt"],
+            targetedPath: "/tmp",
+            isContainer: false,
+            createdAt: now
+        )
+
+        for cmd in [expiredOld, expiredEdge, freshLockTrue, freshExtFalse, freshNilState] {
+            try expect(ConfigStore.enqueue(cmd, in: tempCmdDir), "enqueue 应成功写入隔离队列目录")
+        }
+
+        let drained = ConfigStore.drainCommands(in: tempCmdDir)
+        try expectEqual(drained.count, 3, "超过 60s 的 2 条陈旧命令应被丢弃，仅保留 3 条新鲜命令")
+        try expectEqual(drained[0].toolboxKey, "toggleLock", "第 1 条新鲜命令应按时间戳排序")
+        try expectEqual(drained[0].targetState, true, "drainCommands 应完整保留 targetState == true")
+        try expectEqual(drained[0].selectedPaths, ["/tmp/a.txt"], "drainCommands 应保留 selectedPaths")
+        try expectEqual(drained[1].toolboxKey, "toggleFileExtension", "第 2 条新鲜命令应按时间戳排序")
+        try expectEqual(drained[1].targetState, false, "drainCommands 应完整保留 targetState == false")
+        try expectEqual(drained[2].toolboxKey, "copyPath", "第 3 条新鲜命令应按时间戳排序")
+        try expectEqual(drained[2].targetState, nil, "drainCommands 应完整保留 targetState == nil")
+
+        let remainingAfterDrain = (try? fm.contentsOfDirectory(atPath: tempCmdDir.path)) ?? []
+        try expect(remainingAfterDrain.isEmpty, "过期与已消费命令文件均应被清理，剩余=\(remainingAfterDrain)")
+        try expect(ConfigStore.drainCommands(in: tempCmdDir).isEmpty, "二次 drainCommands 应为空")
+
+        // 53c. 自定义 maxAge 边界与损坏 JSON 容错
+        let midAgeCmd = PendingCommand(
+            action: .toolbox,
+            toolboxKey: "toggleLock",
+            targetState: false,
+            createdAt: now - 25
+        )
+        try expect(ConfigStore.enqueue(midAgeCmd, in: tempCmdDir), "enqueue 25s 前命令应成功")
+        try expect(ConfigStore.drainCommands(maxAge: 10, in: tempCmdDir).isEmpty, "maxAge=10s 时 25s 前的命令应被丢弃")
+        try expect(((try? fm.contentsOfDirectory(atPath: tempCmdDir.path)) ?? []).isEmpty, "自定义 maxAge 丢弃后应删除队列文件")
+
+        try expect(ConfigStore.enqueue(midAgeCmd, in: tempCmdDir), "再次 enqueue 25s 前命令应成功")
+        let keptDefault = ConfigStore.drainCommands(in: tempCmdDir)
+        try expectEqual(keptDefault.count, 1, "默认 maxAge=60s 时 25s 前的命令应保留")
+        try expectEqual(keptDefault.first?.targetState, false, "保留命令应 intact targetState == false")
+
+        // 损坏的 JSON 文件不应阻塞后续有效命令
+        try Data("{broken json".utf8).write(to: tempCmdDir.appendingPathComponent("000000.000000-corrupt.json"))
+        try expect(ConfigStore.enqueue(freshLockTrue, in: tempCmdDir), "enqueue 有效命令应成功")
+        let afterCorrupt = ConfigStore.drainCommands(in: tempCmdDir)
+        try expectEqual(afterCorrupt.count, 1, "损坏的队列文件应被跳过，不影响有效命令消费")
+        try expectEqual(afterCorrupt.first?.targetState, true, "有效命令的 targetState 应正常返回")
+        try expect(((try? fm.contentsOfDirectory(atPath: tempCmdDir.path)) ?? []).isEmpty, "损坏队列文件消费后也应删除")
     }
 }

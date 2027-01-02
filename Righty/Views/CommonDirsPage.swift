@@ -28,6 +28,27 @@ struct CommonDirsPage: View {
                 }
             }
 
+            if !model.config.showCommonDirectoryMenu {
+                HStack(spacing: 10) {
+                    StatusPill(text: L10n.t("菜单已停用", "Menu Disabled", lang: lang), tint: UI.orange, dot: true)
+                    Text(L10n.t(
+                        "「常用目录」菜单当前在访达右键中隐藏，开启右上角开关后即恢复显示。",
+                        "\"Favorite Folders\" is currently hidden in Finder. Turn on Enabled above to show it.",
+                        lang: lang
+                    ))
+                        .font(.system(size: 12))
+                        .foregroundStyle(UI.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .liquidGlassCard(cornerRadius: 11)
+                .padding(.horizontal, 26)
+                .padding(.bottom, 12)
+            }
+
             Group {
                 if model.config.commonDirs.isEmpty {
                     VStack(spacing: 12) {
@@ -79,6 +100,7 @@ struct CommonDirsPage: View {
                     }
                 }
             }
+            .opacity(model.config.showCommonDirectoryMenu ? 1.0 : 0.55)
             .liquidGlassCard(cornerRadius: 14)
             .padding(.horizontal, 26)
             .padding(.bottom, 22)
@@ -114,9 +136,10 @@ struct DirectoryGlassRow: View {
                     placeholder: L10n.t("显示名称", "Display Name", lang: model.config.language),
                     text: Binding(
                         get: { L10n.commonDirName(for: dir, lang: model.config.language) },
-                        set: { dir.name = $0 }
+                        set: { dir.name = L10n.canonicalCommonDirName(edited: $0, dir: dir) }
                     ),
-                    font: .system(size: 13.5, weight: .semibold)
+                    font: .system(size: 13.5, weight: .semibold),
+                    allowEmpty: true
                 )
                 EditableGlassTextField(
                     placeholder: L10n.t("目录路径", "Folder Path", lang: model.config.language),
@@ -124,10 +147,14 @@ struct DirectoryGlassRow: View {
                     font: .system(size: 11.5, design: .monospaced),
                     color: exists ? UI.secondary : UI.orange,
                     sanitize: { raw in
-                        let expanded = MenuModelBuilder.expandTildePath(raw)
+                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let expanded = MenuModelBuilder.expandTildePath(trimmed)
                         UIAssetCache.shared.evictFileExists(forPath: expanded)
                         DispatchQueue.main.async {
                             model.assetRefreshToken &+= 1
+                        }
+                        if trimmed == "~" || trimmed.hasPrefix("~/") {
+                            return trimmed
                         }
                         return expanded
                     }

@@ -108,6 +108,40 @@ echo "==> 生成 $ZIP_NAME"
 echo "==> 生成 $DMG_NAME"
 ditto --norsrc "$CLEAN_APP" "$DMG_STAGE/Righty.app"
 ln -s /Applications "$DMG_STAGE/Applications"
+cat <<'EOF' > "$DMG_STAGE/Install-Guide.txt"
+Righty (小右键) — Installation Guide / 安装说明
+================================================
+
+[English]
+1. Drag "Righty.app" into the "Applications" folder.
+2. Open-source builds use ad-hoc signing (not Apple-notarized). If macOS says
+   "Righty is damaged and can't be opened" or cannot verify the developer,
+   open Terminal and run once:
+
+       xattr -cr /Applications/Righty.app
+
+   (On macOS 15 Sequoia, right-click -> Open no longer bypasses Gatekeeper.)
+3. Open Righty.app. If the Finder menu does not appear immediately, click
+   "Restart Finder" in Righty or check:
+   - macOS 15+: System Settings -> General -> Login Items & Extensions -> Finder Extensions
+   - macOS 14 : System Settings -> Privacy & Security -> Extensions -> Added Extensions
+4. Optional CLI engines (requires Homebrew) for 7z/RAR/xz and WebP:
+       brew install sevenzip webp
+
+[简体中文]
+1. 将「Righty.app」（中文系统显示为「小右键」）拖入「Applications（应用程序）」文件夹。
+2. 开源版使用本地 ad-hoc 签名（未经 Apple 公证）。如首次打开提示「已损坏」或
+   无法验证开发者，请在终端执行一次以下命令解除隔离属性：
+
+       xattr -cr /Applications/Righty.app
+
+   （注：macOS 15 Sequoia 已取消右键「打开」绕过 Gatekeeper，请直接使用上方命令。）
+3. 打开小右键。若访达右键尚未刷新，请点击应用内的「重启访达」，或前往系统设置确认开关：
+   - macOS 15+：系统设置 → 通用 → 登录项与扩展 → 访达扩展
+   - macOS 14 ：系统设置 → 隐私与安全性 → 扩展 → 已添加的扩展
+4. 可选命令行引擎（需先安装 Homebrew），用于 7z / RAR / xz 与 WebP 转换：
+       brew install sevenzip webp
+EOF
 hdiutil create \
     -volname "Righty ${VERSION}" \
     -srcfolder "$DMG_STAGE" \

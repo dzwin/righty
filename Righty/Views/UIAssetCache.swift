@@ -8,16 +8,26 @@ import UniformTypeIdentifiers
 final class UIAssetCache {
     static let shared = UIAssetCache()
 
+    private final class TimedBoolEntry: NSObject {
+        let value: Bool
+        let timestamp: TimeInterval
+        init(value: Bool, timestamp: TimeInterval) {
+            self.value = value
+            self.timestamp = timestamp
+        }
+    }
+
     private let lock = NSLock()
-    private var appURLCache: [String: URL?] = [:]
+    private let dynamicCacheTTL: TimeInterval = 30
+    private var appURLCache: [String: (url: URL?, ts: TimeInterval)] = [:]
     private let fileIconCache = NSCache<NSString, NSImage>()
     private let extIconCache = NSCache<NSString, NSImage>()
     private let rowIconCache = NSCache<NSString, NSImage>()
     private let folderPreviewCache = NSCache<NSString, NSImage>()
     private let namedUIIconCache = NSCache<NSString, NSImage>()
-    private let fileExistsCache = NSCache<NSString, NSNumber>()
-    private var cachedHas7z: Bool?
-    private var cachedHasCWEBP: Bool?
+    private let fileExistsCache = NSCache<NSString, TimedBoolEntry>()
+    private var cachedHas7z: (value: Bool, ts: TimeInterval)?
+    private var cachedHasCWEBP: (value: Bool, ts: TimeInterval)?
 
     private init() {
         fileIconCache.countLimit = 256
@@ -37,6 +47,10 @@ final class UIAssetCache {
         lock.unlock()
         fileExistsCache.removeAllObjects()
         fileIconCache.removeAllObjects()
+    }
+
+    func clearDynamicCaches() {
+        invalidateDynamicStatus()
     }
 
     func evictFolderIconPreview(for imagePath: String) {
@@ -92,44 +106,47 @@ final class UIAssetCache {
     }
 
     func has7zTool() -> Bool {
+        let now = Date().timeIntervalSinceReferenceDate
         lock.lock()
-        if let v = cachedHas7z {
+        if let entry = cachedHas7z, now - entry.ts < dynamicCacheTTL {
             lock.unlock()
-            return v
+            return entry.value
         }
         lock.unlock()
         let v = AppModel.find7zTool() != nil
         lock.lock()
-        cachedHas7z = v
+        cachedHas7z = (v, now)
         lock.unlock()
         return v
     }
 
     func hasCWEBPTool() -> Bool {
+        let now = Date().timeIntervalSinceReferenceDate
         lock.lock()
-        if let v = cachedHasCWEBP {
+        if let entry = cachedHasCWEBP, now - entry.ts < dynamicCacheTTL {
             lock.unlock()
-            return v
+            return entry.value
         }
         lock.unlock()
         let v = AppModel.findCWEBPTool() != nil
         lock.lock()
-        cachedHasCWEBP = v
+        cachedHasCWEBP = (v, now)
         lock.unlock()
         return v
     }
 
     func appURL(for descriptor: ToolboxDescriptor) -> URL? {
+        let now = Date().timeIntervalSinceReferenceDate
         lock.lock()
-        if let cached = appURLCache[descriptor.key] {
+        if let cached = appURLCache[descriptor.key], now - cached.ts < dynamicCacheTTL {
             lock.unlock()
-            return cached
+            return cached.url
         }
         lock.unlock()
 
         let resolved = ToolboxCatalog.appURL(for: descriptor)
         lock.lock()
-        appURLCache[descriptor.key] = resolved
+        appURLCache[descriptor.key] = (resolved, now)
         lock.unlock()
         return resolved
     }
@@ -137,12 +154,13 @@ final class UIAssetCache {
     func fileExists(atPath path: String) -> Bool {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
+        let now = Date().timeIntervalSinceReferenceDate
         let key = trimmed as NSString
-        if let cached = fileExistsCache.object(forKey: key) {
-            return cached.boolValue
+        if let cached = fileExistsCache.object(forKey: key), now - cached.timestamp < dynamicCacheTTL {
+            return cached.value
         }
         let exists = FileManager.default.fileExists(atPath: trimmed)
-        fileExistsCache.setObject(NSNumber(value: exists), forKey: key)
+        fileExistsCache.setObject(TimedBoolEntry(value: exists, timestamp: now), forKey: key)
         return exists
     }
 

@@ -20,20 +20,20 @@ enum UI {
         dark: NSColor(srgbRed: 0.05, green: 0.54, blue: 0.86, alpha: 1)
     )
     static let link = dynamic(
-        light: NSColor(srgbRed: 0.02, green: 0.42, blue: 0.92, alpha: 1),
+        light: NSColor(srgbRed: 0.01, green: 0.37, blue: 0.84, alpha: 1),
         dark: NSColor(srgbRed: 0.34, green: 0.72, blue: 1.00, alpha: 1)
     )
 
     static let green = dynamic(
-        light: NSColor(srgbRed: 0.08, green: 0.60, blue: 0.30, alpha: 1),
+        light: NSColor(srgbRed: 0.03, green: 0.42, blue: 0.19, alpha: 1),
         dark: NSColor(srgbRed: 0.24, green: 0.84, blue: 0.48, alpha: 1)
     )
     static let orange = dynamic(
-        light: NSColor(srgbRed: 0.84, green: 0.45, blue: 0.04, alpha: 1),
+        light: NSColor(srgbRed: 0.59, green: 0.28, blue: 0.00, alpha: 1),
         dark: NSColor(srgbRed: 1.00, green: 0.68, blue: 0.24, alpha: 1)
     )
     static let red = dynamic(
-        light: NSColor(srgbRed: 0.84, green: 0.16, blue: 0.18, alpha: 1),
+        light: NSColor(srgbRed: 0.72, green: 0.10, blue: 0.12, alpha: 1),
         dark: NSColor(srgbRed: 1.00, green: 0.40, blue: 0.40, alpha: 1)
     )
 
@@ -43,12 +43,12 @@ enum UI {
         dark: NSColor(srgbRed: 0.96, green: 0.97, blue: 0.99, alpha: 0.96)
     )
     static let secondary = dynamic(
-        light: NSColor(srgbRed: 0.22, green: 0.25, blue: 0.32, alpha: 0.84),
+        light: NSColor(srgbRed: 0.20, green: 0.23, blue: 0.30, alpha: 0.88),
         dark: NSColor(srgbRed: 0.80, green: 0.84, blue: 0.90, alpha: 0.78)
     )
     static let tertiary = dynamic(
-        light: NSColor(srgbRed: 0.30, green: 0.34, blue: 0.42, alpha: 0.74),
-        dark: NSColor(srgbRed: 0.68, green: 0.72, blue: 0.80, alpha: 0.72)
+        light: NSColor(srgbRed: 0.24, green: 0.28, blue: 0.36, alpha: 0.84),
+        dark: NSColor(srgbRed: 0.68, green: 0.72, blue: 0.80, alpha: 0.74)
     )
 
     // 分栏画布与卡片表面色（全窗不透明零兜底割裂，冰蓝/炭蓝层次展现液态玻璃通透感）

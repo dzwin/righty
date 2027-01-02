@@ -199,9 +199,18 @@ struct NewFilesPage: View {
             .padding(.bottom, 22)
         }
         .sheet(isPresented: $showingAddSheet) {
-            AddFileTypeSheet(lang: lang) { name, ext, templatePath in
-                scrollToID = model.addFileType(name: name, ext: ext, templatePath: templatePath)
-            }
+            AddFileTypeSheet(
+                lang: lang,
+                onAdd: { name, ext, templatePath in
+                    scrollToID = model.addFileType(name: name, ext: ext, templatePath: templatePath)
+                },
+                onEnableExisting: { existingID in
+                    if let idx = model.config.newFileTypes.firstIndex(where: { $0.id == existingID }) {
+                        model.config.newFileTypes[idx].enabled = true
+                    }
+                    scrollToID = existingID
+                }
+            )
         }
     }
 }
@@ -211,6 +220,7 @@ private struct AddFileTypeSheet: View {
     @Environment(\.dismiss) private var dismiss
     let lang: AppLanguage
     let onAdd: (String, String, String?) -> Void
+    let onEnableExisting: (UUID) -> Void
 
     @State private var extInput: String = ""
     @State private var nameInput: String = ""
@@ -220,6 +230,22 @@ private struct AddFileTypeSheet: View {
 
     private var cleanExt: String {
         NewFileType.normalizeExt(extInput)
+    }
+
+    private var duplicateExisting: NewFileType? {
+        guard !cleanExt.isEmpty else { return nil }
+        return model.config.newFileTypes.first {
+            $0.normalizedExt.caseInsensitiveCompare(cleanExt) == .orderedSame
+        }
+    }
+
+    private var blocksDuplicateAdd: Bool {
+        guard let existing = duplicateExisting else { return false }
+        let hasDistinctCustomTemplate: Bool = {
+            guard let path = templatePath, !path.isEmpty, !path.hasPrefix("builtin:") else { return false }
+            return path != existing.templatePath
+        }()
+        return !hasDistinctCustomTemplate
     }
 
     private var suggestedName: String {
@@ -275,7 +301,35 @@ private struct AddFileTypeSheet: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(UI.glassInputFill))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(UI.glassStrokeBottom, lineWidth: 0.8))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(duplicateExisting != nil ? UI.orange.opacity(0.75) : UI.glassStrokeBottom, lineWidth: 0.8))
+
+                    if let existing = duplicateExisting {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(UI.orange)
+                            Text(existing.enabled
+                                 ? L10n.t("列表中已存在「\(L10n.newFileName(for: existing, lang: lang))」", "\"\(L10n.newFileName(for: existing, lang: lang))\" already exists", lang: lang)
+                                 : L10n.t("「\(L10n.newFileName(for: existing, lang: lang))」已在列表中（未启用）", "\"\(L10n.newFileName(for: existing, lang: lang))\" already exists (disabled)", lang: lang))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(UI.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 6)
+                            GlassButton(
+                                title: existing.enabled
+                                    ? L10n.t("定位", "Locate", lang: lang)
+                                    : L10n.t("启用已有项", "Enable Existing", lang: lang),
+                                role: existing.enabled ? .normal : .primary
+                            ) {
+                                onEnableExisting(existing.id)
+                                dismiss()
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(UI.orange.opacity(0.11)))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(UI.orange.opacity(0.28), lineWidth: 0.7))
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 5) {
@@ -365,7 +419,7 @@ private struct AddFileTypeSheet: View {
                     title: L10n.t("添加", "Add", lang: lang),
                     systemImage: "plus",
                     role: .primary,
-                    disabled: cleanExt.isEmpty
+                    disabled: cleanExt.isEmpty || blocksDuplicateAdd
                 ) {
                     onAdd(effectiveName, cleanExt, templatePath)
                     dismiss()
@@ -400,7 +454,7 @@ private struct NewFileGlassRow: View {
         HStack(spacing: 12) {
             DragHandle()
 
-            GlassMiniToggle(isOn: $type.enabled)
+            GlassMiniToggle(isOn: $type.enabled, accessibilityLabel: displayName, lang: lang)
 
             Image(nsImage: icon)
                 .resizable()
@@ -411,30 +465,40 @@ private struct NewFileGlassRow: View {
                 placeholder: L10n.t("显示名称", "Display Name", lang: lang),
                 text: Binding(
                     get: { displayName },
-                    set: { type.name = $0 }
-                )
+                    set: { type.name = L10n.canonicalNewFileName(edited: $0, type: type) }
+                ),
+                allowEmpty: true
             )
                 .opacity(type.enabled ? 1.0 : 0.65)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            // 后缀胶囊（自动去除前导 '.' 与非法路径字符）
-            HStack(spacing: 2) {
+            // 后缀胶囊（自动去除前导 '.' 与非法路径字符，并同步内置空白模板）
+            HStack(spacing: 0) {
                 Text(".")
                     .font(.system(size: 12, weight: .bold, design: .monospaced))
                     .foregroundStyle(UI.tertiary)
                 EditableGlassTextField(
                     placeholder: "ext",
-                    text: $type.ext,
+                    text: Binding(
+                        get: { type.ext },
+                        set: { newRaw in
+                            let normalized = NewFileType.normalizeExt(newRaw)
+                            guard !normalized.isEmpty else { return }
+                            type.ext = normalized
+                            if let builtin = NewFileType.builtinTemplatePath(forExt: normalized) {
+                                if type.templatePath == nil || type.templatePath?.hasPrefix("builtin:") == true {
+                                    type.templatePath = builtin
+                                }
+                            } else if type.templatePath?.hasPrefix("builtin:") == true {
+                                type.templatePath = nil
+                            }
+                        }
+                    ),
                     font: .system(size: 12, weight: .semibold, design: .monospaced),
                     color: UI.link,
                     width: 68,
                     sanitize: { raw in
                         NewFileType.normalizeExt(raw)
-                            .replacingOccurrences(of: "/", with: "")
-                            .replacingOccurrences(of: ":", with: "")
-                            .replacingOccurrences(of: "\0", with: "")
-                            .components(separatedBy: .whitespacesAndNewlines)
-                            .joined()
                     }
                 )
             }

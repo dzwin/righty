@@ -63,9 +63,32 @@ enum QRCodeGenerator {
 
 final class QRCodeState: ObservableObject {
     @Published var language: AppLanguage
+    private var renderWorkItem: DispatchWorkItem?
+    private var renderGeneration = 0
 
     init(language: AppLanguage) {
         self.language = language
+    }
+
+    func scheduleRender(text: String, completion: @escaping (NSImage?) -> Void) {
+        renderWorkItem?.cancel()
+        renderGeneration &+= 1
+        let expectedGen = renderGeneration
+        let work = DispatchWorkItem { [weak self] in
+            let image = QRCodeGenerator.makeImage(from: text, dimension: 512)
+            DispatchQueue.main.async {
+                guard let self, self.renderGeneration == expectedGen else { return }
+                completion(image)
+            }
+        }
+        renderWorkItem = work
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.08, execute: work)
+    }
+
+    func cancelPendingRender() {
+        renderWorkItem?.cancel()
+        renderWorkItem = nil
+        renderGeneration &+= 1
     }
 }
 
@@ -89,12 +112,20 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
         windowController?.window?.title = L10n.t("转换成二维码", "Generate QR Code", lang: lang)
     }
 
-    func show(initialText: String, alternateContent: String?, title: String, appearance: AppAppearance? = nil, language: AppLanguage = .system) {
+    func show(
+        initialText: String,
+        alternateContent: String?,
+        title: String,
+        fallbackHint: String? = nil,
+        appearance: AppAppearance? = nil,
+        language: AppLanguage = .system
+    ) {
         DispatchQueue.main.async {
             if let appearance {
                 self.currentAppearance = appearance
             }
             self.currentLanguage = language
+            self.activeState?.cancelPendingRender()
             // 关闭并释放上一次打开的二维码窗口，避免窗口堆叠与长期内存残留
             if let old = self.windowController {
                 old.window?.delegate = nil
@@ -108,7 +139,8 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
                 state: state,
                 initialText: initialText,
                 alternateContent: alternateContent,
-                subtitle: title
+                subtitle: title,
+                fallbackHint: fallbackHint
             )
             let hosting = NSHostingController(rootView: rootView)
             let window = NSWindow(contentViewController: hosting)
@@ -118,7 +150,8 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
             window.isOpaque = true
             window.backgroundColor = .windowBackgroundColor
             window.appearance = RightyAppDelegate.nsAppearance(for: self.currentAppearance)
-            window.setContentSize(NSSize(width: 420, height: 536))
+            let windowHeight: CGFloat = (fallbackHint?.isEmpty == false) ? 566 : 536
+            window.setContentSize(NSSize(width: 420, height: windowHeight))
             window.center()
             window.isReleasedWhenClosed = false
             window.delegate = self
@@ -134,6 +167,7 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         if let closed = notification.object as? NSWindow, closed === windowController?.window {
+            activeState?.cancelPendingRender()
             activeState = nil
             closed.delegate = nil
             windowController = nil
@@ -144,26 +178,30 @@ final class QRCodeWindowPresenter: NSObject, NSWindowDelegate {
 private struct QRCodeSheetView: View {
     @ObservedObject var state: QRCodeState
     @State private var text: String
+    @State private var pathDraft: String
+    @State private var contentDraft: String
     @State private var qrImage: NSImage?
     @State private var useFileContent: Bool = false
     @State private var statusHint: String = ""
     @State private var statusIsError: Bool = false
-    let pathText: String
     let alternateContent: String?
     let subtitle: String
+    let fallbackHint: String?
 
     private var lang: AppLanguage { state.language }
 
-    init(state: QRCodeState, initialText: String, alternateContent: String?, subtitle: String) {
+    init(state: QRCodeState, initialText: String, alternateContent: String?, subtitle: String, fallbackHint: String?) {
         self.state = state
         let preferContent = (alternateContent?.isEmpty == false)
         let defaultText = preferContent ? (alternateContent ?? initialText) : initialText
         self._text = State(initialValue: defaultText)
+        self._pathDraft = State(initialValue: initialText)
+        self._contentDraft = State(initialValue: alternateContent ?? "")
         self._qrImage = State(initialValue: QRCodeGenerator.makeImage(from: defaultText, dimension: 512))
         self._useFileContent = State(initialValue: preferContent)
-        self.pathText = initialText
         self.alternateContent = alternateContent
         self.subtitle = subtitle
+        self.fallbackHint = fallbackHint
     }
 
     private var utf8ByteCount: Int {
@@ -203,8 +241,26 @@ private struct QRCodeSheetView: View {
                         }
                     )
                     .onChange(of: useFileContent) { _, useContent in
-                        text = useContent ? alternateContent : pathText
+                        // 切换来源模式时分别保留两边的草稿编辑内容
+                        text = useContent ? contentDraft : pathDraft
                     }
+                } else if let fallbackHint, !fallbackHint.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(UI.orange)
+                        Text(fallbackHint)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(UI.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(UI.orange.opacity(0.10))
+                    )
                 }
 
                 ZStack {
@@ -304,12 +360,24 @@ private struct QRCodeSheetView: View {
             .padding(.top, 34)
             .padding(.bottom, 20)
         }
-        .frame(width: 420, height: 536)
+        .frame(width: 420, height: (fallbackHint?.isEmpty == false) ? 566 : 536)
         .background(OverlayScrollbarsConfigurator(trigger: 0))
         .onChange(of: text) { _, newValue in
-            qrImage = QRCodeGenerator.makeImage(from: newValue, dimension: 512)
+            if useFileContent {
+                contentDraft = newValue
+            } else {
+                pathDraft = newValue
+            }
             statusHint = ""
             statusIsError = false
+            if newValue.isEmpty || newValue.utf8.count > QRCodeGenerator.maxRecommendedBytes {
+                state.cancelPendingRender()
+                qrImage = nil
+            } else {
+                state.scheduleRender(text: newValue) { rendered in
+                    qrImage = rendered
+                }
+            }
         }
     }
 
@@ -320,6 +388,7 @@ private struct QRCodeSheetView: View {
         panel.title = L10n.t("保存二维码", "Save QR Code", lang: lang)
         panel.nameFieldStringValue = "qrcode.png"
         panel.allowedContentTypes = [.png]
+        NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try png.write(to: url, options: .atomic)
@@ -328,6 +397,13 @@ private struct QRCodeSheetView: View {
         } catch {
             statusIsError = true
             statusHint = L10n.t("保存失败", "Save Failed", lang: lang)
+            let alert = NSAlert()
+            RightyAppDelegate.applyAppearance(QRCodeWindowPresenter.shared.currentAppearanceMode, to: alert)
+            alert.alertStyle = .warning
+            alert.messageText = L10n.t("保存二维码失败", "Failed to Save QR Code", lang: lang)
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: L10n.t("好", "OK", lang: lang))
+            alert.runModal()
         }
     }
 }

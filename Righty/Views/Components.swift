@@ -292,6 +292,7 @@ struct EditableGlassTextField: View {
     @FocusState private var focused: Bool
 
     private func beginEditing() {
+        NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
         draft = text
         isEditing = true
         DispatchQueue.main.async {
@@ -303,7 +304,7 @@ struct EditableGlassTextField: View {
         guard isEditing else { return }
         let raw = sanitize?(draft) ?? draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if allowEmpty || !raw.isEmpty {
-            if raw != text {
+            if raw != text || allowEmpty && raw.isEmpty {
                 text = raw
             }
         }
@@ -339,25 +340,53 @@ struct EditableGlassTextField: View {
                     .onReceive(NotificationCenter.default.publisher(for: .rightyCommitInlineEdits)) { _ in
                         commitEditing()
                     }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .frame(width: width, alignment: alignment)
             } else {
-                HStack(spacing: 5) {
-                    Text(text.isEmpty ? placeholder : text)
-                        .font(font)
-                        .foregroundStyle(text.isEmpty ? UI.tertiary : color)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if width == nil && isHovering {
-                        Image(systemName: "pencil")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(UI.tertiary)
-                            .transition(.opacity)
+                Button(action: beginEditing) {
+                    Group {
+                        if alignment == .center {
+                            Text(text.isEmpty ? placeholder : text)
+                                .font(font)
+                                .foregroundStyle(text.isEmpty ? UI.tertiary : color)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.horizontal, 14)
+                                .overlay(alignment: .trailing) {
+                                    if width == nil && isHovering {
+                                        Image(systemName: "pencil")
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(UI.tertiary)
+                                            .transition(.opacity)
+                                    }
+                                }
+                        } else {
+                            HStack(spacing: 5) {
+                                Text(text.isEmpty ? placeholder : text)
+                                    .font(font)
+                                    .foregroundStyle(text.isEmpty ? UI.tertiary : color)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                if width == nil && isHovering {
+                                    Image(systemName: "pencil")
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(UI.tertiary)
+                                        .transition(.opacity)
+                                }
+                            }
+                        }
                     }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .frame(width: width, alignment: alignment)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(text.isEmpty ? placeholder : "\(placeholder): \(text)")
             }
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 4)
-        .frame(width: width, alignment: alignment)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(isEditing ? UI.glassInputFill : (isHovering ? UI.glassInputFill.opacity(0.55) : Color.clear))
@@ -369,15 +398,9 @@ struct EditableGlassTextField: View {
                     lineWidth: isEditing ? 1.2 : 0.8
                 )
         )
-        .contentShape(Rectangle())
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) {
                 isHovering = hovering
-            }
-        }
-        .onTapGesture {
-            if !isEditing {
-                beginEditing()
             }
         }
         .onDisappear {
@@ -437,6 +460,11 @@ struct GlassSearchField: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5))
                 .foregroundStyle(UI.text)
+                .onExitCommand {
+                    if !text.isEmpty {
+                        text = ""
+                    }
+                }
             if !text.isEmpty {
                 Button { text = "" } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -444,6 +472,7 @@ struct GlassSearchField: View {
                         .foregroundStyle(UI.tertiary)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Clear")
             }
         }
         .padding(.horizontal, 11)
@@ -609,6 +638,7 @@ struct LiquidGlassSegmentedControl<Option: Identifiable & Hashable>: View {
                             targetIdx = min(max(Int(floor(localX / segmentWidth)), 0), count - 1)
                         }
                         let nextOption = options[targetIdx]
+                        NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
                         withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
                             isDragging = false
                             dragThumbX = nil
@@ -623,6 +653,33 @@ struct LiquidGlassSegmentedControl<Option: Identifiable & Hashable>: View {
             )
         }
         .frame(height: height)
+        .focusable()
+        .onKeyPress(.leftArrow) {
+            guard options.count > 1 else { return .ignored }
+            NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
+            let prevIdx = max(0, selectedIndex - 1)
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+                selection = options[prevIdx]
+            }
+            return .handled
+        }
+        .onKeyPress(.rightArrow) {
+            guard options.count > 1 else { return .ignored }
+            NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
+            let nextIdx = min(options.count - 1, selectedIndex + 1)
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+                selection = options[nextIdx]
+            }
+            return .handled
+        }
+        .accessibilityRepresentation {
+            Picker("", selection: $selection) {
+                ForEach(options) { option in
+                    Text(title(option)).tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
     }
 }
 
@@ -772,6 +829,7 @@ struct LiquidGlassFilterTabBar<Option: Identifiable & Hashable>: View {
                 }
                 .onEnded { value in
                     let target = previewOption ?? nearestOption(at: value.location.x)
+                    NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
                         isDragging = false
                         dragCenterX = nil
@@ -782,6 +840,31 @@ struct LiquidGlassFilterTabBar<Option: Identifiable & Hashable>: View {
                     }
                 }
         )
+        .focusable()
+        .onKeyPress(.leftArrow) {
+            guard let idx = options.firstIndex(of: selection), idx > 0 else { return .ignored }
+            NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                selection = options[idx - 1]
+            }
+            return .handled
+        }
+        .onKeyPress(.rightArrow) {
+            guard let idx = options.firstIndex(of: selection), idx + 1 < options.count else { return .ignored }
+            NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                selection = options[idx + 1]
+            }
+            return .handled
+        }
+        .accessibilityRepresentation {
+            Picker("", selection: $selection) {
+                ForEach(options) { option in
+                    Text("\(title(option)) (\(count(option)))").tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
     }
 }
 
@@ -789,6 +872,8 @@ struct LiquidGlassFilterTabBar<Option: Identifiable & Hashable>: View {
 
 struct GlassMiniToggle: View {
     @Binding var isOn: Bool
+    var accessibilityLabel: String = ""
+    var lang: AppLanguage = .system
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -796,47 +881,49 @@ struct GlassMiniToggle: View {
         let trackH: CGFloat = 17
         let knobSize: CGFloat = 13
 
-        ZStack(alignment: isOn ? .trailing : .leading) {
-            Capsule(style: .continuous)
-                .fill(
-                    isOn
-                        ? LinearGradient(
-                            colors: [UI.accent, UI.accentCyan],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                        : LinearGradient(
-                            colors: colorScheme == .dark
-                                ? [Color.white.opacity(0.18), Color.white.opacity(0.12)]
-                                : [Color.black.opacity(0.16), Color.black.opacity(0.12)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            isOn ? Color.white.opacity(0.28) : UI.glassStrokeBottom.opacity(0.65),
-                            lineWidth: 0.7
-                        )
-                )
-
-            Circle()
-                .fill(Color.white)
-                .frame(width: knobSize, height: knobSize)
-                .padding(.horizontal, 2)
-                .shadow(color: Color.black.opacity(0.22), radius: 1.5, x: 0, y: 0.8)
-        }
-        .frame(width: trackW, height: trackH)
-        .contentShape(Rectangle())
-        .onTapGesture {
+        Button {
+            NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
             withAnimation(.spring(response: 0.22, dampingFraction: 0.80)) {
                 isOn.toggle()
             }
+        } label: {
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule(style: .continuous)
+                    .fill(
+                        isOn
+                            ? LinearGradient(
+                                colors: [UI.accent, UI.accentCyan],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                            : LinearGradient(
+                                colors: colorScheme == .dark
+                                    ? [Color.white.opacity(0.18), Color.white.opacity(0.12)]
+                                    : [Color.black.opacity(0.16), Color.black.opacity(0.12)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                isOn ? Color.white.opacity(0.28) : UI.glassStrokeBottom.opacity(0.65),
+                                lineWidth: 0.7
+                            )
+                    )
+
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: knobSize, height: knobSize)
+                    .padding(.horizontal, 2)
+                    .shadow(color: Color.black.opacity(0.22), radius: 1.5, x: 0, y: 0.8)
+            }
+            .frame(width: trackW, height: trackH)
+            .contentShape(Rectangle())
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityValue(isOn ? "On" : "Off")
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel.isEmpty ? L10n.t("开关", "Toggle", lang: lang) : accessibilityLabel)
+        .accessibilityValue(isOn ? L10n.t("已启用", "On", lang: lang) : L10n.t("已停用", "Off", lang: lang))
     }
 }
 

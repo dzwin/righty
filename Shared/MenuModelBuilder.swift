@@ -99,14 +99,103 @@ enum MenuModelBuilder {
         return trimmed
     }
 
-    // 判断目标是否在外接磁盘上
+    // 判断目标是否在外接磁盘上（内置第二 APFS 分区 volumeIsInternal == true 不视为外接磁盘）
     static func isOnExternalVolume(_ url: URL) -> Bool {
         if let rv = try? url.resourceValues(forKeys: [.volumeIsRootFileSystemKey, .volumeIsInternalKey]) {
             if rv.volumeIsRootFileSystem == true { return false }
+            if rv.volumeIsInternal == true { return false }
             if rv.volumeIsInternal == false { return true }
         }
         let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path
         return resolved.hasPrefix("/Volumes/")
+    }
+
+    // 废纸篓目录检查（~/.Trash 以及外置卷 /.Trashes）
+    static func isTrashPath(_ rawPath: String) -> Bool {
+        guard !rawPath.isEmpty else { return false }
+        let norm = normalizedPath(rawPath).lowercased()
+        let userTrash = normalizedPath(ConfigStore.realHomeDirectory + "/.Trash").lowercased()
+        if norm == userTrash || norm.hasPrefix(userTrash + "/") {
+            return true
+        }
+        if norm == "/.trashes" || norm.hasPrefix("/.trashes/") || norm.contains("/.trashes/") || norm.hasSuffix("/.trashes") {
+            return true
+        }
+        return false
+    }
+
+    static func isInTrash(selectedPaths: [String], targetedPath: String?) -> Bool {
+        if let targetedPath, isTrashPath(targetedPath) {
+            return true
+        }
+        for path in selectedPaths.prefix(8) {
+            if isTrashPath(path) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // 仅当目录真实存在且位于只读卷或当前用户无写权限时返回 false（不存在的合成测试路径默认放行；自动解析符号链接与访达替身指向的实际目录）
+    static func isDirectoryWritable(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        let effectiveURL = resolvedFolderURL(for: url) ?? url
+        let path = effectiveURL.path
+        guard !path.isEmpty else { return false }
+        var st = stat()
+        guard stat(path, &st) == 0 else { return true }
+        if let rv = try? effectiveURL.resourceValues(forKeys: [.volumeIsReadOnlyKey]), rv.volumeIsReadOnly == true {
+            return false
+        }
+        return access(path, W_OK) == 0
+    }
+
+    // 剪贴板粘贴目标检查：禁止粘贴到只读目录或被剪切文件夹自身/子目录内（支持解析目录替身与符号链接）
+    static func canPasteCut(paths cutPaths: [String], into targetDirectory: URL?) -> Bool {
+        guard let targetDirectory, !cutPaths.isEmpty else { return false }
+        let effectiveTarget = resolvedFolderURL(for: targetDirectory) ?? targetDirectory
+        guard isDirectoryWritable(effectiveTarget) else { return false }
+        for raw in cutPaths {
+            if wouldTransferIntoSelf(source: URL(fileURLWithPath: raw), destination: effectiveTarget) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // 右键菜单长文件名中间省略，避免超长文件名把整个右键菜单拉满屏幕
+    static func truncatedMenuDisplayName(_ name: String, maxLength: Int = 28) -> String {
+        guard maxLength >= 8, name.count > maxLength else { return name }
+        let keepHead = (maxLength - 1) / 2
+        let keepTail = maxLength - 1 - keepHead
+        return String(name.prefix(keepHead)) + "…" + String(name.suffix(keepTail))
+    }
+
+    // 在只读卷/无写权限目录中依然可安全执行的只读工具箱动作
+    static let readOnlyAllowedToolboxKeys: Set<String> = [
+        "fileInfo",
+        "shortcutDesktop",
+        "airDrop",
+        "copyName",
+        "copyPath",
+        "addCommonDir",
+        "setAsWallpaper",
+        "printFiles",
+        "generateQRCode",
+        "terminal",
+    ]
+
+    // 破坏性或全局隐藏操作：在菜单中于其上方插入分隔线以防误触
+    static let destructiveToolboxKeys: Set<String> = [
+        "permanentDelete",
+        "hideAll",
+    ]
+
+    static func isAllowedInReadOnlyContext(_ descriptor: ToolboxDescriptor) -> Bool {
+        if descriptor.appBundleID != nil || descriptor.appName != nil {
+            return true
+        }
+        return readOnlyAllowedToolboxKeys.contains(descriptor.key)
     }
 
     // 生成不重名的目标路径，保留 .tar.gz 等复合后缀和 .app/.iconset 等包后缀
@@ -205,17 +294,28 @@ enum MenuModelBuilder {
         return (st.st_flags & UInt32(UF_HIDDEN)) != 0
     }
 
-    // 可打印的普通文件（排除普通文件夹和 .app/.pages 等包目录）
+    // 可打印的普通文件（排除普通文件夹、指向文件夹/包的符号链接、访达替身和 .app/.pages 等包目录；保留指向普通文件的符号链接）
     static func isPrintableFileEntry(_ url: URL) -> Bool {
-        if let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]) {
-            return values.isDirectory != true && values.isPackage != true
+        if isFolderLikeEntry(url) { return false }
+        let isSymlink = isSymbolicLinkEntry(atPath: url.path)
+        if isSymlink {
+            let resolved = url.resolvingSymlinksInPath()
+            if let rv = try? resolved.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]),
+               rv.isDirectory == true || rv.isPackage == true {
+                return false
+            }
+            return true
+        }
+        if let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .isAliasFileKey]) {
+            let isNonSymlinkAlias = (values.isAliasFile == true) && (values.isSymbolicLink != true)
+            return values.isDirectory != true && values.isPackage != true && !isNonSymlinkAlias
         }
         return !url.hasDirectoryPath && !packageDirectoryExtensions.contains(url.pathExtension.lowercased())
     }
 
-    // 带实际扩展名的非目录文件（排除纯点文件如 .env）
+    // 带实际扩展名的非目录文件（排除纯点文件如 .env 以及指向目录的符号链接）
     static func isFileWithExtensionEntry(_ url: URL) -> Bool {
-        guard !ToolboxCatalog.isDirectoryURL(url) else { return false }
+        guard !ToolboxCatalog.isDirectoryURL(url), !isFolderLikeEntry(url) else { return false }
         let name = url.lastPathComponent
         guard !url.pathExtension.isEmpty else { return false }
         return !name.hasPrefix(".") || name.dropFirst().contains(".")
@@ -283,6 +383,28 @@ enum MenuModelBuilder {
         return values.isSymbolicLink != true && values.isDirectory == true && values.isPackage != true
     }
 
+    // 解析普通文件夹、指向普通文件夹的符号链接或访达替身（排除 .app/.pages 等包目录）
+    static func resolvedFolderURL(for url: URL) -> URL? {
+        if isPlainFolderEntry(url) { return url }
+        let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isAliasFileKey])
+        let isSymlink = (values?.isSymbolicLink == true) || isSymbolicLinkEntry(atPath: url.path)
+        if isSymlink {
+            let resolved = url.resolvingSymlinksInPath()
+            guard resolved.path != url.path else { return nil }
+            return isPlainFolderEntry(resolved) ? resolved : nil
+        }
+        if values?.isAliasFile == true,
+           let resolved = try? URL(resolvingAliasFileAt: url, options: [.withoutUI, .withoutMounting]) {
+            return isPlainFolderEntry(resolved) ? resolved : nil
+        }
+        return nil
+    }
+
+    // 普通文件夹或指向普通文件夹的符号链接/访达替身（排除包目录），用于终端、常用目录、粘贴与文件夹图标
+    static func isFolderLikeEntry(_ url: URL) -> Bool {
+        resolvedFolderURL(for: url) != nil
+    }
+
     static func isBlacklisted(selectedPaths: [String], targetedPath: String?, blacklistedDirs: [String]) -> Bool {
         guard !blacklistedDirs.isEmpty else { return false }
         let normalizedRules = blacklistedDirs.map { normalizedPath($0).lowercased() }.filter { !$0.isEmpty }
@@ -304,9 +426,17 @@ enum MenuModelBuilder {
             }
         }
 
-        // 批量选中时复用父目录的 realpath 结果，避免对同目录下数千项重复做 realpath
+        // 超大选集抽检前 256 项 + 后 256 项（<= 512 项全检），防止 ⌘A 选数千项拖慢主线程右键弹出
+        let pathsToCheck: [String]
+        if selectedPaths.count <= 512 {
+            pathsToCheck = selectedPaths
+        } else {
+            pathsToCheck = Array(selectedPaths.prefix(256)) + Array(selectedPaths.suffix(256))
+        }
+
+        // 批量选中时复用父目录的 realpath 结果，避免对同目录下大量项重复做 realpath
         var resolvedParentCache: [String: String] = [:]
-        for raw in selectedPaths {
+        for raw in pathsToCheck {
             var trimmed = expandTildePath(raw)
             guard !trimmed.isEmpty else { continue }
             while trimmed.count > 1 && trimmed.hasSuffix("/") {
@@ -369,22 +499,23 @@ enum MenuModelBuilder {
             return allFileExtensionsHidden ? "显示文件扩展名" : "隐藏文件扩展名"
         }
         if let singleName = singleSelectedName, item.name == descriptor.name {
+            let displaySingleName = truncatedMenuDisplayName(singleName)
             if english {
                 switch item.key {
-                case "compressZip": return "Compress to \"\(singleName).zip\""
-                case "compressZipDelete": return "Compress to \"\(singleName).zip\" & Delete"
-                case "compress7z": return "Compress to \"\(singleName).7z\""
-                case "compress7zDelete": return "Compress to \"\(singleName).7z\" & Delete"
-                case "compressTarGz": return "Compress to \"\(singleName).tar.gz\""
+                case "compressZip": return "Compress to \"\(displaySingleName).zip\""
+                case "compressZipDelete": return "Compress to \"\(displaySingleName).zip\" & Delete"
+                case "compress7z": return "Compress to \"\(displaySingleName).7z\""
+                case "compress7zDelete": return "Compress to \"\(displaySingleName).7z\" & Delete"
+                case "compressTarGz": return "Compress to \"\(displaySingleName).tar.gz\""
                 default: break
                 }
             } else {
                 switch item.key {
-                case "compressZip": return "压缩为 \"\(singleName).zip\""
-                case "compressZipDelete": return "压缩为 \"\(singleName).zip\" 并删除原文件"
-                case "compress7z": return "压缩为 \"\(singleName).7z\""
-                case "compress7zDelete": return "压缩为 \"\(singleName).7z\" 并删除原文件"
-                case "compressTarGz": return "压缩为 \"\(singleName).tar.gz\""
+                case "compressZip": return "压缩为 \"\(displaySingleName).zip\""
+                case "compressZipDelete": return "压缩为 \"\(displaySingleName).zip\" 并删除原文件"
+                case "compress7z": return "压缩为 \"\(displaySingleName).7z\""
+                case "compress7zDelete": return "压缩为 \"\(displaySingleName).7z\" 并删除原文件"
+                case "compressTarGz": return "压缩为 \"\(displaySingleName).tar.gz\""
                 default: break
                 }
             }
@@ -438,11 +569,24 @@ enum MenuModelBuilder {
         appURLResolver: (ToolboxDescriptor) -> URL?,
         customAppExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
         has7zTool: Bool = true,
-        hasCWEBPTool: Bool = true
+        hasCWEBPTool: Bool = true,
+        isWritable: Bool? = nil
     ) -> BuiltMenuPlan {
+        // 虚拟容器（如最近使用/搜索结果/网络的空白处，targeted == nil）无真实目录，隐藏目录绑定操作
+        let hasContainerDirectory = !isItemContext && (targeted != nil)
+        let effectiveWritable: Bool = {
+            if let isWritable { return isWritable }
+            if isItemContext {
+                let dirToCheck = targeted ?? selected.first?.deletingLastPathComponent()
+                return isDirectoryWritable(dirToCheck)
+            }
+            return targeted.map { isDirectoryWritable($0) } ?? false
+        }()
+
         // 选中很多文件时只抽检前 200 项，防止主线程 stat 拖慢右键菜单弹出
         let sample = selected.prefix(200)
-        var hasFolder = false
+        var hasPlainFolder = false
+        var hasFolderLike = false
         var hasNonFolder = false
         var hasPrintableFile = false
         var filesWithExtension: [URL] = []
@@ -453,10 +597,14 @@ enum MenuModelBuilder {
         var hasGarbledName = false
 
         for url in sample {
-            if !hasFolder && isPlainFolderEntry(url) {
-                hasFolder = true
+            if !hasPlainFolder && isPlainFolderEntry(url) {
+                hasPlainFolder = true
             }
-            if !hasNonFolder && !ToolboxCatalog.isDirectoryURL(url) {
+            let folderLike = isFolderLikeEntry(url)
+            if !hasFolderLike && folderLike {
+                hasFolderLike = true
+            }
+            if !hasNonFolder && !ToolboxCatalog.isDirectoryURL(url) && !folderLike {
                 hasNonFolder = true
             }
             if !hasPrintableFile && isPrintableFileEntry(url) {
@@ -489,45 +637,48 @@ enum MenuModelBuilder {
         ]
 
         var entries: [RightyMenuEntry] = []
-        for entry in config.toolboxItems where entry.enabled {
-            guard let descriptor = ToolboxCatalog.descriptor(for: entry.key) else { continue }
-            if entry.key == "addCommonDir" && !config.showCommonDirectoryMenu { continue }
-            if !has7zTool && ToolboxCatalog.keysRequiring7z.contains(entry.key) { continue }
-            if !hasCWEBPTool && ToolboxCatalog.keysRequiringCWEBP.contains(entry.key) { continue }
-            if (entry.key == "compressSeparateZip" || entry.key == "compressSeparate7z") && selected.count < 2 {
-                continue
+        if isItemContext || hasContainerDirectory {
+            for entry in config.toolboxItems where entry.enabled {
+                guard let descriptor = ToolboxCatalog.descriptor(for: entry.key) else { continue }
+                if !effectiveWritable && !isAllowedInReadOnlyContext(descriptor) { continue }
+                if entry.key == "addCommonDir" && !config.showCommonDirectoryMenu { continue }
+                if !has7zTool && ToolboxCatalog.keysRequiring7z.contains(entry.key) { continue }
+                if !hasCWEBPTool && ToolboxCatalog.keysRequiringCWEBP.contains(entry.key) { continue }
+                if (entry.key == "compressSeparateZip" || entry.key == "compressSeparate7z") && selected.count < 2 {
+                    continue
+                }
+                if isSingleArchive && redundantSingleArchiveKeys.contains(entry.key) {
+                    continue
+                }
+                if descriptor.appBundleID != nil || descriptor.appName != nil {
+                    if appURLResolver(descriptor) == nil { continue }
+                }
+                let matches: Bool
+                switch descriptor.context {
+                case .any: matches = true
+                case .container: matches = !isItemContext
+                case .containerOrFolders: matches = !isItemContext || hasFolderLike
+                case .items: matches = isItemContext
+                case .files: matches = isItemContext && hasNonFolder
+                case .printableFiles: matches = isItemContext && hasPrintableFile
+                case .filesWithExtension: matches = isItemContext && hasFileWithExtension
+                case .folders: matches = isItemContext && hasPlainFolder
+                case .images: matches = isItemContext && hasImage
+                case .archives: matches = isItemContext && hasArchive
+                case .hiddenItems: matches = isItemContext && hasHiddenSelected
+                case .visibleItems: matches = isItemContext && hasVisibleSelected
+                case .garbledItems: matches = isItemContext && hasGarbledName
+                }
+                if matches {
+                    entries.append(.builtin(entry, descriptor))
+                }
             }
-            if isSingleArchive && redundantSingleArchiveKeys.contains(entry.key) {
-                continue
-            }
-            if descriptor.appBundleID != nil || descriptor.appName != nil {
-                if appURLResolver(descriptor) == nil { continue }
-            }
-            let matches: Bool
-            switch descriptor.context {
-            case .any: matches = true
-            case .container: matches = !isItemContext
-            case .containerOrFolders: matches = !isItemContext || hasFolder
-            case .items: matches = isItemContext
-            case .files: matches = isItemContext && hasNonFolder
-            case .printableFiles: matches = isItemContext && hasPrintableFile
-            case .filesWithExtension: matches = isItemContext && hasFileWithExtension
-            case .folders: matches = isItemContext && hasFolder
-            case .images: matches = isItemContext && hasImage
-            case .archives: matches = isItemContext && hasArchive
-            case .hiddenItems: matches = isItemContext && hasHiddenSelected
-            case .visibleItems: matches = isItemContext && hasVisibleSelected
-            case .garbledItems: matches = isItemContext && hasGarbledName
-            }
-            if matches {
-                entries.append(.builtin(entry, descriptor))
-            }
-        }
 
-        for customApp in config.customOpenApps where customApp.enabled {
-            guard !customApp.appPath.isEmpty, customAppExists(customApp.appPath) else { continue }
-            if customApp.isTerminal && isItemContext && !hasFolder { continue }
-            entries.append(.customApp(customApp))
+            for customApp in config.customOpenApps where customApp.enabled {
+                guard !customApp.appPath.isEmpty, customAppExists(customApp.appPath) else { continue }
+                if customApp.isTerminal && isItemContext && !hasFolderLike { continue }
+                entries.append(.customApp(customApp))
+            }
         }
 
         var groupCounts: [ToolboxGroup: Int] = [:]
@@ -549,16 +700,18 @@ enum MenuModelBuilder {
             (try? $0.resourceValues(forKeys: [.hasHiddenExtensionKey]).hasHiddenExtension) == true
         }
         let singleSelectedName = (isItemContext && selected.count == 1) ? selected[0].lastPathComponent : nil
+        let resolvedPasteTarget = selected.count == 1 ? selected.first.flatMap { resolvedFolderURL(for: $0) } : nil
+        let canPasteIntoFolder = resolvedPasteTarget != nil && isDirectoryWritable(resolvedPasteTarget)
 
         return BuiltMenuPlan(
             entries: entries,
             groupCounts: groupCounts,
-            showNewFileMenu: !isItemContext,
+            showNewFileMenu: hasContainerDirectory && effectiveWritable,
             showCopyToMenu: isItemContext && config.enableCopyToMenu,
-            showMoveToMenu: isItemContext && config.enableMoveToMenu,
+            showMoveToMenu: isItemContext && config.enableMoveToMenu && effectiveWritable,
             showCommonDirectoryMenu: !isItemContext && config.showCommonDirectoryMenu,
-            showFileIconMenu: isItemContext && config.enableFileIconMenu,
-            showPasteCutMenu: !isItemContext || (selected.count == 1 && hasFolder),
+            showFileIconMenu: isItemContext && config.enableFileIconMenu && hasFolderLike && effectiveWritable,
+            showPasteCutMenu: (hasContainerDirectory && effectiveWritable) || canPasteIntoFolder,
             allTargetsLocked: allTargetsLocked,
             allFileExtensionsHidden: allFileExtensionsHidden,
             singleSelectedName: singleSelectedName

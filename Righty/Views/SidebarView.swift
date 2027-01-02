@@ -202,11 +202,11 @@ private struct SidebarNavRow: View {
                 if let count = badgeCount {
                     Text("\(count)")
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(selected ? UI.accent : UI.tertiary)
+                        .foregroundStyle(selected ? UI.link : UI.tertiary)
                         .padding(.horizontal, 6.5)
                         .padding(.vertical, 1.5)
                         .background(
-                            Capsule().fill(selected ? UI.accent.opacity(0.14) : UI.glassInputFill.opacity(0.75))
+                            Capsule().fill(selected ? UI.link.opacity(0.16) : UI.glassInputFill.opacity(0.75))
                         )
                         .help(badgeHelp ?? "")
                 }
@@ -228,6 +228,7 @@ private struct SidebarNavRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.14), value: hovering)
     }

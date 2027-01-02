@@ -56,6 +56,7 @@ struct GeneralPage: View {
         let buttonTitle: String
         let buttonRole: GlassButtonRole
         let disabled: Bool
+        let isCritical: Bool
         let action: () -> Void
     }
 
@@ -71,6 +72,7 @@ struct GeneralPage: View {
                 buttonTitle: L10n.t("启用并重启访达", "Enable & Restart", lang: lang),
                 buttonRole: .primary,
                 disabled: model.isExtensionBusy,
+                isCritical: true,
                 action: { model.enableExtension() }
             ))
         } else if model.extensionNeedsRestart {
@@ -79,24 +81,26 @@ struct GeneralPage: View {
                 icon: "arrow.clockwise.circle.fill",
                 tint: UI.orange,
                 title: L10n.t("重启一次访达即可出现右键菜单", "Restart Finder once to activate menu", lang: lang),
-                detail: L10n.t("首次安装或更新扩展路径后需刷新访达进程，右键菜单才会加载。", "After installing or moving Righty, Finder must restart to load the extension.", lang: lang),
+                detail: L10n.t("首次安装、更新版本或更换路径后需刷新访达进程，右键菜单才会加载。", "After installing, updating, or moving Righty, Finder must restart to load the extension.", lang: lang),
                 buttonTitle: L10n.t("重启访达", "Restart Finder", lang: lang),
                 buttonRole: .primary,
                 disabled: model.isExtensionBusy,
+                isCritical: true,
                 action: { model.restartFinder() }
             ))
         }
 
-        if model.isDesktopOrDocumentsInICloud && !model.config.cloudMenu.isAnyEnabled {
+        if model.isDesktopOrDocumentsInICloud && !model.config.cloudMenu.isAnyEnabled && !model.isReadinessTipDismissed("icloud-desktop") {
             items.append(ReadinessItem(
                 id: "icloud-desktop",
                 icon: "icloud.fill",
-                tint: UI.accent,
+                tint: UI.link,
                 title: L10n.t("检测到桌面或文稿已开启 iCloud 同步", "Desktop / Documents synced with iCloud", lang: lang),
                 detail: L10n.t("macOS 限制第三方扩展在 iCloud 目录直接弹出右键菜单，开启下方快捷键即可在桌面/文稿呼出。", "macOS restricts Finder extensions inside iCloud folders. Enable Shift + Right-Click to open Righty there.", lang: lang),
                 buttonTitle: L10n.t("开启 Shift + 右键", "Enable Shift + Right-Click", lang: lang),
                 buttonRole: .primary,
                 disabled: false,
+                isCritical: false,
                 action: {
                     var next = model.config.cloudMenu
                     next.enableModifierRightClick = true
@@ -114,6 +118,7 @@ struct GeneralPage: View {
                 buttonTitle: L10n.t("前往授权", "Grant Access", lang: lang),
                 buttonRole: .primary,
                 disabled: false,
+                isCritical: true,
                 action: { model.openAccessibilitySettings() }
             ))
         }
@@ -128,20 +133,22 @@ struct GeneralPage: View {
                 buttonTitle: L10n.t("打开设置", "Open Settings", lang: lang),
                 buttonRole: .normal,
                 disabled: false,
-                action: { openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") }
+                isCritical: true,
+                action: { model.openAutomationSettings() }
             ))
         }
 
-        if !model.launchAtLogin {
+        if !model.launchAtLogin && !model.isReadinessTipDismissed("launch-login") {
             items.append(ReadinessItem(
                 id: "launch-login",
                 icon: "sunrise.fill",
-                tint: UI.accent,
+                tint: UI.link,
                 title: L10n.t("开机自动启动尚未开启", "Launch at Login is off", lang: lang),
                 detail: L10n.t("开启后重启电脑自动静默驻留菜单栏，右键随时即点即用。", "Stay silently in the menu bar after reboot so actions respond immediately.", lang: lang),
                 buttonTitle: L10n.t("立即开启", "Enable", lang: lang),
                 buttonRole: .normal,
                 disabled: false,
+                isCritical: false,
                 action: { model.setLaunchAtLogin(true) }
             ))
         }
@@ -149,18 +156,23 @@ struct GeneralPage: View {
     }
 
     private var shouldShowReadinessCard: Bool {
-        !model.readinessBannerDismissed && !readinessItems.isEmpty
+        !readinessItems.isEmpty
     }
 
     private var quickReadinessCard: some View {
         let items = readinessItems
+        let optionalIDs = items.filter { !$0.isCritical }.map(\.id)
         return GlassSectionCard(
             icon: "ui_nav_help",
             title: L10n.t("快速就绪检查", "Quick Setup Check", lang: lang),
             accessory: {
-                GlassButton(title: L10n.t("收起", "Dismiss", lang: lang), systemImage: "xmark", role: .subtle) {
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        model.dismissReadinessBanner()
+                if !optionalIDs.isEmpty && optionalIDs.count == items.count {
+                    GlassButton(title: L10n.t("暂不提示", "Dismiss Tips", lang: lang), systemImage: "xmark", role: .subtle) {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            for id in optionalIDs {
+                                model.dismissReadinessTip(id)
+                            }
+                        }
                     }
                 }
             }
@@ -186,12 +198,27 @@ struct GeneralPage: View {
 
                         Spacer(minLength: 10)
 
-                        GlassButton(
-                            title: item.buttonTitle,
-                            role: item.buttonRole,
-                            disabled: item.disabled,
-                            action: item.action
-                        )
+                        HStack(spacing: 6) {
+                            GlassButton(
+                                title: item.buttonTitle,
+                                role: item.buttonRole,
+                                disabled: item.disabled,
+                                action: item.action
+                            )
+                            if !item.isCritical {
+                                SubtleIconActionButton(
+                                    systemImage: "xmark",
+                                    tint: UI.tertiary,
+                                    size: 24,
+                                    iconSize: 10.5,
+                                    helpText: L10n.t("隐藏此建议（可在「状态与说明」恢复）", "Dismiss tip (restorable in About & Status)", lang: lang)
+                                ) {
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        model.dismissReadinessTip(item.id)
+                                    }
+                                }
+                            }
+                        }
                     }
                     .padding(.vertical, 8)
 
@@ -265,7 +292,7 @@ struct GeneralPage: View {
                     title: L10n.t("显示顶部菜单栏图标", "Show Menu Bar Icon", lang: lang),
                     subtitle: model.config.showMenuBarIcon
                         ? L10n.t("点窗口红叉只关窗口，图标常驻顶部菜单栏", "Closing this window keeps Righty active in the menu bar", lang: lang)
-                        : L10n.t("已隐藏菜单栏图标，后续可从「应用程序 → Righty」打开本窗口", "Menu bar icon hidden. Reopen Righty from /Applications anytime", lang: lang),
+                        : L10n.t("已隐藏菜单栏图标，后续可从「应用程序 → 小右键」打开本窗口", "Menu bar icon hidden. Reopen Righty from /Applications anytime", lang: lang),
                     isOn: Binding(
                         get: { model.config.showMenuBarIcon },
                         set: { model.setShowMenuBarIconWithConfirmation($0) }
@@ -305,8 +332,8 @@ struct GeneralPage: View {
         GlassSectionCard(icon: "ui_common_dir", title: L10n.t("在 iCloud、OneDrive 文件夹中呼出菜单", "Cloud Folder Shortcut Menu (iCloud / OneDrive)", lang: lang)) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(L10n.t(
-                    "macOS 14+ 系统限制第三方访达扩展在 iCloud 桌面/文稿与 OneDrive 同步目录弹出菜单。开启下方任一快捷方式后，即可在云盘目录直接呼出完整的小右键菜单。",
-                    "macOS 14+ restricts Finder Sync extensions inside iCloud Drive and OneDrive folders. Enable either shortcut below to open Righty's menu there.",
+                    "macOS 14+ 系统限制第三方访达扩展在 iCloud 桌面/文稿与 OneDrive 同步目录弹出菜单。开启下方任一快捷方式后，在访达中左键选中文件（或点击空白处）再触发快捷键，即可呼出完整的小右键菜单（菜单顶部会显示当前作用目标）。",
+                    "macOS 14+ restricts Finder Sync extensions inside iCloud Drive and OneDrive folders. Enable a shortcut below, then select files (or click blank space) in Finder and press it to open Righty's menu (the menu header shows the active target).",
                     lang: lang
                 ))
                     .font(.system(size: 12))
@@ -469,14 +496,13 @@ struct GeneralPage: View {
             title: L10n.t("本地引擎与系统权限", "Local Engines & Permissions", lang: lang),
             accessory: {
                 GlassButton(title: L10n.t("重新检测", "Re-check", lang: lang), systemImage: "arrow.clockwise") {
-                    UIAssetCache.shared.invalidateDynamicStatus()
+                    model.refreshDetectedToolsNow()
                     model.refreshExtensionState()
                     model.refreshAccessibilityState()
                     model.refreshFullDiskAccessState()
                     model.refreshAutomationFinderStatus()
                     model.refreshICloudDesktopStatus()
                     model.notifyFinderCacheRefresh()
-                    model.prewarmAssetsAndNotify(config: model.config)
                 }
             }
         ) {
@@ -491,7 +517,7 @@ struct GeneralPage: View {
                             .foregroundStyle(UI.text)
                         Text(has7z
                              ? L10n.t("7zz 已就绪 · 支持 7z / RAR / 加密压缩解压", "7zz ready · 7z, RAR, and encrypted archives enabled", lang: lang)
-                             : L10n.t("未安装 · 终端执行 brew install sevenzip", "Not installed · run: brew install sevenzip", lang: lang))
+                             : L10n.t("未安装 · 终端执行 brew install sevenzip（需先安装 Homebrew）", "Not installed · run: brew install sevenzip (requires Homebrew)", lang: lang))
                             .font(.system(size: 11.5, design: .monospaced))
                             .foregroundStyle(UI.secondary)
                             .textSelection(.enabled)
@@ -522,7 +548,7 @@ struct GeneralPage: View {
                             .foregroundStyle(UI.text)
                         Text(hasWebP
                              ? L10n.t("cwebp 已就绪 · 支持多格式互转 WebP", "cwebp ready · convert raster images to WebP", lang: lang)
-                             : L10n.t("未安装 · 终端执行 brew install webp", "Not installed · run: brew install webp", lang: lang))
+                             : L10n.t("未安装 · 终端执行 brew install webp（需先安装 Homebrew）", "Not installed · run: brew install webp (requires Homebrew)", lang: lang))
                             .font(.system(size: 11.5, design: .monospaced))
                             .foregroundStyle(UI.secondary)
                             .textSelection(.enabled)
@@ -588,7 +614,7 @@ struct GeneralPage: View {
                             title: model.automationFinderStatus == .granted ? L10n.t("管理", "Manage", lang: lang) : L10n.t("打开设置", "Open Settings", lang: lang),
                             systemImage: "arrow.up.forward"
                         ) {
-                            openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")
+                            model.openAutomationSettings()
                         }
                     }
                 }
@@ -622,7 +648,11 @@ struct GeneralPage: View {
 
                 settingRow(
                     title: L10n.t("访达扩展开关", "Finder Extensions", lang: lang),
-                    subtitle: L10n.t("在系统「登录项与扩展 → 访达」中管理扩展启用状态", "Manage the Finder Sync extension in System Settings", lang: lang)
+                    subtitle: L10n.t(
+                        "macOS 15+：「通用 → 登录项与扩展 → 访达扩展」；macOS 14：「隐私与安全性 → 扩展 → 已添加的扩展」",
+                        "macOS 15+: General → Login Items & Extensions → Finder; macOS 14: Privacy & Security → Extensions → Added Extensions",
+                        lang: lang
+                    )
                 ) {
                     let isHealthy = model.extensionEnabled && !model.extensionNeedsRestart
                     HStack(spacing: 8) {
@@ -635,11 +665,7 @@ struct GeneralPage: View {
                             title: L10n.t("打开设置", "Open Settings", lang: lang),
                             systemImage: "arrow.up.forward"
                         ) {
-                            if #available(macOS 15.0, *) {
-                                openExternal("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
-                            } else {
-                                openExternal("x-apple.systempreferences:com.apple.ExtensionsPreferences")
-                            }
+                            model.openExtensionSettings()
                         }
                     }
                 }

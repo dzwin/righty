@@ -15,6 +15,7 @@ final class FinderSync: FIFinderSync {
         var toolboxKey: String?
         var iconPath: String?
         var isTerminalApp: Bool?
+        var targetState: Bool?
     }
 
     private struct ConfigFileStamp: Equatable {
@@ -43,6 +44,8 @@ final class FinderSync: FIFinderSync {
     private var genericDocIconCache: NSImage?
     private var symbolIconCache: [String: NSImage] = [:]
     private var folderIconCache: [String: (image: NSImage, ts: TimeInterval)] = [:]
+    private var folderIconRefreshing: Set<String> = []
+    private let folderIconRefreshQueue = DispatchQueue(label: "com.dzwin.righty.finder.folderIcon", qos: .utility)
     private var appURLCache: [String: (url: URL?, ts: TimeInterval)] = [:]
     private var appIconCache: [String: NSImage] = [:]
     private var customAppExistsCache: [String: (exists: Bool, ts: TimeInterval)] = [:]
@@ -62,7 +65,8 @@ final class FinderSync: FIFinderSync {
         templatePath: String? = nil,
         toolboxKey: String? = nil,
         iconPath: String? = nil,
-        isTerminalApp: Bool? = nil
+        isTerminalApp: Bool? = nil,
+        targetState: Bool? = nil
     ) -> Int {
         let tag = nextTag
         nextTag = nextTag >= 1_000_000_000 ? 1 : nextTag + 1
@@ -73,7 +77,8 @@ final class FinderSync: FIFinderSync {
             templatePath: templatePath,
             toolboxKey: toolboxKey,
             iconPath: iconPath,
-            isTerminalApp: isTerminalApp
+            isTerminalApp: isTerminalApp,
+            targetState: targetState
         )
         payloadTagOrder.append(tag)
         if payloadTagOrder.count > maxRetainedPayloads {
@@ -151,14 +156,14 @@ final class FinderSync: FIFinderSync {
             }
             _ = self.cachedHas7zTool()
             _ = self.cachedHasCWEBPTool()
+            for path in folderPaths {
+                self.refreshFolderIconSync(forExpandedPath: path)
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 _ = self.genericDocumentIcon()
                 for ext in extensions {
                     _ = self.systemFileIcon(forExtension: ext)
-                }
-                for path in folderPaths {
-                    _ = self.finderFolderIcon(path: path)
                 }
                 for path in appPaths {
                     _ = self.cachedAppIcon(forPath: path)
@@ -353,12 +358,20 @@ final class FinderSync: FIFinderSync {
     private func refreshObservedDirectories() {
         let scope = loadConfigCached().diskScope
         var urls: Set<URL> = [URL(fileURLWithPath: "/")]
-        if scope == .systemAndExternal,
-           let volumes = FileManager.default.mountedVolumeURLs(
-               includingResourceValuesForKeys: [.volumeIsInternalKey, .volumeIsRootFileSystemKey],
-               options: [.skipHiddenVolumes]
-           ) {
-            urls.formUnion(volumes)
+        if let volumes = FileManager.default.mountedVolumeURLs(
+            includingResourceValuesForKeys: [.volumeIsInternalKey, .volumeIsRootFileSystemKey],
+            options: [.skipHiddenVolumes]
+        ) {
+            for volume in volumes {
+                if scope == .systemAndExternal {
+                    urls.insert(volume)
+                } else {
+                    let rv = try? volume.resourceValues(forKeys: [.volumeIsInternalKey, .volumeIsRootFileSystemKey])
+                    if rv?.volumeIsInternal == true || rv?.volumeIsRootFileSystem == true {
+                        urls.insert(volume)
+                    }
+                }
+            }
         }
         FIFinderSyncController.default().directoryURLs = urls
     }
@@ -416,8 +429,13 @@ final class FinderSync: FIFinderSync {
             }
         }
 
-        // 黑名单目录检查：位于黑名单或其子目录内时不展示小右键菜单
+        // 废纸篓目录不展示小右键菜单
         let selectedPaths = selected.map(\.path)
+        if MenuModelBuilder.isInTrash(selectedPaths: selectedPaths, targetedPath: targeted?.path) {
+            return nil
+        }
+
+        // 黑名单目录检查：位于黑名单或其子目录内时不展示小右键菜单
         if MenuModelBuilder.isBlacklisted(
             selectedPaths: selectedPaths,
             targetedPath: targeted?.path,
@@ -583,8 +601,11 @@ final class FinderSync: FIFinderSync {
             menu.addItem(iconRoot)
         }
 
-        // 剪切后的动态「粘贴（移动 N 项）」入口（空白处或单选文件夹）
-        if plan.showPasteCutMenu, let cutState = CutClipboardStore.activeState() {
+        // 剪切后的动态「粘贴（移动 N 项）」入口（空白处或单选文件夹，禁止粘贴到被剪切文件夹自身或其子目录）
+        let pasteTargetDir = isItemContext ? selected.first : targeted
+        if plan.showPasteCutMenu,
+           let cutState = CutClipboardStore.activeState(),
+           MenuModelBuilder.canPasteCut(paths: cutState.paths, into: pasteTargetDir) {
             let pasteTitle = L10n.t("粘贴（移动 \(cutState.paths.count) 项）", "Paste (Move \(cutState.paths.count) item(s))", lang: lang)
             let pasteItem = NSMenuItem(title: pasteTitle, action: #selector(pasteCutFiles(_:)), keyEquivalent: "")
             pasteItem.target = self
@@ -596,6 +617,7 @@ final class FinderSync: FIFinderSync {
         var groupSubmenus: [ToolboxGroup: NSMenu] = [:]
         for entry in plan.entries {
             let menuItem: NSMenuItem
+            let isDestructiveItem: Bool
             switch entry {
             case .builtin(let item, let descriptor):
                 let displayTitle = MenuModelBuilder.dynamicTitle(
@@ -615,8 +637,17 @@ final class FinderSync: FIFinderSync {
                         mi.image = toolboxMenuIcon(descriptor)
                     }
                 }
-                mi.tag = register(context: context, toolboxKey: item.key)
+                let resolvedTargetState: Bool?
+                if item.key == "toggleLock" {
+                    resolvedTargetState = !plan.allTargetsLocked
+                } else if item.key == "toggleFileExtension" {
+                    resolvedTargetState = !plan.allFileExtensionsHidden
+                } else {
+                    resolvedTargetState = nil
+                }
+                mi.tag = register(context: context, toolboxKey: item.key, targetState: resolvedTargetState)
                 menuItem = mi
+                isDestructiveItem = MenuModelBuilder.destructiveToolboxKeys.contains(item.key)
             case .customApp(let app):
                 let mi = NSMenuItem(title: app.name, action: #selector(openCustomApp(_:)), keyEquivalent: "")
                 mi.target = self
@@ -625,11 +656,15 @@ final class FinderSync: FIFinderSync {
                 }
                 mi.tag = register(context: context, path: app.appPath, isTerminalApp: app.isTerminal)
                 menuItem = mi
+                isDestructiveItem = false
             }
 
             let group = entry.group
             if plan.shouldFold(group, grouping: config.menuGrouping) {
                 if let submenu = groupSubmenus[group] {
+                    if isDestructiveItem && !submenu.items.isEmpty && !(submenu.items.last?.isSeparatorItem ?? false) {
+                        submenu.addItem(.separator())
+                    }
                     submenu.addItem(menuItem)
                 } else {
                     let groupTitle = L10n.groupTitle(group, lang: lang)
@@ -643,11 +678,14 @@ final class FinderSync: FIFinderSync {
                     menu.addItem(parent)
                 }
             } else {
+                if isDestructiveItem && !menu.items.isEmpty && !(menu.items.last?.isSeparatorItem ?? false) {
+                    menu.addItem(.separator())
+                }
                 menu.addItem(menuItem)
             }
         }
 
-        return menu
+        return menu.items.isEmpty ? nil : menu
     }
 
     // MARK: - Actions
@@ -694,6 +732,7 @@ final class FinderSync: FIFinderSync {
         }
         var command = makeCommand(.toolbox, payload: payload.context)
         command.toolboxKey = key
+        command.targetState = payload.targetState
         send(command)
     }
 
@@ -838,7 +877,11 @@ final class FinderSync: FIFinderSync {
 
     // 入队、通知主程序，没运行时把它拉起来
     private func send(_ command: PendingCommand) {
-        ConfigStore.enqueue(command)
+        guard ConfigStore.enqueue(command) else {
+            logAsync("右键动作入队失败: \(command.action.rawValue)")
+            NSSound.beep()
+            return
+        }
         logAsync("右键动作: \(command.action.rawValue) selected=\(AppLog.summarize(paths: command.selectedPaths ?? [])) targeted=\(command.targetedPath ?? "nil") container=\(command.isContainer.map(String.init) ?? "-")")
         DistributedNotificationCenter.default().postNotificationName(
             .rightyCommand,
@@ -867,30 +910,59 @@ final class FinderSync: FIFinderSync {
         configuration.createsNewApplicationInstance = false
         configuration.arguments = ["--background"]
         NSWorkspace.shared.openApplication(at: appURL, configuration: configuration) { [weak self] _, error in
-            if let error = error {
-                self?.logAsync("拉起主 App 失败: \(error.localizedDescription)")
+            if let error {
+                self?.logAsync("拉起主 App (--background) 失败，尝试无参数重试: \(error.localizedDescription)")
+                let fallback = NSWorkspace.OpenConfiguration()
+                fallback.activates = false
+                fallback.addsToRecentItems = false
+                fallback.createsNewApplicationInstance = false
+                NSWorkspace.shared.openApplication(at: appURL, configuration: fallback) { [weak self] _, retryError in
+                    if let retryError {
+                        self?.logAsync("拉起主 App 重试仍失败: \(retryError.localizedDescription)")
+                        DispatchQueue.main.async { NSSound.beep() }
+                    } else {
+                        self?.logAsync("已无参数拉起主 App")
+                    }
+                }
             } else {
                 self?.logAsync("已拉起主 App")
             }
         }
     }
 
-    // 目录在访达里显示的图标（带 30 秒有界内存缓存，避免每次右键跨进程访问 IconServices）
+    // 目录在访达里显示的图标（stale-while-revalidate：永不在 menu(for:) 主线程阻塞等待未挂载盘或 SMB 共享）
     private func finderFolderIcon(path: String) -> NSImage? {
         let trimmed = MenuModelBuilder.expandTildePath(path)
         guard !trimmed.isEmpty else { return menuCopy(menuIcon("folder")) }
         let now = Date().timeIntervalSinceReferenceDate
         cacheLock.lock()
-        if let entry = folderIconCache[trimmed], now - entry.ts < dynamicCacheTTL {
-            cacheLock.unlock()
-            return menuCopy(entry.image)
-        }
+        let cachedEntry = folderIconCache[trimmed]
+        let isFresh = cachedEntry.map { now - $0.ts < dynamicCacheTTL } ?? false
+        let shouldScheduleRefresh = !isFresh && folderIconRefreshing.insert(trimmed).inserted
         cacheLock.unlock()
 
-        guard FileManager.default.fileExists(atPath: trimmed) else {
-            return menuCopy(menuIcon("folder"))
+        if shouldScheduleRefresh {
+            folderIconRefreshQueue.async { [weak self] in
+                guard let self else { return }
+                self.refreshFolderIconSync(forExpandedPath: trimmed)
+                self.cacheLock.lock()
+                self.folderIconRefreshing.remove(trimmed)
+                self.cacheLock.unlock()
+            }
         }
-        let image = rasterizeMenuIcon(NSWorkspace.shared.icon(forFile: trimmed))
+        return menuCopy(cachedEntry?.image ?? menuIcon("folder"))
+    }
+
+    private func refreshFolderIconSync(forExpandedPath trimmed: String) {
+        let now = Date().timeIntervalSinceReferenceDate
+        let image: NSImage
+        if FileManager.default.fileExists(atPath: trimmed) {
+            image = rasterizeMenuIcon(NSWorkspace.shared.icon(forFile: trimmed))
+        } else if let fallback = menuIcon("folder") {
+            image = fallback
+        } else {
+            return
+        }
         cacheLock.lock()
         if folderIconCache.count >= maxCacheEntries {
             folderIconCache = folderIconCache.filter { now - $0.value.ts < dynamicCacheTTL }
@@ -898,7 +970,6 @@ final class FinderSync: FIFinderSync {
         }
         folderIconCache[trimmed] = (image, now)
         cacheLock.unlock()
-        return menuCopy(image)
     }
 
     private func genericDocumentIcon() -> NSImage? {

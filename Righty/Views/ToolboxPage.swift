@@ -125,6 +125,20 @@ struct ToolboxPage: View {
         for idx in customAppIndices where idx < next.customOpenApps.count {
             next.customOpenApps[idx].enabled = shouldEnable
         }
+        // 未处于搜索或分类筛选时停用全部，同时停用因「仅看已安装 App」隐藏的未安装应用，避免侧边栏计数残留
+        if !shouldEnable && !isSearchOrCategoryFiltered && onlyInstalledApps {
+            for idx in next.toolboxItems.indices {
+                if let desc = ToolboxCatalog.descriptor(for: next.toolboxItems[idx].key),
+                   desc.group == .openInApp, !isInstalledApp(desc) {
+                    next.toolboxItems[idx].enabled = false
+                }
+            }
+            for idx in next.customOpenApps.indices {
+                if !UIAssetCache.shared.fileExists(atPath: next.customOpenApps[idx].appPath) {
+                    next.customOpenApps[idx].enabled = false
+                }
+            }
+        }
         model.config = next
     }
 
@@ -163,6 +177,32 @@ struct ToolboxPage: View {
         return hiddenBuiltin + hiddenCustom
     }
 
+    private var hasHiddenEnabledUninstalledApps: Bool {
+        guard onlyInstalledApps, selectedFilter == .all || selectedFilter == .openInApp else { return false }
+        let hiddenBuiltin = model.config.toolboxItems.contains { item in
+            guard item.enabled,
+                  let desc = ToolboxCatalog.descriptor(for: item.key),
+                  desc.group == .openInApp,
+                  !isInstalledApp(desc) else { return false }
+            return true
+        }
+        if hiddenBuiltin { return true }
+        return model.config.customOpenApps.contains { app in
+            app.enabled && !UIAssetCache.shared.fileExists(atPath: app.appPath)
+        }
+    }
+
+    private func copyBrewCommand(_ command: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(command, forType: .string)
+        let lang = model.config.language
+        model.showHUD(
+            L10n.t("已复制：\(command)（需先安装 Homebrew）", "Copied: \(command) (requires Homebrew)", lang: lang),
+            systemImage: "doc.on.doc.fill"
+        )
+    }
+
     var body: some View {
         let _ = model.assetRefreshToken
         let lang = model.config.language
@@ -174,16 +214,26 @@ struct ToolboxPage: View {
         let customAppIndexByID = Dictionary(uniqueKeysWithValues: model.config.customOpenApps.enumerated().map { ($1.id, $0) })
         let totalVisible = orderedTools.count + orderedApps.count
         let checkState = computeMasterCheckState(toolboxIndices: visibleTools, customAppIndices: visibleApps)
+        let hiddenApps = hiddenUninstalledAppsCount
+        let masterTitleOverride: String? = {
+            if isSearchOrCategoryFiltered {
+                return checkState == .on
+                    ? L10n.t("停用当前筛选", "Disable Filtered", lang: lang)
+                    : L10n.t("启用当前筛选", "Enable Filtered", lang: lang)
+            }
+            if onlyInstalledApps && (hiddenApps > 0 || hasHiddenEnabledUninstalledApps) {
+                return checkState == .on
+                    ? L10n.t("停用全部", "Disable All", lang: lang)
+                    : L10n.t("启用当前显示", "Enable Shown", lang: lang)
+            }
+            return nil
+        }()
 
         VStack(spacing: 0) {
             GlassPageHeader(section: .toolbox) {
                 MasterTogglePill(
                     state: checkState,
-                    titleOverride: isSearchOrCategoryFiltered
-                        ? (checkState == .on
-                           ? L10n.t("停用当前筛选", "Disable Filtered", lang: lang)
-                           : L10n.t("启用当前筛选", "Enable Filtered", lang: lang))
-                        : nil,
+                    titleOverride: masterTitleOverride,
                     disabled: totalVisible == 0,
                     onToggle: {
                         toggleAllVisible(toolboxIndices: visibleTools, customAppIndices: visibleApps, currentState: checkState)
@@ -380,7 +430,8 @@ struct ToolboxPage: View {
                                     terminalOpenMode: terminalModeBinding,
                                     confirmPermanentDelete: $model.config.confirmPermanentDelete,
                                     hideFilesWhenCutting: $model.config.hideFilesWhenCutting,
-                                    copyRealPath: $model.config.copyRealPath
+                                    copyRealPath: $model.config.copyRealPath,
+                                    onCopyBrewCommand: { copyBrewCommand($0) }
                                 )
                                 .conditionalReorderDrag(
                                     enabled: canReorder,
@@ -390,8 +441,14 @@ struct ToolboxPage: View {
                                     canReorderPair: { source, target in
                                         let sDesc = ToolboxCatalog.descriptor(for: source.key)
                                         let tDesc = ToolboxCatalog.descriptor(for: target.key)
-                                        if sDesc?.group == .openInApp && tDesc?.group == .openInApp {
+                                        let sOpen = sDesc?.group == .openInApp
+                                        let tOpen = tDesc?.group == .openInApp
+                                        if sOpen && tOpen {
                                             return (sDesc.map { isInstalledApp($0) } ?? false) == (tDesc.map { isInstalledApp($0) } ?? false)
+                                        }
+                                        // 禁止跨「进入 App」边界拖拽，避免拆散已安装/未安装连续区块导致排序跳变
+                                        if sOpen != tOpen {
+                                            return false
                                         }
                                         return true
                                     }
@@ -405,7 +462,6 @@ struct ToolboxPage: View {
                                 }
                             }
 
-                            let hiddenApps = hiddenUninstalledAppsCount
                             if hiddenApps > 0 {
                                 Rectangle()
                                     .fill(UI.hairline)
@@ -528,6 +584,21 @@ struct ToolboxPage: View {
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
+
+            SubtleIconActionButton(
+                systemImage: "arrow.clockwise",
+                tint: UI.secondary,
+                size: 24,
+                iconSize: 11,
+                helpText: L10n.t("重新检测本机已安装应用与命令行引擎（7zz / cwebp）", "Re-check installed apps and CLI engines (7zz / cwebp)", lang: lang)
+            ) {
+                model.refreshDetectedToolsNow()
+                model.notifyFinderCacheRefresh()
+                model.showHUD(
+                    L10n.t("已重新检测应用与引擎", "Re-checked apps & CLI tools", lang: lang),
+                    systemImage: "arrow.clockwise.circle.fill"
+                )
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -576,7 +647,7 @@ private struct CustomAppGlassRow: View {
                 DragHandle()
             }
 
-            GlassMiniToggle(isOn: $app.enabled)
+            GlassMiniToggle(isOn: $app.enabled, accessibilityLabel: app.name, lang: lang)
 
             Image(nsImage: icon)
                 .resizable()
@@ -587,7 +658,7 @@ private struct CustomAppGlassRow: View {
                 HStack(spacing: 6) {
                     EditableGlassTextField(placeholder: L10n.t("显示名称", "Display Name", lang: lang), text: $app.name)
                         .opacity(app.enabled ? 1.0 : 0.65)
-                    StatusPill(text: L10n.t("自定义 App", "Custom App", lang: lang), tint: UI.accent)
+                    StatusPill(text: L10n.t("自定义 App", "Custom App", lang: lang), tint: UI.link)
                 }
                 Text(app.appPath)
                     .font(.system(size: 11, design: .monospaced))
@@ -652,6 +723,7 @@ private struct ToolboxGlassRow: View {
     @Binding var confirmPermanentDelete: Bool
     @Binding var hideFilesWhenCutting: Bool
     @Binding var copyRealPath: Bool
+    let onCopyBrewCommand: (String) -> Void
 
     private var isTerminalItem: Bool {
         descriptor?.isTerminalApp == true
@@ -663,7 +735,7 @@ private struct ToolboxGlassRow: View {
                 DragHandle()
             }
 
-            GlassMiniToggle(isOn: $item.enabled)
+            GlassMiniToggle(isOn: $item.enabled, accessibilityLabel: displayName, lang: lang)
 
             Group {
                 if let rowIconImage {
@@ -680,7 +752,7 @@ private struct ToolboxGlassRow: View {
                             )
                         Image(systemName: descriptor?.symbol ?? "wrench")
                             .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(UI.accent)
+                            .foregroundStyle(UI.link)
                     }
                 }
             }
@@ -688,14 +760,35 @@ private struct ToolboxGlassRow: View {
             .opacity(item.enabled ? 1.0 : 0.55)
 
             VStack(alignment: .leading, spacing: 1) {
-                EditableGlassTextField(
-                    placeholder: L10n.t("显示名称", "Display Name", lang: lang),
-                    text: Binding(
-                        get: { displayName },
-                        set: { item.name = $0 }
+                HStack(spacing: 4) {
+                    EditableGlassTextField(
+                        placeholder: L10n.t("显示名称", "Display Name", lang: lang),
+                        text: Binding(
+                            get: { displayName },
+                            set: { edited in
+                                if let desc = descriptor {
+                                    item.name = L10n.canonicalToolboxName(edited: edited, descriptor: desc)
+                                } else {
+                                    item.name = edited
+                                }
+                            }
+                        ),
+                        allowEmpty: true
                     )
-                )
-                .opacity(item.enabled ? 1.0 : 0.65)
+                    .opacity(item.enabled ? 1.0 : 0.65)
+
+                    if let desc = descriptor, item.name != desc.name {
+                        SubtleIconActionButton(
+                            systemImage: "arrow.uturn.backward",
+                            tint: UI.tertiary,
+                            size: 20,
+                            iconSize: 9.5,
+                            helpText: L10n.t("恢复默认名称（同步多语言与动态标题）", "Restore default name (enables localization & dynamic titles)", lang: lang)
+                        ) {
+                            item.name = desc.name
+                        }
+                    }
+                }
                 if !hint.isEmpty {
                     Text(hint)
                         .font(.system(size: 11))
@@ -720,7 +813,7 @@ private struct ToolboxGlassRow: View {
         if isTerminalItem {
             if let desc = descriptor, (desc.appBundleID != nil || desc.appName != nil), !isInstalled {
                 StatusPill(text: L10n.t("未安装", "Not installed", lang: lang), tint: UI.tertiary)
-            } else {
+            } else if let desc = descriptor, ToolboxCatalog.supportsTerminalOpenMode(for: desc.key) {
                 Picker("", selection: $terminalOpenMode) {
                     ForEach(TerminalOpenMode.allCases) { mode in
                         Text(L10n.terminalOpenModeTitle(mode, lang: lang)).tag(mode)
@@ -729,6 +822,8 @@ private struct ToolboxGlassRow: View {
                 .labelsHidden()
                 .controlSize(.small)
                 .frame(width: 162)
+            } else {
+                StatusPill(text: L10n.t("已安装", "Installed", lang: lang), tint: UI.green, dot: true)
             }
         } else if item.key == "permanentDelete" {
             Picker("", selection: $confirmPermanentDelete) {
@@ -740,12 +835,17 @@ private struct ToolboxGlassRow: View {
             .frame(width: 162)
         } else if item.key == "cut" {
             Picker("", selection: $hideFilesWhenCutting) {
-                Text(L10n.t("剪切时隐藏选中的文件", "Hide items when cut", lang: lang)).tag(true)
+                Text(L10n.t("剪切时隐藏（需右键小右键粘贴）", "Hide items (use Righty Paste)", lang: lang)).tag(true)
                 Text(L10n.t("剪切时不隐藏选中的文件", "Keep items visible", lang: lang)).tag(false)
             }
             .labelsHidden()
             .controlSize(.small)
-            .frame(width: 186)
+            .frame(width: 210)
+            .help(L10n.t(
+                "开启「剪切时隐藏」后，请在目标目录使用小右键「粘贴」移动，避免 Finder 原生 ⌥⌘V 保留隐藏标记",
+                "When hiding cut items, paste via Righty's Paste menu item instead of Finder's ⌥⌘V so hidden flags are cleared",
+                lang: lang
+            ))
         } else if item.key == "copyPath" {
             Picker("", selection: $copyRealPath) {
                 Text(L10n.t("原始路径", "Original Path", lang: lang)).tag(false)
@@ -755,17 +855,37 @@ private struct ToolboxGlassRow: View {
             .controlSize(.small)
             .frame(width: 196)
         } else if item.key == "compress7z" || item.key == "compress7zDelete" || item.key == "compressSeparate7z" {
-            StatusPill(
-                text: has7z ? L10n.t("7zz 已就绪", "7zz Ready", lang: lang) : L10n.t("需安装 7zz", "Requires 7zz", lang: lang),
-                tint: has7z ? UI.green : UI.orange,
-                dot: true
-            )
+            if has7z {
+                StatusPill(text: L10n.t("7zz 已就绪", "7zz Ready", lang: lang), tint: UI.green, dot: true)
+            } else {
+                Button {
+                    onCopyBrewCommand("brew install sevenzip")
+                } label: {
+                    StatusPill(text: L10n.t("需安装 7zz · 复制", "Requires 7zz · Copy", lang: lang), tint: UI.orange, dot: true)
+                }
+                .buttonStyle(.plain)
+                .help(L10n.t(
+                    "未安装 7zz 时访达右键自动隐藏此项。点击复制安装命令：brew install sevenzip（需先安装 Homebrew）",
+                    "Hidden in Finder until 7zz is installed. Click to copy: brew install sevenzip (requires Homebrew)",
+                    lang: lang
+                ))
+            }
         } else if item.key == "convertWebP" {
-            StatusPill(
-                text: hasCWEBP ? L10n.t("cwebp 已就绪", "cwebp Ready", lang: lang) : L10n.t("需安装 cwebp", "Requires cwebp", lang: lang),
-                tint: hasCWEBP ? UI.green : UI.orange,
-                dot: true
-            )
+            if hasCWEBP {
+                StatusPill(text: L10n.t("cwebp 已就绪", "cwebp Ready", lang: lang), tint: UI.green, dot: true)
+            } else {
+                Button {
+                    onCopyBrewCommand("brew install webp")
+                } label: {
+                    StatusPill(text: L10n.t("需安装 cwebp · 复制", "Requires cwebp · Copy", lang: lang), tint: UI.orange, dot: true)
+                }
+                .buttonStyle(.plain)
+                .help(L10n.t(
+                    "未安装 cwebp 时访达右键自动隐藏此项。点击复制安装命令：brew install webp（需先安装 Homebrew）",
+                    "Hidden in Finder until cwebp is installed. Click to copy: brew install webp (requires Homebrew)",
+                    lang: lang
+                ))
+            }
         } else if let desc = descriptor, desc.appBundleID != nil || desc.appName != nil {
             StatusPill(
                 text: isInstalled ? L10n.t("已安装", "Installed", lang: lang) : L10n.t("未安装", "Not installed", lang: lang),

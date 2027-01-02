@@ -4,22 +4,47 @@ import Foundation
 // 终端与编辑器启动
 
 extension AppModel {
+    private enum TerminalTabResult {
+        case opened
+        case notRunningOrNoWindow
+        case automationDenied
+        case failed
+    }
+
+    private static func isAutomationDenied(_ result: ShellResult) -> Bool {
+        let lower = result.output.lowercased()
+        return lower.contains("-1743")
+            || lower.contains("not authorized to send apple events")
+            || lower.contains("not permitted")
+    }
+
+    private static func percentEncodedPathQueryValue(_ path: String) -> String? {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=?#")
+        return path.addingPercentEncoding(withAllowedCharacters: allowed)
+    }
+
     func openTerminal(_ command: PendingCommand, snapshot: RightyConfig) {
         let lang = snapshot.language
         guard let directory = resolveWorkDirectory(command) else {
             AppLog.write("进入终端失败: 无法确定目录 selected=\(command.selectedPaths ?? []) targeted=\(command.targetedPath ?? "nil")")
-            showErrorAlert(
-                title: L10n.t("进入终端失败", "Failed to Open Terminal", lang: lang),
-                message: L10n.t("无法确定当前访达目录，请确认已允许小右键控制访达。", "Unable to determine active Finder folder. Allow Righty to control Finder in Automation settings.", lang: lang)
-            )
+            showAutomationPermissionAlert(appName: nil, lang: lang)
             return
         }
         let mode = snapshot.terminalOpenMode(for: "terminal")
 
-        // 新标签页只能借助 AppleScript；新窗口直接交给系统 open，由 Terminal 以该目录作为工作目录启动，不会回显 cd 命令
-        if mode == .newTab, openInNewTerminalTab(directory) {
-            AppLog.write("进入终端: mode=newTab path=\(directory.path) status=0")
-            return
+        // 新标签页需借助 AppleScript；新窗口直接交给系统 open，由 Terminal 以该目录作为工作目录启动，不会回显 cd 命令
+        if mode == .newTab {
+            switch openInNewTerminalTab(directory) {
+            case .opened:
+                AppLog.write("进入终端: mode=newTab path=\(directory.path) status=0")
+                return
+            case .automationDenied:
+                AppLog.write("进入终端新标签页失败: 终端自动化权限被拒绝，已改用新窗口并提示授权")
+                showAutomationPermissionAlert(appName: L10n.t("终端", "Terminal", lang: lang), lang: lang)
+            case .notRunningOrNoWindow, .failed:
+                break
+            }
         }
 
         let result = Shell.run("/usr/bin/open", ["-a", "Terminal", directory.path], lang: lang)
@@ -33,25 +58,72 @@ extension AppModel {
         }
     }
 
-    /// 在已有的 Terminal 窗口里新开标签页。终端未运行或没有窗口时返回 false，由调用方改用 open 新开窗口。
-    private func openInNewTerminalTab(_ directory: URL) -> Bool {
+    /// 在已有的 Terminal 窗口里新开标签页。
+    /// macOS 26+ 使用原生 `do script in new tab`；macOS 14/15 无该语法，改为在已授辅助功能权限时用 Cmd+T + selected tab 兼容执行。
+    private func openInNewTerminalTab(_ directory: URL) -> TerminalTabResult {
         let running = NSWorkspace.shared.runningApplications.contains {
             $0.bundleIdentifier == "com.apple.Terminal" && !$0.isTerminated
         }
-        guard running else { return false }
-        let script = """
+        guard running else { return .notRunningOrNoWindow }
+
+        let osMajor = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        if osMajor >= 26 {
+            let modernScript = """
+            on run argv
+                set targetDir to item 1 of argv
+                tell application "Terminal"
+                    if (count of windows) is 0 then return "none"
+                    activate
+                    do script in new tab (" cd " & quoted form of targetDir & " && \(Self.terminalResetCommand)")
+                    return "ok"
+                end tell
+            end run
+            """
+            let osa = AppleScriptRunner.run(modernScript, arguments: [directory.path])
+            if osa.status == 0 {
+                if osa.output.contains("ok") { return .opened }
+                if osa.output.contains("none") { return .notRunningOrNoWindow }
+            }
+            if Self.isAutomationDenied(osa) {
+                return .automationDenied
+            }
+            AppLog.write("终端新标签页(原生)失败: status=\(osa.status) out=\(osa.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+
+        // macOS 14 / 15 兼容路径：仅在已授予辅助功能权限时用 Cmd+T 新建标签页
+        guard CloudMenuMonitor.isAccessibilityGranted else {
+            AppLog.write("终端新标签页(macOS \(osMajor))回退: 未授予辅助功能权限，已改为 open -a Terminal")
+            return .failed
+        }
+        let legacyScript = """
         on run argv
             set targetDir to item 1 of argv
             tell application "Terminal"
                 if (count of windows) is 0 then return "none"
                 activate
-                do script in new tab (" cd " & quoted form of targetDir & " && \(Self.terminalResetCommand)")
+            end tell
+            tell application "System Events"
+                tell process "Terminal"
+                    keystroke "t" using {command down}
+                end tell
+            end tell
+            delay 0.15
+            tell application "Terminal"
+                do script (" cd " & quoted form of targetDir & " && \(Self.terminalResetCommand)") in selected tab of front window
                 return "ok"
             end tell
         end run
         """
-        let osa = AppleScriptRunner.run(script, arguments: [directory.path])
-        return osa.status == 0 && osa.output.contains("ok")
+        let fallback = AppleScriptRunner.run(legacyScript, arguments: [directory.path])
+        if fallback.status == 0 {
+            if fallback.output.contains("ok") { return .opened }
+            if fallback.output.contains("none") { return .notRunningOrNoWindow }
+        }
+        if Self.isAutomationDenied(fallback) {
+            return .automationDenied
+        }
+        AppLog.write("终端新标签页(兼容)失败: status=\(fallback.status) out=\(fallback.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+        return .failed
     }
 
     /// 清屏并清掉滚动缓冲区，上滑也看不到启动时敲入的 cd 命令
@@ -60,6 +132,13 @@ extension AppModel {
     func openTerminalApp(key: String? = nil, appURL: URL, directory: URL, mode: TerminalOpenMode, displayName: String, snapshot: RightyConfig) {
         let lang = snapshot.language
         let lowerName = appURL.deletingPathExtension().lastPathComponent.lowercased()
+
+        func failLaunch(_ output: String) {
+            showErrorAlert(
+                title: L10n.t("\(displayName)失败", "\(displayName) Failed", lang: lang),
+                message: output.isEmpty ? L10n.t("无法启动 \(appURL.lastPathComponent)", "Could not launch \(appURL.lastPathComponent)", lang: lang) : output
+            )
+        }
 
         // 系统 Terminal.app（当用户通过自定义 App 添加时也复用原生 AppleScript 精确模式）
         if lowerName == "terminal" {
@@ -72,7 +151,7 @@ extension AppModel {
             return
         }
 
-        // iTerm2：用 AppleScript 区分新窗口 / 新标签页，冷启动时复用默认窗口避免开两个
+        // iTerm2：用 AppleScript 区分新窗口 / 新标签页；权限被拒或失败时只回退 open -a，绝不走 -na 产生双实例
         if key == "openITerm2" || lowerName.contains("iterm") {
             let wasRunning = NSWorkspace.shared.runningApplications.contains {
                 $0.bundleIdentifier == "com.googlecode.iterm2" && !$0.isTerminated
@@ -141,28 +220,38 @@ extension AppModel {
                 AppLog.write("\(displayName): mode=\(mode.rawValue) path=\(directory.path) status=0")
                 return
             }
+            AppLog.write("\(displayName) AppleScript 失败: status=\(osa.status) out=\(osa.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+            if Self.isAutomationDenied(osa) {
+                showAutomationPermissionAlert(appName: "iTerm2", lang: lang)
+            }
+            // 安全回退 open -a 复用单实例，避免 open -na --args 启动损坏的重复 Dock 图标
+            let fallback = Shell.run("/usr/bin/open", ["-a", appURL.path, directory.path], lang: lang)
+            let fallbackOut = fallback.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            AppLog.write("\(displayName)(fallback open -a): path=\(directory.path) status=\(fallback.status) out=\(fallbackOut)")
+            if fallback.status != 0 && !Self.isAutomationDenied(osa) {
+                failLaunch(fallbackOut)
+            }
+            return
         }
 
-        // Warp：官方 URL Scheme 区分 new_window / new_tab
-        if key == "openWarp" || lowerName == "warp" {
-            var allowed = CharacterSet.urlQueryAllowed
-            allowed.remove(charactersIn: "&+=?#")
-            if let encoded = directory.path.addingPercentEncoding(withAllowedCharacters: allowed) {
+        // Warp / Warp Preview：显式传入 -a <appURL.path> 确保 Preview 版也能精准接收 warp:// 链接
+        if key == "openWarp" || lowerName.contains("warp") {
+            if let encoded = Self.percentEncodedPathQueryValue(directory.path) {
                 let action = (mode == .newWindow) ? "new_window" : "new_tab"
                 let urlStr = "warp://action/\(action)?path=\(encoded)"
-                let res = Shell.run("/usr/bin/open", [urlStr], lang: lang)
+                let res = Shell.run("/usr/bin/open", ["-a", appURL.path, urlStr], lang: lang)
                 if res.status == 0 {
                     AppLog.write("\(displayName): mode=\(mode.rawValue) url=\(urlStr) status=0")
                     return
                 }
             }
-        }
-
-        func failLaunch(_ output: String) {
-            showErrorAlert(
-                title: L10n.t("\(displayName)失败", "\(displayName) Failed", lang: lang),
-                message: output.isEmpty ? L10n.t("无法启动 \(appURL.lastPathComponent)", "Could not launch \(appURL.lastPathComponent)", lang: lang) : output
-            )
+            let fallback = Shell.run("/usr/bin/open", ["-a", appURL.path, directory.path], lang: lang)
+            let output = fallback.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            AppLog.write("\(displayName)(fallback): path=\(directory.path) status=\(fallback.status) out=\(output)")
+            if fallback.status != 0 {
+                failLaunch(output)
+            }
+            return
         }
 
         // Ghostty：已运行时用 open -a 复用单实例避免 Dock 出现重复图标
@@ -262,7 +351,18 @@ extension AppModel {
             return
         }
 
-        // 通用终端（Tabby / Hyper / 自定义终端）
+        // Electron 终端（Tabby / Hyper）：禁用 open -na --args <dir> 以免撞单实例锁或丢目录参数
+        if key == "openTabby" || lowerName.contains("tabby") || key == "openHyper" || lowerName == "hyper" {
+            let result = Shell.run("/usr/bin/open", ["-a", appURL.path, directory.path], lang: lang)
+            let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            AppLog.write("\(displayName): mode=\(mode.rawValue) path=\(directory.path) status=\(result.status) out=\(output)")
+            if result.status != 0 {
+                failLaunch(output)
+            }
+            return
+        }
+
+        // 通用自定义终端
         let args: [String]
         if mode == .newWindow {
             args = ["-na", appURL.path, "--args", directory.path]
@@ -301,10 +401,7 @@ extension AppModel {
         if descriptor.isTerminalApp {
             guard let dir = resolveWorkDirectory(command) ?? urls.first?.deletingLastPathComponent() else {
                 AppLog.write("\(descriptor.name)失败: 没有目标目录")
-                showErrorAlert(
-                    title: L10n.t("\(displayName)失败", "\(displayName) Failed", lang: lang),
-                    message: L10n.t("无法确定目标目录，请确认已允许小右键控制访达。", "Unable to determine target folder. Allow Righty to control Finder in Automation settings.", lang: lang)
-                )
+                showAutomationPermissionAlert(appName: nil, lang: lang)
                 return
             }
             let mode = snapshot.terminalOpenMode(for: descriptor.key)
@@ -322,12 +419,33 @@ extension AppModel {
         }
         guard !targets.isEmpty else {
             AppLog.write("\(descriptor.name)失败: 没有目标路径")
-            showErrorAlert(
-                title: L10n.t("\(displayName)失败", "\(displayName) Failed", lang: lang),
-                message: L10n.t("无法确定目标文件或目录，请确认已允许小右键控制访达。", "Unable to determine target file or folder. Allow Righty to control Finder in Automation settings.", lang: lang)
-            )
+            showAutomationPermissionAlert(appName: nil, lang: lang)
             return
         }
+
+        // Obsidian 忽略普通 open -a 路径参数，改用官方 obsidian://open?path=... URI 方案
+        if descriptor.key == "openObsidian" || descriptor.appBundleID == "md.obsidian" {
+            var failures: [String] = []
+            for target in targets {
+                if let encoded = Self.percentEncodedPathQueryValue(target.path) {
+                    let uri = "obsidian://open?path=\(encoded)"
+                    let res = Shell.run("/usr/bin/open", ["-a", appURL.path, uri], lang: lang)
+                    let out = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    AppLog.write("\(descriptor.name)(uri): path=\(target.path) status=\(res.status) out=\(out)")
+                    if res.status != 0 {
+                        failures.append(out.isEmpty ? target.lastPathComponent : out)
+                    }
+                }
+            }
+            if !failures.isEmpty {
+                showErrorAlert(
+                    title: L10n.t("\(displayName)失败", "\(displayName) Failed", lang: lang),
+                    message: failures.prefix(3).joined(separator: "\n")
+                )
+            }
+            return
+        }
+
         let result = Shell.run("/usr/bin/open", ["-a", appURL.path] + targets.map(\.path), lang: lang)
         let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
         AppLog.write("\(descriptor.name): paths=\(AppLog.summarize(paths: targets.map(\.path))) status=\(result.status) out=\(output)")
@@ -353,10 +471,7 @@ extension AppModel {
         if isTerminal {
             guard let dir = resolveWorkDirectory(command) ?? urls.first?.deletingLastPathComponent() else {
                 AppLog.write("自定义终端失败: 没有目标目录 \(appPath)")
-                showErrorAlert(
-                    title: L10n.t("打开终端失败", "Failed to Open Terminal", lang: lang),
-                    message: L10n.t("无法确定目标目录，请确认已允许小右键控制访达。", "Unable to determine target folder. Allow Righty to control Finder in Automation settings.", lang: lang)
-                )
+                showAutomationPermissionAlert(appName: nil, lang: lang)
                 return
             }
             let appURL = URL(fileURLWithPath: appPath)
@@ -376,15 +491,33 @@ extension AppModel {
         }
         guard !targets.isEmpty else {
             AppLog.write("自定义 App 失败: 没有目标路径 \(appPath)")
-            showErrorAlert(
-                title: L10n.t("打开应用失败", "Failed to Open App", lang: lang),
-                message: L10n.t("无法确定目标文件或目录，请确认已允许小右键控制访达。", "Unable to determine target file or folder. Allow Righty to control Finder in Automation settings.", lang: lang)
-            )
+            showAutomationPermissionAlert(appName: nil, lang: lang)
             return
         }
+
+        // 自定义添加 Obsidian 时同样走 URI 协议
+        let appURL = URL(fileURLWithPath: appPath)
+        if Bundle(url: appURL)?.bundleIdentifier == "md.obsidian"
+            || appURL.deletingPathExtension().lastPathComponent.lowercased() == "obsidian" {
+            var failures: [String] = []
+            for target in targets {
+                if let encoded = Self.percentEncodedPathQueryValue(target.path) {
+                    let res = Shell.run("/usr/bin/open", ["-a", appPath, "obsidian://open?path=\(encoded)"], lang: lang)
+                    if res.status != 0 {
+                        let out = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                        failures.append(out.isEmpty ? target.lastPathComponent : out)
+                    }
+                }
+            }
+            if !failures.isEmpty {
+                showErrorAlert(title: L10n.t("打开应用失败", "Failed to Open App", lang: lang), message: failures.prefix(3).joined(separator: "\n"))
+            }
+            return
+        }
+
         let result = Shell.run("/usr/bin/open", ["-a", appPath] + targets.map(\.path), lang: lang)
         let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        AppLog.write("自定义 App(\(URL(fileURLWithPath: appPath).lastPathComponent)): paths=\(AppLog.summarize(paths: targets.map(\.path))) status=\(result.status)")
+        AppLog.write("自定义 App(\(appURL.lastPathComponent)): paths=\(AppLog.summarize(paths: targets.map(\.path))) status=\(result.status)")
         if result.status != 0 {
             showErrorAlert(
                 title: L10n.t("打开应用失败", "Failed to Open App", lang: lang),

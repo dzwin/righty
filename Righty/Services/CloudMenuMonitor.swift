@@ -14,15 +14,26 @@ final class CloudMenuMonitor: NSObject {
     private var workspaceObserver: NSObjectProtocol?
 
     private var isFinderFrontmost: Bool = false
+    private var finderPID: pid_t = 0
     private var activeConfig = CloudMenuConfig()
     private var isShowingMenu = false
     private var pendingCommands: [Int: PendingCommand] = [:]
     private var nextTag = 100
 
+    private enum FinderContextResult {
+        case resolved(selected: [URL], targeted: URL?)
+        case permissionDenied
+        case unavailable
+    }
+
     init(model: AppModel) {
         self.model = model
         super.init()
-        isFinderFrontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder"
+        if let front = NSWorkspace.shared.frontmostApplication,
+           front.bundleIdentifier == "com.apple.finder" {
+            isFinderFrontmost = true
+            finderPID = front.processIdentifier
+        }
         workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
@@ -32,6 +43,7 @@ final class CloudMenuMonitor: NSObject {
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             let isFinder = (app?.bundleIdentifier == "com.apple.finder")
             self.isFinderFrontmost = isFinder
+            self.finderPID = isFinder ? (app?.processIdentifier ?? 0) : 0
             // 用户在系统设置刚授予辅助功能权限后直接切回访达，无需重新打开设置窗口即可自动拉起监听
             if isFinder, self.activeConfig.isAnyEnabled, self.eventTap == nil, Self.isAccessibilityGranted {
                 self.start()
@@ -149,11 +161,129 @@ final class CloudMenuMonitor: NSObject {
             return Unmanaged.passUnretained(event)
         }
 
+        // 在吞掉点击前用 AXUIElement 检查光标下控件，放行工具栏、侧边栏、表单、输入框、废纸篓与黑名单区域
+        guard shouldInterceptClick(at: event) else {
+            return Unmanaged.passUnretained(event)
+        }
+
         let mousePoint = NSEvent.mouseLocation
         DispatchQueue.main.async { [weak self] in
             self?.presentFinderMenu(at: mousePoint)
         }
         return nil
+    }
+
+    private static let passthroughAXRoles: Set<String> = [
+        kAXToolbarRole as String,
+        kAXMenuBarRole as String,
+        kAXMenuBarItemRole as String,
+        kAXMenuRole as String,
+        kAXMenuItemRole as String,
+        kAXSheetRole as String,
+        kAXDrawerRole as String,
+        kAXPopoverRole as String,
+        kAXTextFieldRole as String,
+        kAXTextAreaRole as String,
+        kAXComboBoxRole as String,
+        kAXButtonRole as String,
+        kAXPopUpButtonRole as String,
+        kAXMenuButtonRole as String,
+        kAXScrollBarRole as String,
+        kAXTabGroupRole as String,
+        "AXSearchField",
+        "AXCloseButton",
+        "AXMinimizeButton",
+        "AXFullScreenButton",
+        "AXZoomButton",
+        "AXTitleBar",
+    ]
+
+    private func axStringAttribute(_ element: AXUIElement, _ attr: String) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attr as CFString, &value) == .success else { return nil }
+        return value as? String
+    }
+
+    private func axURLAttribute(_ element: AXUIElement) -> URL? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXURLAttribute as CFString, &value) == .success else { return nil }
+        if let url = value as? URL { return url }
+        if let nsurl = value as? NSURL { return nsurl as URL }
+        if let str = value as? String { return URL(string: str) }
+        return nil
+    }
+
+    private func axDocumentURLAttribute(_ element: AXUIElement) -> URL? {
+        guard let str = axStringAttribute(element, kAXDocumentAttribute as String) else { return nil }
+        return URL(string: str)
+    }
+
+    private func shouldInterceptClick(at event: CGEvent) -> Bool {
+        let loc = event.location
+        let systemWide = AXUIElementCreateSystemWide()
+        var hitElement: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(systemWide, Float(loc.x), Float(loc.y), &hitElement) == .success,
+              let startElement = hitElement else {
+            return true
+        }
+
+        // 若光标下是其他 App 的悬浮窗口（如聚焦搜索/通知/快速查看），直接放行
+        var pid: pid_t = 0
+        if AXUIElementGetPid(startElement, &pid) == .success,
+           finderPID > 0, pid != finderPID {
+            return false
+        }
+
+        let config = model?.config
+        var current: AXUIElement? = startElement
+        var depth = 0
+        while let el = current, depth < 8 {
+            if let role = axStringAttribute(el, kAXRoleAttribute as String) {
+                if Self.passthroughAXRoles.contains(role) {
+                    return false
+                }
+                // 跳过访达侧边栏（Sidebar）的点击
+                if role == (kAXOutlineRole as String) || role == (kAXScrollAreaRole as String) {
+                    let ident = (axStringAttribute(el, kAXIdentifierAttribute as String) ?? "").lowercased()
+                    let desc = (axStringAttribute(el, kAXDescriptionAttribute as String) ?? "").lowercased()
+                    if ident.contains("sidebar") || desc.contains("sidebar") || desc.contains("边栏") {
+                        return false
+                    }
+                }
+            }
+            if let subrole = axStringAttribute(el, kAXSubroleAttribute as String) {
+                if subrole == "AXSearchField" || subrole == "AXCloseButton" || subrole == "AXZoomButton"
+                    || subrole == "AXMinimizeButton" || subrole == "AXFullScreenButton" || subrole == "AXSheet" {
+                    return false
+                }
+            }
+            if let url = axURLAttribute(el) ?? axDocumentURLAttribute(el), url.isFileURL {
+                if MenuModelBuilder.isTrashPath(url.path) {
+                    return false
+                }
+                if let config {
+                    if config.diskScope == .systemOnly && MenuModelBuilder.isOnExternalVolume(url) {
+                        return false
+                    }
+                    if MenuModelBuilder.isBlacklisted(
+                        selectedPaths: [url.path],
+                        targetedPath: nil,
+                        blacklistedDirs: config.blacklistedDirs
+                    ) {
+                        return false
+                    }
+                }
+            }
+            var parentRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentRef) == .success,
+                  let rawParent = parentRef,
+                  CFGetTypeID(rawParent) == AXUIElementGetTypeID() else {
+                break
+            }
+            current = (rawParent as! AXUIElement)
+            depth += 1
+        }
+        return true
     }
 
     // MARK: - 采集访达当前上下文并弹出菜单
@@ -163,31 +293,28 @@ final class CloudMenuMonitor: NSObject {
         isShowingMenu = true
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let context = Self.queryFinderContext()
+            let contextResult = Self.queryFinderContext()
             DispatchQueue.main.async {
                 guard let self else { return }
                 defer { self.isShowingMenu = false }
-                guard let context else {
-                    let lang = model.config.language
-                    model.showErrorAlert(
-                        title: L10n.t("无法获取访达当前目录", "Unable to Get Active Finder Folder", lang: lang),
-                        message: L10n.t(
-                            "云盘快捷菜单需要通过自动化读取访达选中项与目录。请在「系统设置 → 隐私与安全性 → 自动化」中允许小右键控制访达。",
-                            "The cloud folder shortcut menu needs Automation access to Finder. Allow Righty to control Finder in System Settings → Privacy & Security → Automation.",
-                            lang: lang
-                        )
-                    )
+                let lang = model.config.language
+                switch contextResult {
+                case .permissionDenied:
+                    model.showAutomationPermissionAlert(appName: L10n.t("访达", "Finder", lang: lang), lang: lang)
                     return
-                }
-                guard let menu = self.buildMenu(model: model, selected: context.selected, targeted: context.targeted) else {
+                case .unavailable:
                     return
+                case .resolved(let selected, let targeted):
+                    guard let menu = self.buildMenu(model: model, selected: selected, targeted: targeted) else {
+                        return
+                    }
+                    menu.popUp(positioning: nil, at: screenLocation, in: nil)
                 }
-                menu.popUp(positioning: nil, at: screenLocation, in: nil)
             }
         }
     }
 
-    private static func queryFinderContext() -> (selected: [URL], targeted: URL)? {
+    private static func queryFinderContext() -> FinderContextResult {
         let script = """
         tell application "Finder"
             set selPaths to {}
@@ -204,19 +331,21 @@ final class CloudMenuMonitor: NSObject {
             end try
 
             set targetPath to ""
-            try
-                set targetPath to POSIX path of (insertion location as alias)
-            on error
+            if (count of Finder windows) is 0 then
                 try
-                    if (count of Finder windows) > 0 then
-                        set targetPath to POSIX path of (target of front Finder window as alias)
-                    else
-                        set targetPath to POSIX path of (path to desktop folder as alias)
-                    end if
-                on error
                     set targetPath to POSIX path of (path to desktop folder as alias)
                 end try
-            end try
+            else
+                try
+                    set targetPath to POSIX path of (insertion location as alias)
+                on error
+                    try
+                        set targetPath to POSIX path of (target of front Finder window as alias)
+                    on error
+                        set targetPath to ""
+                    end try
+                end try
+            end if
 
             set AppleScript's text item delimiters to linefeed
             return targetPath & linefeed & "---SEL---" & linefeed & (selPaths as text)
@@ -225,17 +354,20 @@ final class CloudMenuMonitor: NSObject {
 
         let result = AppleScriptRunner.run(script, timeout: 6)
         guard result.status == 0 else {
-            AppLog.write("云盘快捷菜单查询访达失败: status=\(result.status) out=\(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
-            return nil
+            let trimmedOut = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            AppLog.write("云盘快捷菜单查询访达失败: status=\(result.status) out=\(trimmedOut)")
+            let lower = trimmedOut.lowercased()
+            if lower.contains("-1743") || lower.contains("not authorized") || lower.contains("not permitted") {
+                return .permissionDenied
+            }
+            return .unavailable
         }
 
         let parts = result.output.components(separatedBy: "\n---SEL---\n")
         let targetRaw = (parts.first ?? "").trimmingCharacters(in: .newlines)
-        guard !targetRaw.isEmpty, FileManager.default.fileExists(atPath: targetRaw) else {
-            AppLog.write("云盘快捷菜单查询访达目录无效: raw=\(targetRaw)")
-            return nil
-        }
-        let targeted = URL(fileURLWithPath: targetRaw)
+        let targeted: URL? = (!targetRaw.isEmpty && FileManager.default.fileExists(atPath: targetRaw))
+            ? URL(fileURLWithPath: targetRaw)
+            : nil
 
         var selected: [URL] = []
         if parts.count > 1 {
@@ -246,7 +378,10 @@ final class CloudMenuMonitor: NSObject {
                 }
             }
         }
-        return (selected, targeted)
+        if targeted == nil && selected.isEmpty {
+            return .unavailable
+        }
+        return .resolved(selected: selected, targeted: targeted)
     }
 
     // MARK: - 构建菜单
@@ -258,10 +393,10 @@ final class CloudMenuMonitor: NSObject {
         return tag
     }
 
-    private func baseCommand(action: CommandAction, selected: [URL], targeted: URL) -> PendingCommand {
+    private func baseCommand(action: CommandAction, selected: [URL], targeted: URL?) -> PendingCommand {
         var cmd = PendingCommand(action: action)
         cmd.selectedPaths = selected.map(\.path)
-        cmd.targetedPath = targeted.path
+        cmd.targetedPath = targeted?.path
         cmd.isContainer = selected.isEmpty
         return cmd
     }
@@ -295,15 +430,21 @@ final class CloudMenuMonitor: NSObject {
         return img
     }
 
-    private func buildMenu(model: AppModel, selected: [URL], targeted: URL) -> NSMenu? {
+    private func buildMenu(model: AppModel, selected: [URL], targeted: URL?) -> NSMenu? {
         pendingCommands.removeAll()
         nextTag = 100
 
         let config = model.config
+        let selectedPaths = selected.map(\.path)
+
+        // 废纸篓不弹出菜单
+        if MenuModelBuilder.isInTrash(selectedPaths: selectedPaths, targetedPath: targeted?.path) {
+            return nil
+        }
 
         // 仅系统盘模式下忽略外接磁盘
         if config.diskScope == .systemOnly {
-            let checkURLs = selected.isEmpty ? [targeted] : Array(selected.prefix(8))
+            let checkURLs = selected.isEmpty ? (targeted.map { [$0] } ?? []) : Array(selected.prefix(8))
             if checkURLs.contains(where: { MenuModelBuilder.isOnExternalVolume($0) }) {
                 return nil
             }
@@ -311,8 +452,8 @@ final class CloudMenuMonitor: NSObject {
 
         // 黑名单目录不弹出菜单
         if MenuModelBuilder.isBlacklisted(
-            selectedPaths: selected.map(\.path),
-            targetedPath: targeted.path,
+            selectedPaths: selectedPaths,
+            targetedPath: targeted?.path,
             blacklistedDirs: config.blacklistedDirs
         ) {
             return nil
@@ -324,6 +465,30 @@ final class CloudMenuMonitor: NSObject {
         menu.autoenablesItems = false
 
         let isItemContext = !selected.isEmpty
+        // 顶部只读目标提示行，避免用户误对先前的陈旧选中项执行操作
+        let targetHeaderTitle: String?
+        if isItemContext {
+            if selected.count == 1 {
+                let name = MenuModelBuilder.truncatedMenuDisplayName(selected[0].lastPathComponent)
+                targetHeaderTitle = L10n.t("当前目标：\(name)", "Target: \(name)", lang: lang)
+            } else {
+                targetHeaderTitle = L10n.t("当前目标：已选 \(selected.count) 项", "Target: \(selected.count) items", lang: lang)
+            }
+        } else if let targeted {
+            let rawName = targeted.lastPathComponent.isEmpty ? targeted.path : targeted.lastPathComponent
+            let name = MenuModelBuilder.truncatedMenuDisplayName(rawName)
+            targetHeaderTitle = L10n.t("当前目录：\(name)", "Folder: \(name)", lang: lang)
+        } else {
+            targetHeaderTitle = nil
+        }
+        if let targetHeaderTitle {
+            let headerItem = NSMenuItem(title: targetHeaderTitle, action: nil, keyEquivalent: "")
+            headerItem.isEnabled = false
+            menu.addItem(headerItem)
+            menu.addItem(.separator())
+        }
+        let headerItemCount = menu.items.count
+
         let plan = MenuModelBuilder.buildPlan(
             config: config,
             isItemContext: isItemContext,
@@ -455,8 +620,11 @@ final class CloudMenuMonitor: NSObject {
             menu.addItem(iconItem)
         }
 
-        // 5. 剪切粘贴（空白处或单选文件夹）
-        if plan.showPasteCutMenu, let cutState = CutClipboardStore.activeState() {
+        // 5. 剪切粘贴（空白处或单选文件夹，禁止粘贴到被剪切文件夹自身或其子目录）
+        let pasteTargetDir = isItemContext ? selected.first : targeted
+        if plan.showPasteCutMenu,
+           let cutState = CutClipboardStore.activeState(),
+           MenuModelBuilder.canPasteCut(paths: cutState.paths, into: pasteTargetDir) {
             let pasteTitle = L10n.t("粘贴（移动 \(cutState.paths.count) 项）", "Paste (Move \(cutState.paths.count) item(s))", lang: lang)
             let pasteItem = NSMenuItem(title: pasteTitle, action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
             pasteItem.target = self
@@ -469,6 +637,7 @@ final class CloudMenuMonitor: NSObject {
         var submenus: [ToolboxGroup: NSMenu] = [:]
         for entry in plan.entries {
             let item: NSMenuItem
+            let isDestructiveItem: Bool
             switch entry {
             case .builtin(let tb, let desc):
                 let title = MenuModelBuilder.dynamicTitle(
@@ -490,8 +659,14 @@ final class CloudMenuMonitor: NSObject {
                 }
                 var cmd = baseCommand(action: .toolbox, selected: selected, targeted: targeted)
                 cmd.toolboxKey = tb.key
+                if tb.key == "toggleLock" {
+                    cmd.targetState = !plan.allTargetsLocked
+                } else if tb.key == "toggleFileExtension" {
+                    cmd.targetState = !plan.allFileExtensionsHidden
+                }
                 mi.tag = register(cmd)
                 item = mi
+                isDestructiveItem = MenuModelBuilder.destructiveToolboxKeys.contains(tb.key)
             case .customApp(let app):
                 let mi = NSMenuItem(title: app.name, action: #selector(triggerMenuAction(_:)), keyEquivalent: "")
                 mi.target = self
@@ -503,11 +678,15 @@ final class CloudMenuMonitor: NSObject {
                 cmd.isTerminalApp = app.isTerminal
                 mi.tag = register(cmd)
                 item = mi
+                isDestructiveItem = false
             }
 
             let group = entry.group
             if plan.shouldFold(group, grouping: config.menuGrouping) {
                 if let sub = submenus[group] {
+                    if isDestructiveItem && !sub.items.isEmpty && !(sub.items.last?.isSeparatorItem ?? false) {
+                        sub.addItem(.separator())
+                    }
                     sub.addItem(item)
                 } else {
                     let groupTitle = L10n.groupTitle(group, lang: lang)
@@ -521,11 +700,14 @@ final class CloudMenuMonitor: NSObject {
                     menu.addItem(parent)
                 }
             } else {
+                if isDestructiveItem && menu.items.count > headerItemCount && !(menu.items.last?.isSeparatorItem ?? false) {
+                    menu.addItem(.separator())
+                }
                 menu.addItem(item)
             }
         }
 
-        return menu
+        return menu.items.count > headerItemCount ? menu : nil
     }
 
     private func buildSendToSubmenu(
@@ -534,7 +716,7 @@ final class CloudMenuMonitor: NSObject {
         dirs: [CommonDir],
         action: CommandAction,
         selected: [URL],
-        targeted: URL,
+        targeted: URL?,
         showIcons: Bool,
         lang: AppLanguage
     ) -> NSMenuItem {

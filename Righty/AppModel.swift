@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Darwin
+import FinderSync
 import ImageIO
 import ServiceManagement
 import SwiftUI
@@ -43,21 +44,26 @@ final class AppModel: ObservableObject {
     @Published var automationFinderStatus: FinderAutomationStatus = .unknown
     @Published var isDesktopOrDocumentsInICloud: Bool = false
     @Published var readinessBannerDismissed: Bool = UserDefaults.standard.bool(forKey: "readinessBannerDismissed")
+    @Published private(set) var dismissedReadinessTipIDs: Set<String> = Set(
+        UserDefaults.standard.stringArray(forKey: "dismissedReadinessTipIDs") ?? []
+    )
     @Published var activeBackgroundTasks: [BackgroundTaskItem] = []
     @Published var updateStatus: UpdateCheckResult?
     @Published var isCheckingUpdate: Bool = false
     // 刷新外部工具、已装 App 和文件夹缓存的触发计数
     @Published var assetRefreshToken: Int = 0
+    private(set) var isPreparingForUninstall: Bool = false
 
     private var cloudMenuMonitor: CloudMenuMonitor?
     private var commandWatcher: CommandWatcher?
     private var cutPasteboardMonitorTimer: Timer?
 
-    // 扩展的启用状态由 App 自己记住。macOS 15 上 pluginkit -m 会被系统拒绝，
-    // 扩展进程又由访达按需加载，靠 pgrep 猜会出现停用后仍显示“运行中”的情况。
+    // 扩展启用状态优先以系统 FIFinderSyncController.isExtensionEnabled 为准，本地键仅记录用户主动操作意图与升级指纹
     private let extensionEnabledKey = "extensionEnabled"
     private let extensionNeedsRestartKey = "extensionNeedsRestart"
+    private let extensionFingerprintKey = "lastRegisteredExtensionFingerprint"
     private let readinessBannerDismissedKey = "readinessBannerDismissed"
+    private let dismissedReadinessTipsKey = "dismissedReadinessTipIDs"
 
     var extensionState: String {
         L10n.extensionStateLabel(
@@ -67,10 +73,21 @@ final class AppModel: ObservableObject {
         )
     }
 
+    var isRunningFromTranslocatedOrDMG: Bool {
+        let path = Bundle.main.bundlePath
+        return path.hasPrefix("/Volumes/") || path.contains("/AppTranslocation/")
+    }
+
     let extensionBundleID = ConfigStore.extensionBundleID
     let savePanelDelegate = SavePanelDelegate()
-    // 轻量即时操作队列（新建、拷贝路径、打开终端等），不被压缩/解压阻塞
+    // 轻量即时操作队列（新建、拷贝路径、剪切等状态性轻量动作），不被压缩/解压或阻塞子进程卡住
     let commandQueue = DispatchQueue(label: "com.dzwin.righty.commands", qos: .userInitiated)
+    // 并行子进程/AppleScript 轻量队列（打开目录、打开终端/App、批量改隐藏/锁/图标），避免单个慢动作堵死全部右键
+    private let subprocessCommandQueue = DispatchQueue(
+        label: "com.dzwin.righty.subprocess",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
     // 耗时后台队列（压缩、解压、图片转换、递归授权），最多并行 2 项，入队立即可见
     let taskQueue = BackgroundTaskQueue(maxConcurrent: 2)
     private let configSaveQueue = DispatchQueue(label: "com.dzwin.righty.configSave", qos: .utility)
@@ -87,6 +104,7 @@ final class AppModel: ObservableObject {
     private let stagingMonitorLock = NSLock()
     private var taskStagingDirs: [UUID: URL] = [:]
     private var isRefreshingStagingSizes = false
+    private var lastStagingSizeRefreshAt: TimeInterval = 0
 
     init() {
         let loadedResult = ConfigStore.loadWithStatus()
@@ -180,6 +198,7 @@ final class AppModel: ObservableObject {
         let pending = pendingSaveConfig
         pendingSaveConfig = nil
         pendingSaveNotifyFinder = false
+        guard !isPreparingForUninstall else { return }
         configSaveQueue.sync {
             if let pending {
                 ConfigStore.save(pending)
@@ -187,8 +206,22 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func discardPendingConfigSave() {
+        pendingConfigSaveWorkItem?.cancel()
+        pendingConfigSaveWorkItem = nil
+        pendingSaveConfig = nil
+        pendingSaveNotifyFinder = false
+    }
+
     func notifyFinderCacheRefresh() {
         postConfigChangedNotification()
+    }
+
+    func refreshDetectedToolsNow() {
+        lastDynamicAssetRefreshAt = Date()
+        UIAssetCache.shared.clearDynamicCaches()
+        notifyFinderCacheRefresh()
+        prewarmAssetsAndNotify(config: config)
     }
 
     @discardableResult
@@ -213,11 +246,13 @@ final class AppModel: ObservableObject {
     }
 
     func refreshBackgroundTaskWrittenBytes() {
+        let now = Date().timeIntervalSinceReferenceDate
         stagingMonitorLock.lock()
-        guard !isRefreshingStagingSizes, !taskStagingDirs.isEmpty else {
+        guard !isRefreshingStagingSizes, !taskStagingDirs.isEmpty, (now - lastStagingSizeRefreshAt) >= 1.4 else {
             stagingMonitorLock.unlock()
             return
         }
+        lastStagingSizeRefreshAt = now
         isRefreshingStagingSizes = true
         let snapshot = taskStagingDirs
         stagingMonitorLock.unlock()
@@ -396,6 +431,27 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.set(true, forKey: readinessBannerDismissedKey)
     }
 
+    func isReadinessTipDismissed(_ id: String) -> Bool {
+        dismissedReadinessTipIDs.contains(id)
+    }
+
+    func dismissReadinessTip(_ id: String) {
+        guard dismissedReadinessTipIDs.insert(id).inserted else { return }
+        UserDefaults.standard.set(Array(dismissedReadinessTipIDs).sorted(), forKey: dismissedReadinessTipsKey)
+    }
+
+    func resetDismissedReadinessTips() {
+        guard !dismissedReadinessTipIDs.isEmpty || readinessBannerDismissed else { return }
+        dismissedReadinessTipIDs.removeAll()
+        UserDefaults.standard.removeObject(forKey: dismissedReadinessTipsKey)
+        readinessBannerDismissed = false
+        UserDefaults.standard.set(false, forKey: readinessBannerDismissedKey)
+    }
+
+    var hasDismissedReadinessTips: Bool {
+        !dismissedReadinessTipIDs.isEmpty || readinessBannerDismissed
+    }
+
     func setShowMenuBarIconWithConfirmation(_ visible: Bool) {
         if visible {
             config.showMenuBarIcon = true
@@ -501,6 +557,81 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func openExtensionSettings() {
+        FIFinderSyncController.showExtensionManagementInterface()
+    }
+
+    func openAutomationSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func showAutomationPermissionAlert(appName: String? = nil, lang: AppLanguage) {
+        let targetName: String
+        if let appName, !appName.isEmpty {
+            targetName = appName
+        } else {
+            targetName = L10n.t("访达", "Finder", lang: lang)
+        }
+        DispatchQueue.main.async {
+            let alert = NSAlert()
+            self.applyAppearance(to: alert)
+            alert.alertStyle = .warning
+            alert.messageText = L10n.t(
+                "需要「自动化」权限以控制 \(targetName)",
+                "Automation Permission Required for \(targetName)",
+                lang: lang
+            )
+            alert.informativeText = L10n.t(
+                "请在「系统设置 → 隐私与安全性 → 自动化」中允许小右键控制 \(targetName)，然后重试。",
+                "Allow Righty to control \(targetName) in System Settings → Privacy & Security → Automation, then try again.",
+                lang: lang
+            )
+            alert.addButton(withTitle: L10n.t("打开系统设置", "Open System Settings", lang: lang))
+            alert.addButton(withTitle: L10n.t("好", "OK", lang: lang))
+            NSApp.activate(ignoringOtherApps: true)
+            if alert.runModal() == .alertFirstButtonReturn {
+                self.openAutomationSettings()
+            }
+        }
+    }
+
+    func prepareForUninstall(removeUserData: Bool) {
+        guard !isExtensionBusy else { return }
+        isExtensionBusy = true
+        isPreparingForUninstall = true
+        let appex = extensionBundlePath
+        let bundleID = extensionBundleID
+        let appSupportDir = ConfigStore.directoryURL
+        let mainBundleID = Bundle.main.bundleIdentifier ?? ConfigStore.mainAppBundleID
+
+        discardPendingConfigSave()
+        cloudMenuMonitor?.stop()
+        commandWatcher?.stop()
+        cancelAllHeavyTasksOnQuit()
+        Shell.terminateAllActiveProcesses()
+        reclaimAllCutHiddenFilesSynchronouslyOnQuit()
+        try? SMAppService.mainApp.unregister()
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = Shell.run("/usr/bin/pluginkit", ["-e", "ignore", "-i", bundleID], timeout: 15)
+            _ = Shell.run("/usr/bin/pluginkit", ["-r", appex], timeout: 15)
+            if removeUserData {
+                // 等待已在途的后台配置写入完成，防止删目录后又回写 config.json
+                self.configSaveQueue.sync {}
+                try? FileManager.default.removeItem(at: appSupportDir)
+                UserDefaults.standard.removePersistentDomain(forName: mainBundleID)
+                UserDefaults.standard.synchronize()
+            }
+            _ = Shell.run("/usr/bin/killall", ["Finder"], timeout: 10)
+            DispatchQueue.main.async {
+                self.isExtensionBusy = false
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
     func executeCommandDirectly(_ command: PendingCommand) {
         dispatchCommand(command, snapshot: config, onCommandQueue: false)
     }
@@ -536,38 +667,59 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func currentExtensionFingerprint() -> String {
+        let appex = extensionBundlePath
+        let shortVer = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
+        let buildVer = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? ""
+        let binaryPath = URL(fileURLWithPath: appex)
+            .appendingPathComponent("Contents/MacOS/RightyExt").path
+        var st = stat()
+        let mtimeAndSize: String
+        if stat(binaryPath, &st) == 0 {
+            mtimeAndSize = "\(st.st_mtimespec.tv_sec):\(st.st_size)"
+        } else {
+            mtimeAndSize = "missing"
+        }
+        return "v2|\(appex)|\(shortVer)|\(buildVer)|\(mtimeAndSize)"
+    }
+
     private func autoEnableIfNeeded() {
+        // 从挂载的 DMG 或 Gatekeeper App Translocation 临时路径运行时不注册临时 .appex，避免弹出镜像/重启后扩展失效
+        if isRunningFromTranslocatedOrDMG {
+            AppLog.writeAsync("跳过注册访达扩展：当前运行在临时或镜像路径 \(Bundle.main.bundlePath)")
+            return
+        }
         let currentAppex = extensionBundlePath
-        let registeredKey = "lastRegisteredExtensionPath"
-        guard UserDefaults.standard.string(forKey: registeredKey) != currentAppex else { return }
+        let fingerprint = currentExtensionFingerprint()
+        guard UserDefaults.standard.string(forKey: extensionFingerprintKey) != fingerprint else { return }
         let bundleID = extensionBundleID
         let wasExplicitlyDisabled = (UserDefaults.standard.object(forKey: extensionEnabledKey) as? Bool) == false
-        // 首次安装或覆盖升级导致扩展路径变化时静默注册，不主动 killall Finder 打断用户
+        // 首次安装或就地覆盖升级（ad-hoc 签名/CDHash 变化）时静默重注册，不主动 killall Finder 打断用户
         DispatchQueue.global(qos: .utility).async {
             let add = Shell.run("/usr/bin/pluginkit", ["-a", currentAppex], timeout: 15)
             var ok = add.status == 0
             if ok && !wasExplicitlyDisabled {
+                _ = Shell.run("/usr/bin/pluginkit", ["-e", "ignore", "-i", bundleID], timeout: 15)
                 let use = Shell.run("/usr/bin/pluginkit", ["-e", "use", "-i", bundleID], timeout: 15)
                 ok = use.status == 0
-                AppLog.write("静默注册并启用扩展: path=\(currentAppex) add=\(add.status) use=\(use.status)")
+                AppLog.write("静默重注册并启用扩展: fp=\(fingerprint) add=\(add.status) use=\(use.status)")
             } else {
-                AppLog.write("静默注册扩展: path=\(currentAppex) add=\(add.status) skippedEnable=\(wasExplicitlyDisabled)")
+                AppLog.write("静默重注册扩展: fp=\(fingerprint) add=\(add.status) skippedEnable=\(wasExplicitlyDisabled)")
             }
             if ok {
                 DispatchQueue.main.async {
-                    UserDefaults.standard.set(currentAppex, forKey: registeredKey)
+                    UserDefaults.standard.set(currentAppex, forKey: "lastRegisteredExtensionPath")
+                    UserDefaults.standard.set(fingerprint, forKey: self.extensionFingerprintKey)
                     if !wasExplicitlyDisabled {
                         UserDefaults.standard.set(true, forKey: self.extensionEnabledKey)
                         UserDefaults.standard.set(true, forKey: self.extensionNeedsRestartKey)
-                        UserDefaults.standard.set(false, forKey: self.readinessBannerDismissedKey)
-                        self.extensionEnabled = true
                         self.extensionNeedsRestart = true
-                        self.readinessBannerDismissed = false
                     }
+                    self.refreshExtensionState()
                 }
-            } else if !wasExplicitlyDisabled {
+            } else {
                 DispatchQueue.main.async {
-                    self.extensionEnabled = false
+                    self.refreshExtensionState()
                 }
             }
         }
@@ -833,9 +985,37 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func shouldRunConcurrently(_ command: PendingCommand) -> Bool {
+        switch command.action {
+        case .openDirectory, .openCustomApp, .setFileIcon, .clearFileIcon:
+            return true
+        case .toolbox:
+            guard let key = command.toolboxKey else { return false }
+            if let desc = ToolboxCatalog.descriptor(for: key),
+               desc.appBundleID != nil || desc.appName != nil {
+                return true
+            }
+            switch key {
+            case "terminal", "toggleLock", "toggleFileExtension",
+                 "hideAll", "unhideAll", "hideSelected", "unhideSelected":
+                return true
+            default:
+                return false
+            }
+        default:
+            return false
+        }
+    }
+
     private func dispatchCommand(_ command: PendingCommand, snapshot: RightyConfig, onCommandQueue: Bool) {
         if let spec = heavyTaskSpec(for: command, snapshot: snapshot) {
             enqueueHeavyTask(label: spec.label, detail: spec.detail, systemImage: spec.systemImage, work: spec.work)
+            return
+        }
+        if shouldRunConcurrently(command) {
+            subprocessCommandQueue.async { [weak self] in
+                self?.execute(command, snapshot: snapshot)
+            }
             return
         }
         if onCommandQueue {
@@ -893,14 +1073,7 @@ final class AppModel: ObservableObject {
         case .createFile:
             guard let directory = resolveWorkDirectory(command) else {
                 AppLog.write("新建文件失败: 无法确定目录 selected=\(AppLog.summarize(paths: command.selectedPaths ?? [])) targeted=\(command.targetedPath ?? "nil")")
-                showErrorAlert(
-                    title: L10n.t("新建文件失败", "Failed to Create File", lang: lang),
-                    message: L10n.t(
-                        "无法确定当前访达目录。若在窗口空白处右键，请在「系统设置 → 隐私与安全性 → 自动化」中允许小右键控制访达。",
-                        "Unable to determine active Finder folder. Allow Righty to control Finder in System Settings → Privacy & Security → Automation.",
-                        lang: lang
-                    )
-                )
+                showAutomationPermissionAlert(appName: L10n.t("访达", "Finder", lang: lang), lang: lang)
                 return
             }
             guard let ext = command.ext else {
@@ -912,14 +1085,7 @@ final class AppModel: ObservableObject {
         case .createFileViaPanel:
             guard let directory = resolveWorkDirectory(command) else {
                 AppLog.write("新建文件失败: 无法确定目录 selected=\(AppLog.summarize(paths: command.selectedPaths ?? [])) targeted=\(command.targetedPath ?? "nil")")
-                showErrorAlert(
-                    title: L10n.t("新建文件失败", "Failed to Create File", lang: lang),
-                    message: L10n.t(
-                        "无法确定当前访达目录。若在窗口空白处右键，请在「系统设置 → 隐私与安全性 → 自动化」中允许小右键控制访达。",
-                        "Unable to determine active Finder folder. Allow Righty to control Finder in System Settings → Privacy & Security → Automation.",
-                        lang: lang
-                    )
-                )
+                showAutomationPermissionAlert(appName: L10n.t("访达", "Finder", lang: lang), lang: lang)
                 return
             }
             DispatchQueue.main.async {
@@ -1001,12 +1167,18 @@ final class AppModel: ObservableObject {
     func resolveContainingDirectory(_ command: PendingCommand) -> URL? {
         if let target = command.targetedPath, ConfigStore.entryExists(atPath: target) {
             let url = URL(fileURLWithPath: target)
+            if let folder = MenuModelBuilder.resolvedFolderURL(for: url) {
+                return folder
+            }
             if ToolboxCatalog.isDirectoryURL(url) {
                 return url
             }
         }
         if let first = command.selectedPaths?.first, ConfigStore.entryExists(atPath: first) {
             let url = URL(fileURLWithPath: first)
+            if let folder = MenuModelBuilder.resolvedFolderURL(for: url) {
+                return folder
+            }
             return ToolboxCatalog.isDirectoryURL(url) ? url : url.deletingLastPathComponent()
         }
         return resolveWorkDirectory(command)
@@ -1026,7 +1198,10 @@ final class AppModel: ObservableObject {
         func asPlainDirectory(_ path: String?) -> URL? {
             guard let path, ConfigStore.entryExists(atPath: path) else { return nil }
             let url = URL(fileURLWithPath: path)
-            // .app / .pages / .xcodeproj 等包目录视为文件，取其所在父目录，避免破坏包签名
+            // 普通文件夹及指向普通文件夹的符号链接/访达替身均解析到目标目录；.app/.pages 等包目录取其父目录避免破坏包签名
+            if let folder = MenuModelBuilder.resolvedFolderURL(for: url) {
+                return folder
+            }
             return ToolboxCatalog.isDirectoryURL(url) ? url : url.deletingLastPathComponent()
         }
 
@@ -1064,23 +1239,16 @@ final class AppModel: ObservableObject {
     // MARK: - 扩展状态与管理
 
     func refreshExtensionState() {
-        let bundleID = extensionBundleID
-        DispatchQueue.global().async {
-            let listed = Shell.run("/usr/bin/pluginkit", ["-m", "-i", bundleID], timeout: 10).output
-            var detected: Bool?
-            for line in listed.split(separator: "\n") {
-                let text = line.trimmingCharacters(in: .whitespaces)
-                guard text.contains(bundleID) else { continue }
-                if text.hasPrefix("+") { detected = true; break }
-                if text.hasPrefix("-") { detected = false; break }
+        let enabled = FIFinderSyncController.isExtensionEnabled
+        let apply = {
+            if self.extensionEnabled != enabled {
+                self.extensionEnabled = enabled
             }
-            let remembered = UserDefaults.standard.object(forKey: self.extensionEnabledKey) as? Bool ?? true
-            let enabled = detected ?? remembered
-            DispatchQueue.main.async {
-                if self.extensionEnabled != enabled {
-                    self.extensionEnabled = enabled
-                }
-            }
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
         }
     }
 
@@ -1088,6 +1256,7 @@ final class AppModel: ObservableObject {
         guard !isExtensionBusy else { return }
         isExtensionBusy = true
         let appex = extensionBundlePath
+        let fingerprint = currentExtensionFingerprint()
         let bundleID = extensionBundleID
         let lang = config.language
         DispatchQueue.global().async {
@@ -1102,13 +1271,17 @@ final class AppModel: ObservableObject {
                 self.isExtensionBusy = false
                 if ok {
                     UserDefaults.standard.set(appex, forKey: "lastRegisteredExtensionPath")
+                    UserDefaults.standard.set(fingerprint, forKey: self.extensionFingerprintKey)
                     UserDefaults.standard.set(true, forKey: self.extensionEnabledKey)
-                    self.extensionEnabled = true
                     if restartFinder {
                         UserDefaults.standard.set(false, forKey: self.extensionNeedsRestartKey)
                         self.extensionNeedsRestart = false
+                    } else {
+                        UserDefaults.standard.set(true, forKey: self.extensionNeedsRestartKey)
+                        self.extensionNeedsRestart = true
                     }
                 }
+                self.refreshExtensionState()
                 let output = use.output.trimmingCharacters(in: .whitespacesAndNewlines)
                 self.lastMessage = ok
                     ? (output.isEmpty ? L10n.t("已启用访达扩展。", "Finder extension enabled.", lang: lang) : output)
@@ -1130,9 +1303,18 @@ final class AppModel: ObservableObject {
                 self.isExtensionBusy = false
                 if ok {
                     UserDefaults.standard.set(false, forKey: self.extensionEnabledKey)
-                    UserDefaults.standard.set(false, forKey: self.extensionNeedsRestartKey)
+                    UserDefaults.standard.set(true, forKey: self.extensionNeedsRestartKey)
                     self.extensionEnabled = false
-                    self.extensionNeedsRestart = false
+                    self.extensionNeedsRestart = true
+                    self.showHUD(
+                        L10n.t("已停用访达扩展，重启访达后生效", "Extension disabled — restart Finder to apply", lang: lang),
+                        systemImage: "pause.circle.fill",
+                        style: .warning,
+                        duration: 2.6,
+                        snapshot: self.config
+                    )
+                } else {
+                    self.refreshExtensionState()
                 }
                 let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
                 self.lastMessage = ok
@@ -1486,13 +1668,66 @@ final class AppModel: ObservableObject {
             postConfigChangedNotification()
             UIAssetCache.shared.invalidateDynamicStatus()
             prewarmAssetsAndNotify(config: imported)
-            showHUD(L10n.t("已导入配置", "Configuration Imported", lang: imported.language))
+            let missingItems = Self.collectMissingImportedResources(in: imported)
+            if missingItems.isEmpty {
+                showHUD(L10n.t("已导入配置", "Configuration Imported", lang: imported.language))
+            } else {
+                let importLang = imported.language
+                let infoAlert = NSAlert()
+                applyAppearance(to: infoAlert, mode: imported.appearance)
+                infoAlert.alertStyle = .informational
+                infoAlert.messageText = L10n.t(
+                    "已导入配置（部分本机路径不存在）",
+                    "Configuration Imported (Some Paths Missing)",
+                    lang: importLang
+                )
+                var lines = missingItems.prefix(6).map { "• \($0)" }
+                if missingItems.count > 6 {
+                    lines.append(L10n.t("…另有 \(missingItems.count - 6) 项", "…and \(missingItems.count - 6) more", lang: importLang))
+                }
+                infoAlert.informativeText = L10n.t(
+                    "以下导入的目录、模板、自定义图标或应用在当前 Mac 上不存在，可在对应设置页重新指定或移除：\n\n\(lines.joined(separator: "\n"))",
+                    "The following imported folders, templates, custom icons, or apps do not exist on this Mac. You can re-link or remove them in Settings:\n\n\(lines.joined(separator: "\n"))",
+                    lang: importLang
+                )
+                infoAlert.addButton(withTitle: L10n.t("好", "OK", lang: importLang))
+                NSApp.activate(ignoringOtherApps: true)
+                infoAlert.runModal()
+            }
         } catch {
             showErrorAlert(
                 title: L10n.t("导入配置失败", "Import Failed", lang: lang),
                 message: error.localizedDescription
             )
         }
+    }
+
+    private static func collectMissingImportedResources(in config: RightyConfig) -> [String] {
+        let fm = FileManager.default
+        var missing: [String] = []
+        var seen = Set<String>()
+        func recordIfMissing(_ rawPath: String) {
+            let expanded = MenuModelBuilder.expandTildePath(rawPath)
+            guard !expanded.isEmpty, !fm.fileExists(atPath: expanded) else { return }
+            if seen.insert(expanded).inserted {
+                missing.append(rawPath)
+            }
+        }
+        for dir in config.commonDirs + config.copyToDirs + config.moveToDirs {
+            recordIfMissing(dir.path)
+        }
+        for type in config.newFileTypes {
+            if let tpl = type.templatePath, !tpl.isEmpty, !tpl.hasPrefix("builtin:") {
+                recordIfMissing(tpl)
+            }
+        }
+        for icon in config.folderIcons where !icon.isBuiltin {
+            recordIfMissing(icon.imagePath)
+        }
+        for app in config.customOpenApps where !app.appPath.isEmpty {
+            recordIfMissing(app.appPath)
+        }
+        return missing
     }
 
     func checkForUpdates(presentAlert: Bool = false) {

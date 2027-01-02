@@ -55,11 +55,29 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
     private var hasActiveTasks = false
     private var isFadingOut = false
     private var isDraggingPanel = false
+    private var isProgrammaticMove = false
     private var pendingResizeAfterDrag = false
     private var lastTaskCount = 0
     private var measuredCardHeight: CGFloat = 0
     private let cardWidth: CGFloat = 348
     private let edgeMargin: CGFloat = 16
+    private let savedOriginXKey = "taskProgressPanelOriginX"
+    private let savedOriginYKey = "taskProgressPanelOriginY"
+
+    private func loadSavedOrigin() -> NSPoint? {
+        let defaults = UserDefaults.standard
+        guard let x = defaults.object(forKey: savedOriginXKey) as? Double,
+              let y = defaults.object(forKey: savedOriginYKey) as? Double else {
+            return nil
+        }
+        return NSPoint(x: x, y: y)
+    }
+
+    private func saveUserOrigin(_ origin: NSPoint) {
+        let defaults = UserDefaults.standard
+        defaults.set(Double(origin.x), forKey: savedOriginXKey)
+        defaults.set(Double(origin.y), forKey: savedOriginYKey)
+    }
 
     private override init() {
         super.init()
@@ -168,10 +186,16 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
         state.onDragStateChanged = { [weak self] dragging in
             guard let self else { return }
             self.isDraggingPanel = dragging
-            if !dragging, self.pendingResizeAfterDrag {
-                self.pendingResizeAfterDrag = false
+            if !dragging {
                 if let active = self.panel, active.isVisible {
-                    self.resizePanelKeepingAnchor(active)
+                    self.hasUserPlacedPanel = true
+                    self.saveUserOrigin(active.frame.origin)
+                    if self.pendingResizeAfterDrag {
+                        self.pendingResizeAfterDrag = false
+                        self.resizePanelKeepingAnchor(active)
+                    }
+                } else {
+                    self.pendingResizeAfterDrag = false
                 }
             }
         }
@@ -237,20 +261,31 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
         panel.appearance = RightyAppDelegate.nsAppearance(for: currentAppearance)
         OverlayScrollbarsConfigurator<Int>.applyOverlayScrollers(in: panel.contentView)
         let size = desiredSize()
-        let screen = activeScreen(for: nil)
 
-        if !hasUserPlacedPanel, let visible = screen?.visibleFrame {
-            let initial = NSRect(
-                x: visible.maxX - size.width - 22,
-                y: visible.minY + 22,
-                width: size.width,
-                height: size.height
-            )
-            panel.setFrame(clampedFrame(size: size, current: initial, screen: screen), display: true)
-            hasUserPlacedPanel = true
+        isProgrammaticMove = true
+        if !hasUserPlacedPanel {
+            if let savedOrigin = loadSavedOrigin() {
+                let savedScreen = NSScreen.screens.first(where: { $0.frame.contains(savedOrigin) }) ?? activeScreen(for: nil)
+                let initial = NSRect(origin: savedOrigin, size: size)
+                panel.setFrame(clampedFrame(size: size, current: initial, screen: savedScreen), display: true)
+                hasUserPlacedPanel = true
+            } else {
+                let screen = activeScreen(for: nil)
+                if let visible = screen?.visibleFrame {
+                    let initial = NSRect(
+                        x: visible.maxX - size.width - 22,
+                        y: visible.minY + 22,
+                        width: size.width,
+                        height: size.height
+                    )
+                    panel.setFrame(clampedFrame(size: size, current: initial, screen: screen), display: true)
+                }
+            }
         } else {
+            let screen = activeScreen(for: panel)
             panel.setFrame(clampedFrame(size: size, current: panel.frame, screen: screen), display: true)
         }
+        isProgrammaticMove = false
 
         panel.alphaValue = 0
         panel.orderFrontRegardless()
@@ -278,14 +313,17 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
             || abs(target.width - current.width) > 0.5
             || abs(target.origin.x - current.origin.x) > 0.5
             || abs(target.origin.y - current.origin.y) > 0.5 else { return }
+        isProgrammaticMove = true
         panel.setFrame(target, display: true)
+        isProgrammaticMove = false
         hostingView?.frame = NSRect(origin: .zero, size: target.size)
         panel.invalidateShadow()
     }
 
     func windowDidMove(_ notification: Notification) {
-        if let moved = notification.object as? NSWindow, moved === panel, moved.isVisible {
+        if let moved = notification.object as? NSWindow, moved === panel, moved.isVisible, !isProgrammaticMove {
             hasUserPlacedPanel = true
+            saveUserOrigin(moved.frame.origin)
         }
     }
 
@@ -293,7 +331,6 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
         guard let active = panel, active.isVisible else {
             state.tasks = []
             isFadingOut = false
-            hasUserPlacedPanel = false
             measuredCardHeight = 0
             return
         }
@@ -307,7 +344,6 @@ final class TaskProgressWindowPresenter: NSObject, NSWindowDelegate {
             self.isFadingOut = false
             active.orderOut(nil)
             self.state.tasks = []
-            self.hasUserPlacedPanel = false
             self.measuredCardHeight = 0
         })
     }

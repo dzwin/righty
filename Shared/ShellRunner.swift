@@ -217,43 +217,66 @@ enum Shell {
         registryLock.unlock()
     }
 
-    // 解析 7zz -bsp1 等命令输出块中的最后一个百分比（0...100）
+    // 解析 7zz -bsp1 等命令输出块中的最后一个有效进度百分比（0...100）
+    // 按 \r / \n / \u{08} 切分进度段，仅读取每段开头连续的前导百分比令牌，
+    // 彻底避免文件名中含 %（如 Sale_50%_off.pdf）或 7zz 收尾行 ": 0% :" 导致进度乱跳
     static func parseLastPercentage(in data: Data) -> Int? {
         let bytes = [UInt8](data)
-        var i = bytes.count - 1
-        while i >= 0 {
-            if bytes[i] == 0x25 { // '%'
-                var start = i
+        guard !bytes.isEmpty else { return nil }
+
+        func isSegmentSeparator(_ b: UInt8) -> Bool {
+            b == 0x08 || b == 0x0A || b == 0x0D
+        }
+
+        func isHorizontalSpace(_ b: UInt8) -> Bool {
+            b == 0x20 || b == 0x09
+        }
+
+        func parseLeadingPercentage(in range: Range<Int>) -> Int? {
+            var pos = range.lowerBound
+            let end = range.upperBound
+            var lastValid: Int?
+            while pos < end {
+                while pos < end && isHorizontalSpace(bytes[pos]) {
+                    pos += 1
+                }
+                guard pos < end else { break }
+                let digitStart = pos
                 var digits = 0
-                while start > 0 && digits < 3 {
-                    let b = bytes[start - 1]
-                    if b >= 0x30 && b <= 0x39 {
-                        start -= 1
-                        digits += 1
-                    } else {
-                        break
-                    }
+                while pos < end && digits < 3 && bytes[pos] >= 0x30 && bytes[pos] <= 0x39 {
+                    pos += 1
+                    digits += 1
                 }
-                if digits > 0 {
-                    let precededByDigit = start > 0 && bytes[start - 1] >= 0x30 && bytes[start - 1] <= 0x39
-                    var probe = start - 1
-                    while probe >= 0 && bytes[probe] == 0x20 {
-                        probe -= 1
-                    }
-                    // 跳过 7zz 收尾行里形如 ": 0% :" 的临时文件改名子百分比，避免进度倒退回 0%
-                    let precededByColon = probe >= 0 && bytes[probe] == 0x3A
-                    if !precededByDigit && !precededByColon {
-                        var value = 0
-                        for idx in start..<i {
-                            value = value * 10 + Int(bytes[idx] - 0x30)
-                        }
-                        if value >= 0 && value <= 100 {
-                            return value
-                        }
-                    }
+                guard digits > 0, pos < end, bytes[pos] == 0x25 else { break }
+                let afterPercent = pos + 1
+                if afterPercent < end && !isHorizontalSpace(bytes[afterPercent]) {
+                    break
                 }
+                var value = 0
+                for idx in digitStart..<pos {
+                    value = value * 10 + Int(bytes[idx] - 0x30)
+                }
+                guard value >= 0 && value <= 100 else { break }
+                lastValid = value
+                pos = afterPercent
             }
+            return lastValid
+        }
+
+        var segEnd = bytes.count
+        var i = bytes.count
+        while i > 0 {
             i -= 1
+            if isSegmentSeparator(bytes[i]) {
+                let segStart = i + 1
+                if segStart < segEnd, let pct = parseLeadingPercentage(in: segStart..<segEnd) {
+                    return pct
+                }
+                segEnd = i
+            }
+        }
+        if 0 < segEnd {
+            return parseLeadingPercentage(in: 0..<segEnd)
         }
         return nil
     }

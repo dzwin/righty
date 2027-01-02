@@ -2,6 +2,7 @@ import AppKit
 import Carbon
 import Combine
 import Darwin
+import ServiceManagement
 import SwiftUI
 
 @main
@@ -25,10 +26,62 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     private var currentAppearanceMode: AppAppearance = .system
     private var isStatusMenuOpen = false
     private var lastStatusIconBusy: Bool?
+    private var reopenObserver: NSObjectProtocol?
+    private var powerOffObserver: NSObjectProtocol?
+    private var isTerminatingDueToPowerOff = false
+    private var isDuplicateInstance = false
+
+    private let hasCompletedInitialLaunchKey = "hasCompletedInitialLaunch"
+    private let didQuitIntentionallyKey = "didQuitIntentionally"
+
+    deinit {
+        if let obs = reopenObserver {
+            DistributedNotificationCenter.default().removeObserver(obs)
+        }
+        if let obs = powerOffObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
+    }
 
     // MARK: - App 生命周期
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // 单实例保护：若已有同 Bundle ID 实例在运行，唤起它并退出当前重复进程
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let bundleID = Bundle.main.bundleIdentifier ?? ConfigStore.mainAppBundleID
+        let runningOthers = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .filter { $0.processIdentifier != myPID && !$0.isTerminated }
+        if let existing = runningOthers.first {
+            isDuplicateInstance = true
+            if !ProcessInfo.processInfo.arguments.contains("--background") {
+                existing.activate(options: [.activateAllWindows])
+                DistributedNotificationCenter.default().postNotificationName(
+                    .rightyReopenMainWindow,
+                    object: nil,
+                    userInfo: nil,
+                    deliverImmediately: true
+                )
+            }
+            NSApp.terminate(nil)
+            return
+        }
+
+        reopenObserver = DistributedNotificationCenter.default().addObserver(
+            forName: .rightyReopenMainWindow,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.showMainWindow()
+        }
+
+        powerOffObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willPowerOffNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.isTerminatingDueToPowerOff = true
+        }
+
         model = AppModel()
         NSApp.servicesProvider = self
         setupMainMenu()
@@ -63,6 +116,16 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             }
             .store(in: &cancellables)
 
+        model.$extensionEnabled
+            .combineLatest(model.$extensionNeedsRestart)
+            .removeDuplicates { $0 == $1 }
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, !self.isStatusMenuOpen else { return }
+                self.rebuildStatusMenu()
+            }
+            .store(in: &cancellables)
+
         model.$activeBackgroundTasks
             .receive(on: RunLoop.main)
             .sink { [weak self] tasks in
@@ -83,20 +146,75 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             .store(in: &cancellables)
 
         // 登录项自启或由访达扩展拉起（--background）时只驻留菜单栏，不弹设置窗口
-        if !shouldLaunchSilently() {
+        let isBackgroundLaunch = ProcessInfo.processInfo.arguments.contains("--background")
+        let launchSilently = shouldLaunchSilently()
+        if !isBackgroundLaunch {
+            UserDefaults.standard.set(false, forKey: didQuitIntentionallyKey)
+        }
+        if !launchSilently {
+            UserDefaults.standard.set(true, forKey: hasCompletedInitialLaunchKey)
             showMainWindow()
+        }
+        if model.isRunningFromTranslocatedOrDMG && !isBackgroundLaunch {
+            DispatchQueue.main.async { [weak self] in
+                self?.presentMoveToApplicationsPrompt()
+            }
+        }
+    }
+
+    private func presentMoveToApplicationsPrompt() {
+        let lang = model.config.language
+        let alert = NSAlert()
+        Self.applyAppearance(currentAppearanceMode, to: alert)
+        alert.alertStyle = .warning
+        alert.messageText = L10n.t(
+            "请将小右键移至「应用程序」文件夹",
+            "Move Righty to the Applications Folder",
+            lang: lang
+        )
+        alert.informativeText = L10n.t(
+            "当前正从磁盘镜像（DMG）或系统临时隔离目录运行。直接在此位置运行会导致访达扩展与开机自启在重启或推出镜像后失效。\n\n请退出后将 Righty.app 拖入「/Applications（应用程序）」再打开。",
+            "Righty is currently running from a disk image (DMG) or App Translocation temporary folder. Running from here prevents the Finder extension and Launch at Login from persisting.\n\nPlease move Righty.app into /Applications and launch it from there.",
+            lang: lang
+        )
+        alert.addButton(withTitle: L10n.t("打开「应用程序」", "Open Applications", lang: lang))
+        alert.addButton(withTitle: L10n.t("稍后", "Later", lang: lang))
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications", isDirectory: true))
         }
     }
 
     private func shouldLaunchSilently() -> Bool {
-        if ProcessInfo.processInfo.arguments.contains("--background") {
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--background") {
             return true
+        }
+        if args.contains("--section") {
+            return false
+        }
+        // 从挂载 DMG 或 App Translocation 临时路径运行时务必展示窗口与迁移提示，避免静默卡死
+        if model.isRunningFromTranslocatedOrDMG {
+            return false
+        }
+        // 首次启动务必弹出主窗口完成初始引导
+        let completedInitial = UserDefaults.standard.bool(forKey: hasCompletedInitialLaunchKey)
+        if !completedInitial {
+            return false
         }
         // 检测 macOS 登录项静默启动标志（keyAELaunchedAsLogInItem）
         if let event = NSAppleEventManager.shared().currentAppleEvent,
            event.eventID == AEEventID(kAEOpenApplication),
            let prop = event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData)),
            prop.enumCodeValue == DescType(keyAELaunchedAsLogInItem) {
+            return true
+        }
+        // macOS 13+ SMAppService.mainApp 登录自启经常不附带 keyAELaunchedAsLogInItem：
+        // 若已开启开机自启、非用户手动退出后再启动、且菜单栏图标可见，则静默驻留菜单栏
+        let didQuitIntentionally = UserDefaults.standard.bool(forKey: didQuitIntentionallyKey)
+        if SMAppService.mainApp.status == .enabled,
+           !didQuitIntentionally,
+           model.config.showMenuBarIcon {
             return true
         }
         return false
@@ -113,8 +231,45 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         return true
     }
 
+    // 有在途后台任务时退出前确认，防止误按 ⌘Q 强杀大文件移动/压缩解压
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !isDuplicateInstance,
+              !isTerminatingDueToPowerOff,
+              let model,
+              !model.isPreparingForUninstall,
+              !model.activeBackgroundTasks.isEmpty else {
+            return .terminateNow
+        }
+        let lang = model.config.language
+        let count = model.activeBackgroundTasks.count
+        let alert = NSAlert()
+        Self.applyAppearance(currentAppearanceMode, to: alert)
+        alert.alertStyle = .warning
+        alert.messageText = L10n.t(
+            "仍有 \(count) 项后台任务正在运行，确定退出？",
+            "\(count) background task(s) still running. Quit anyway?",
+            lang: lang
+        )
+        alert.informativeText = L10n.t(
+            "退出小右键将立即中止当前正在进行的文件移动、复制或压缩解压任务，并清理未完成的临时文件。",
+            "Quitting Righty will immediately cancel active file transfers or archive tasks and clean up incomplete temporary files.",
+            lang: lang
+        )
+        let keepBtn = alert.addButton(withTitle: L10n.t("继续运行", "Keep Running", lang: lang))
+        keepBtn.keyEquivalent = "\u{1b}"
+        let quitBtn = alert.addButton(withTitle: L10n.t("中止任务并退出", "Cancel Tasks & Quit", lang: lang))
+        quitBtn.keyEquivalent = ""
+        quitBtn.hasDestructiveAction = true
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
+
     // 退出前提交行内编辑、落盘未写完的配置、终止后台子进程并恢复剪切时隐藏的文件
     func applicationWillTerminate(_ notification: Notification) {
+        guard !isDuplicateInstance else { return }
+        if !isTerminatingDueToPowerOff && !(model?.isPreparingForUninstall ?? false) {
+            UserDefaults.standard.set(true, forKey: didQuitIntentionallyKey)
+        }
         NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
         model?.flushPendingConfigSave()
         model?.cancelAllHeavyTasksOnQuit()
@@ -321,7 +476,7 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
 
         if !model.activeBackgroundTasks.isEmpty {
             for task in model.activeBackgroundTasks {
-                let detailSuffix = task.detail.isEmpty ? "" : "（\(task.detail)）"
+                let detailSuffix = task.detail.isEmpty ? "" : L10n.t("（\(task.detail)）", " (\(task.detail))", lang: lang)
                 let statusTitle: String
                 if task.isQueued {
                     statusTitle = L10n.t(
@@ -386,7 +541,7 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             disableItem.target = self
             menu.addItem(disableItem)
         } else {
-            let enableItem = NSMenuItem(title: L10n.t("启用访达扩展", "Enable Finder Extension", lang: lang), action: #selector(enableExtensionAction), keyEquivalent: "")
+            let enableItem = NSMenuItem(title: L10n.t("启用并重启访达", "Enable & Restart Finder", lang: lang), action: #selector(enableExtensionAction), keyEquivalent: "")
             enableItem.target = self
             menu.addItem(enableItem)
         }
