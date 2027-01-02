@@ -207,54 +207,150 @@ final class FileInfoState: ObservableObject {
     }
 
     func startBackgroundInspection() {
-        let dirIndices = entries.indices.filter { entries[$0].isDirectoryOrPackage }
         let lang = language
-        if !dirIndices.isEmpty {
-            let targets = dirIndices.map { ($0, entries[$0].url) }
-            DispatchQueue.global(qos: .utility).async { [weak self] in
-                for (index, url) in targets {
+        if totalCount == 1 {
+            if let first = entries.first, first.isDirectoryOrPackage {
+                let url = first.url
+                DispatchQueue.global(qos: .utility).async { [weak self] in
                     guard let self, !self.isCancelled() else { return }
-                    let summary = Self.folderSizeSummary(
-                        for: url,
+                    let result = Self.scanFolder(
+                        at: url,
                         maxItems: Self.maxFolderScanItems,
                         lang: lang,
                         shouldCancel: { [weak self] in self?.isCancelled() ?? true },
-                        onProgress: { [weak self] partial in
+                        onProgress: { [weak self] _, _, partial in
                             DispatchQueue.main.async {
-                                guard let self, !self.isCancelled(), index < self.entries.count else { return }
-                                self.entries[index].sizeText = partial
+                                guard let self, !self.isCancelled(), !self.entries.isEmpty else { return }
+                                self.entries[0].sizeText = partial
                             }
                         }
                     )
                     guard !self.isCancelled() else { return }
                     DispatchQueue.main.async {
-                        if index < self.entries.count {
-                            self.entries[index].sizeText = summary
+                        if !self.entries.isEmpty {
+                            self.entries[0].sizeText = result.summaryText
                         }
                     }
                 }
             }
-        }
-
-        if totalCount > 1 {
+        } else if totalCount > 1 {
+            // 多选场景合并为单次遍历，同时产出前 5 个可见文件夹卡片的大小与多项汇总，避免对相同目录树做 2× 磁盘 I/O
             let urls = allURLs
+            let visibleSnapshot = entries.map { (url: $0.url, isSymlink: $0.isSymlink, isDirectoryOrPackage: $0.isDirectoryOrPackage, isRegularFile: $0.isRegularFile, fileSizeBytes: $0.fileSizeBytes) }
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 guard let self, !self.isCancelled() else { return }
-                let summary = Self.combinedSelectionSummary(
-                    for: urls,
-                    maxItems: Self.maxFolderScanItems,
-                    lang: lang,
-                    shouldCancel: { [weak self] in self?.isCancelled() ?? true },
-                    onProgress: { [weak self] partial in
-                        DispatchQueue.main.async {
-                            guard let self, !self.isCancelled() else { return }
-                            self.multiSelectSummaryText = partial
+                let fm = FileManager.default
+                let bcf = ByteCountFormatter()
+                var combinedBytes: Int64 = 0
+                var combinedScannedItems = 0
+                var combinedTruncated = false
+                var lastCombinedReportAt = Date()
+
+                func reportCombinedProgressIfNeeded(_ currentBytes: Int64) {
+                    let now = Date()
+                    guard now.timeIntervalSince(lastCombinedReportAt) >= 0.2 else { return }
+                    lastCombinedReportAt = now
+                    let partial = bcf.string(fromByteCount: currentBytes)
+                    let text = L10n.t("共 \(urls.count) 项 · 统计中 \(partial)…", "\(urls.count) items · Calculating \(partial)…", lang: lang)
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, !self.isCancelled() else { return }
+                        self.multiSelectSummaryText = text
+                    }
+                }
+
+                for (idx, url) in urls.enumerated() {
+                    guard !self.isCancelled() else { return }
+                    if idx < visibleSnapshot.count {
+                        let item = visibleSnapshot[idx]
+                        if item.isSymlink {
+                            continue
+                        }
+                        if item.isDirectoryOrPackage {
+                            let baseBytes = combinedBytes
+                            let result = Self.scanFolder(
+                                at: url,
+                                maxItems: Self.maxFolderScanItems,
+                                lang: lang,
+                                shouldCancel: { [weak self] in self?.isCancelled() ?? true },
+                                onProgress: { [weak self] partialBytes, _, partialEntryText in
+                                    DispatchQueue.main.async {
+                                        guard let self, !self.isCancelled(), idx < self.entries.count else { return }
+                                        self.entries[idx].sizeText = partialEntryText
+                                    }
+                                    reportCombinedProgressIfNeeded(baseBytes + partialBytes)
+                                }
+                            )
+                            guard !self.isCancelled() else { return }
+                            combinedBytes += result.bytes
+                            combinedScannedItems += result.scannedItems
+                            if result.truncated || combinedScannedItems > Self.maxFolderScanItems {
+                                combinedTruncated = true
+                            }
+                            DispatchQueue.main.async { [weak self] in
+                                guard let self, !self.isCancelled(), idx < self.entries.count else { return }
+                                self.entries[idx].sizeText = result.summaryText
+                            }
+                            reportCombinedProgressIfNeeded(combinedBytes)
+                        } else if item.isRegularFile {
+                            combinedBytes += item.fileSizeBytes ?? 0
+                            combinedScannedItems += 1
+                            if combinedScannedItems > Self.maxFolderScanItems {
+                                combinedTruncated = true
+                            }
+                        }
+                        continue
+                    }
+
+                    // 超出前 5 项的剩余选中项仅在未触发总量上限时继续计入汇总
+                    if combinedTruncated { break }
+                    if MenuModelBuilder.isSymbolicLinkEntry(atPath: url.path) {
+                        continue
+                    }
+                    let attrs = try? fm.attributesOfItem(atPath: url.path)
+                    let fileType = attrs?[.type] as? FileAttributeType
+                    if fileType == .typeRegular {
+                        combinedBytes += (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                        combinedScannedItems += 1
+                        if combinedScannedItems > Self.maxFolderScanItems {
+                            combinedTruncated = true
+                        }
+                    } else if fileType == .typeDirectory {
+                        if let enumerator = fm.enumerator(
+                            at: url,
+                            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                            options: []
+                        ) {
+                            for case let fileURL as URL in enumerator {
+                                guard !self.isCancelled() else { return }
+                                combinedScannedItems += 1
+                                if combinedScannedItems > Self.maxFolderScanItems {
+                                    combinedTruncated = true
+                                    break
+                                }
+                                if let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                                   values.isRegularFile == true,
+                                   let size = values.fileSize {
+                                    combinedBytes += Int64(size)
+                                }
+                                if combinedScannedItems % 1500 == 0 {
+                                    reportCombinedProgressIfNeeded(combinedBytes)
+                                }
+                            }
                         }
                     }
-                )
+                }
+
                 guard !self.isCancelled() else { return }
-                DispatchQueue.main.async {
-                    self.multiSelectSummaryText = summary
+                let sizeText = bcf.string(fromByteCount: combinedBytes)
+                let finalSummary: String
+                if combinedTruncated {
+                    finalSummary = L10n.t("共 \(urls.count) 项 · 约 \(sizeText)+（扫描超 \(Self.maxFolderScanItems) 个子项）", "\(urls.count) items · ~\(sizeText)+ (>\(Self.maxFolderScanItems) nested items)", lang: lang)
+                } else {
+                    finalSummary = L10n.t("共 \(urls.count) 项 · 总大小 \(sizeText)", "\(urls.count) items · Total \(sizeText)", lang: lang)
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.isCancelled() else { return }
+                    self.multiSelectSummaryText = finalSummary
                 }
             }
         }
@@ -384,20 +480,27 @@ final class FileInfoState: ObservableObject {
         return "\(bestW) × \(bestH) px"
     }
 
-    private static func folderSizeSummary(
-        for directory: URL,
+    private struct FolderScanResult {
+        let bytes: Int64
+        let scannedItems: Int
+        let truncated: Bool
+        let summaryText: String
+    }
+
+    private static func scanFolder(
+        at directory: URL,
         maxItems: Int = maxFolderScanItems,
         lang: AppLanguage,
         shouldCancel: () -> Bool,
-        onProgress: ((String) -> Void)? = nil
-    ) -> String {
+        onProgress: ((Int64, Int, String) -> Void)? = nil
+    ) -> FolderScanResult {
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(
             at: directory,
             includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
             options: []
         ) else {
-            return "—"
+            return FolderScanResult(bytes: 0, scannedItems: 0, truncated: false, summaryText: "—")
         }
         let bcf = ByteCountFormatter()
         var totalBytes: Int64 = 0
@@ -405,7 +508,9 @@ final class FileInfoState: ObservableObject {
         var truncated = false
         var lastReportAt = Date()
         for case let fileURL as URL in enumerator {
-            if shouldCancel() { return "—" }
+            if shouldCancel() {
+                return FolderScanResult(bytes: totalBytes, scannedItems: count, truncated: truncated, summaryText: "—")
+            }
             count += 1
             if count > maxItems {
                 truncated = true
@@ -421,78 +526,19 @@ final class FileInfoState: ObservableObject {
                 if now.timeIntervalSince(lastReportAt) >= 0.2 {
                     lastReportAt = now
                     let partialSize = bcf.string(fromByteCount: totalBytes)
-                    onProgress(L10n.t("正在计算：\(partialSize)（\(count) 项）…", "Calculating: \(partialSize) (\(count) items)…", lang: lang))
+                    onProgress(
+                        totalBytes,
+                        count,
+                        L10n.t("正在计算：\(partialSize)（\(count) 项）…", "Calculating: \(partialSize) (\(count) items)…", lang: lang)
+                    )
                 }
             }
         }
         let sizeText = bcf.string(fromByteCount: totalBytes)
-        if truncated {
-            return L10n.t("约 \(sizeText)+（超过 \(maxItems) 项）", "~\(sizeText)+ (>\(maxItems) items)", lang: lang)
-        }
-        return L10n.t("\(sizeText)（\(count) 项）", "\(sizeText) (\(count) items)", lang: lang)
-    }
-
-    private static func combinedSelectionSummary(
-        for urls: [URL],
-        maxItems: Int = maxFolderScanItems,
-        lang: AppLanguage,
-        shouldCancel: () -> Bool,
-        onProgress: ((String) -> Void)? = nil
-    ) -> String {
-        let fm = FileManager.default
-        let bcf = ByteCountFormatter()
-        var totalBytes: Int64 = 0
-        var scannedItems = 0
-        var truncated = false
-        var lastReportAt = Date()
-
-        for url in urls {
-            if shouldCancel() { return "—" }
-            if MenuModelBuilder.isSymbolicLinkEntry(atPath: url.path) {
-                continue
-            }
-            let attrs = try? fm.attributesOfItem(atPath: url.path)
-            let fileType = attrs?[.type] as? FileAttributeType
-            if fileType == .typeRegular {
-                totalBytes += (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-                scannedItems += 1
-            } else if fileType == .typeDirectory {
-                if let enumerator = fm.enumerator(
-                    at: url,
-                    includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-                    options: []
-                ) {
-                    for case let fileURL as URL in enumerator {
-                        if shouldCancel() { return "—" }
-                        scannedItems += 1
-                        if scannedItems > maxItems {
-                            truncated = true
-                            break
-                        }
-                        if let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-                           values.isRegularFile == true,
-                           let size = values.fileSize {
-                            totalBytes += Int64(size)
-                        }
-                        if let onProgress, scannedItems % 1500 == 0 {
-                            let now = Date()
-                            if now.timeIntervalSince(lastReportAt) >= 0.2 {
-                                lastReportAt = now
-                                let partial = bcf.string(fromByteCount: totalBytes)
-                                onProgress(L10n.t("共 \(urls.count) 项 · 统计中 \(partial)…", "\(urls.count) items · Calculating \(partial)…", lang: lang))
-                            }
-                        }
-                    }
-                }
-            }
-            if truncated { break }
-        }
-
-        let sizeText = bcf.string(fromByteCount: totalBytes)
-        if truncated {
-            return L10n.t("共 \(urls.count) 项 · 约 \(sizeText)+（扫描超 \(maxItems) 个子项）", "\(urls.count) items · ~\(sizeText)+ (>\(maxItems) nested items)", lang: lang)
-        }
-        return L10n.t("共 \(urls.count) 项 · 总大小 \(sizeText)", "\(urls.count) items · Total \(sizeText)", lang: lang)
+        let summaryText = truncated
+            ? L10n.t("约 \(sizeText)+（超过 \(maxItems) 项）", "~\(sizeText)+ (>\(maxItems) items)", lang: lang)
+            : L10n.t("\(sizeText)（\(count) 项）", "\(sizeText) (\(count) items)", lang: lang)
+        return FolderScanResult(bytes: totalBytes, scannedItems: count, truncated: truncated, summaryText: summaryText)
     }
 }
 

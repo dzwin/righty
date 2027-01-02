@@ -481,10 +481,10 @@ extension AppModel {
             }
             defer { finishArchiveStagingDir(stagingDir, taskID: taskID) }
             let tempDest = stagingDir.appendingPathComponent("archive.tar.gz")
-            // bsdtar 与 p7zip 即使在 -- 之后也会把以 @ 开头的操作数当成特殊指令，前缀 ./ 可安全按普通文件打包
-            let names = urls.map { ToolboxCatalog.safeArchiveOperandName($0.lastPathComponent) }
-            let args = ["-czf", tempDest.path, "-C", parent.path, "--"] + names
-            let result = Shell.run("/usr/bin/bsdtar", args, timeout: Self.archiveCommandTimeout, lang: lang, taskID: taskID)
+            // 使用 --null -T - 通过 stdin 传入 NUL 分隔的原始文件名，避开 bsdtar 的 @archive 合并语法与 - 选项解析，同时不留下多余的 ./ 前缀
+            let stdinPayload = Data((urls.map(\.lastPathComponent).joined(separator: "\0") + "\0").utf8)
+            let args = ["-czf", tempDest.path, "-C", parent.path, "--null", "-T", "-"]
+            let result = Shell.run("/usr/bin/bsdtar", args, timeout: Self.archiveCommandTimeout, stdinData: stdinPayload, lang: lang, taskID: taskID)
             if result.cancelled || Shell.isCancelled(taskID: taskID) {
                 AppLog.write("压缩为 tar.gz 已取消: \(desiredName)")
                 return
@@ -655,7 +655,7 @@ extension AppModel {
             defer { finishArchiveStagingDir(stagingDir, taskID: taskID) }
             let tempDest = stagingDir.appendingPathComponent("archive.zip")
             let names = urls.map(\.lastPathComponent)
-            let result = Shell.run("/usr/bin/zip", ["-r", "-y", "-q", "-b", stagingDir.path, "-P", password, tempDest.path, "--"] + names, workingDirectory: parent, timeout: Self.archiveCommandTimeout, lang: lang, taskID: taskID)
+            let result = Shell.run("/usr/bin/zip", ["-r", "-y", "-q", "-b", stagingDir.path, "-P\(password)", tempDest.path, "--"] + names, workingDirectory: parent, timeout: Self.archiveCommandTimeout, lang: lang, taskID: taskID)
             if result.cancelled || Shell.isCancelled(taskID: taskID) {
                 AppLog.write("加密压缩 zip 已取消: \(desiredName)")
                 return
@@ -960,8 +960,8 @@ extension AppModel {
             }
             if ext == "zip" {
                 let safePath = Self.escapeInfoZipWildcards(archive.path)
-                // 不加 -q 以保留 "incorrect password" / "need PK compat" 精准诊断信息
-                let res = Shell.run("/usr/bin/unzip", ["-P", password, "-o", safePath, "-d", stagingDir.path], timeout: timeout, lang: lang, taskID: taskID)
+                // 将 -P 与密码拼为单个参数，避免以 - 开头的密码（如 -secret）被 unzip 误判为非法选项；不加 -q 保留诊断信息
+                let res = Shell.run("/usr/bin/unzip", ["-P\(password)", "-o", safePath, "-d", stagingDir.path], timeout: timeout, lang: lang, taskID: taskID)
                 if res.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
                 if res.status == 0 { return }
                 let lowerOut = res.output.lowercased()
@@ -985,17 +985,61 @@ extension AppModel {
         }
 
         // 2. 复合 tar 包 (.tar.gz / .tar.bz2 / .tar.xz / .tgz / .tbz2 / .txz / .tar / .cpio / .xar / .iso)
-        let isTarLike = ToolboxCatalog.compoundArchiveSuffixes.contains(where: { lowerName.hasSuffix($0) })
-            || ["tar", "tgz", "tbz", "tbz2", "txz", "cpio", "xar", "iso"].contains(ext)
+        let isCompressedTar = ToolboxCatalog.compoundArchiveSuffixes.contains(where: { lowerName.hasSuffix($0) })
+            || ["tgz", "tbz", "tbz2", "txz"].contains(ext)
+        let isTarLike = isCompressedTar
+            || ["tar", "cpio", "xar", "iso"].contains(ext)
         if isTarLike {
             let res = Shell.run("/usr/bin/bsdtar", ["--no-same-owner", "-xf", archive.path, "-C", stagingDir.path], timeout: timeout, lang: lang, taskID: taskID)
             if res.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
             if res.status == 0 { return }
-            if let sevenZip {
+            let lowerBsdtarOut = res.output.lowercased()
+            let blockedBySecurityOrPerm = lowerBsdtarOut.contains("path contains '..'")
+                || lowerBsdtarOut.contains("cannot extract through symlink")
+                || lowerBsdtarOut.contains("member name contains")
+                || lowerBsdtarOut.contains("insecure")
+                || lowerBsdtarOut.contains("not permitted")
+                || lowerBsdtarOut.contains("permission denied")
+                || lowerBsdtarOut.contains("symlink")
+            if !blockedBySecurityOrPerm, let sevenZip {
                 Self.clearDirectoryContents(stagingDir)
                 let res7 = Shell.run(sevenZip, ["x", "-bsp1", "-y", "-spd", "-p", "-o\(stagingDir.path)", archive.path], timeout: timeout, lang: lang, taskID: taskID, onOutputChunk: onChunk)
                 if res7.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
-                if res7.status == 0 { return }
+                if res7.status == 0 {
+                    if !isCompressedTar {
+                        return
+                    }
+                    // 对复合压缩 tar 包（如 .tar.zst/.tar.lzma），7zz x 仅解开外层压缩流得到单个 .tar，必须二次解开内层 tar，绝不能把未解包的 .tar 当成成功结果
+                    let fm = FileManager.default
+                    let extractedEntries = (try? fm.contentsOfDirectory(
+                        at: stagingDir,
+                        includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]
+                    )) ?? []
+                    if extractedEntries.count == 1 {
+                        let candidate = extractedEntries[0]
+                        let rv = try? candidate.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                        if rv?.isRegularFile == true && rv?.isSymbolicLink != true {
+                            let innerTar = stagingDir.appendingPathComponent(".righty-inner-\(UUID().uuidString).tar")
+                            do {
+                                try fm.moveItem(at: candidate, to: innerTar)
+                            } catch {
+                                Self.clearDirectoryContents(stagingDir)
+                                throw error
+                            }
+                            defer { try? fm.removeItem(at: innerTar) }
+                            let innerRes = Shell.run("/usr/bin/bsdtar", ["--no-same-owner", "-xf", innerTar.path, "-C", stagingDir.path], timeout: timeout, lang: lang, taskID: taskID)
+                            if innerRes.cancelled || Shell.isCancelled(taskID: taskID) { throw Self.cancelledError(lang: lang) }
+                            if innerRes.status == 0 {
+                                try? fm.removeItem(at: innerTar)
+                                return
+                            }
+                            Self.clearDirectoryContents(stagingDir)
+                            try fail(L10n.t("bsdtar 解压失败", "bsdtar extraction failed", lang: lang), innerRes)
+                        }
+                    }
+                    Self.clearDirectoryContents(stagingDir)
+                    try fail(L10n.t("bsdtar 解压失败", "bsdtar extraction failed", lang: lang), res)
+                }
                 try check7zPasswordFailure(res7)
             }
             try fail(L10n.t("bsdtar 解压失败", "bsdtar extraction failed", lang: lang), res)

@@ -76,7 +76,7 @@ enum GarbledNameFixer {
         }
 
         // 正常欧文重音文件名（如 Café_2026.txt / Résumé.pdf）仅有孤立拉丁重音字母，
-        // 跳过以避免误拼；同时允许 Big5 等尾字节落入 ASCII 0x40-0x7E 且含非字母乱码符号的文件名（如 ≠pµe.docx -> 計畫.docx）
+        // 跳过以避免误拼；同时允许 Big5 尾字节落入 ASCII 0x40-0x7E（如 ≠pµe.docx -> 計畫.docx）与 Shift-JIS MacRoman 片假名（如 ÉJÉ^...）
         if preferredEncoding == .auto && !hasMojibakeSignal(normalized) {
             return nil
         }
@@ -87,19 +87,24 @@ enum GarbledNameFixer {
             ("CP1252", .windowsCP1252),
         ]
 
-        // 合法的多字节 UTF-8 位模式极具辨识度，在自动模式或显式 UTF-8 模式下优先判定
+        // 合法的多字节 UTF-8 位模式极具辨识度，在自动模式或显式 UTF-8 模式下优先判定（兼容中日韩及欧文重音 UTF-8 乱码）
         if preferredEncoding == .auto || preferredEncoding == .utf8 {
             for src in sourceEncodings {
                 guard let rawBytes = normalized.data(using: src.enc, allowLossyConversion: false),
                       let decoded = String(data: rawBytes, encoding: .utf8),
                       decoded != normalized,
                       isValidFilenameCandidate(decoded),
-                      readabilityMetrics(decoded).score > 0 else { continue }
+                      isReadableUTF8Candidate(decoded, source: src.enc) else { continue }
                 return (decoded, "\(src.name) → UTF-8")
             }
             if preferredEncoding == .utf8 {
                 return nil
             }
+        }
+
+        // 自然欧文重音词（可含常见排版符号如 ™ © ® — • ¿）绝不进入双字节 CJK 误拼，避免 São_Paulo_Ação / Cœur_Œuvre 等多词文件被篡改
+        if preferredEncoding == .auto && looksLikeNaturalEuropeanText(normalized) {
+            return nil
         }
 
         let targetEncodings: [(kind: GarbledTargetEncoding, name: String, enc: String.Encoding)]
@@ -120,7 +125,6 @@ enum GarbledNameFixer {
             targetEncodings = []
         }
 
-        let looksLikeEuropeanWord = looksLikeNaturalEuropeanWord(normalized)
         var best: (text: String, label: String, score: Int)?
         for src in sourceEncodings {
             guard let rawBytes = normalized.data(using: src.enc, allowLossyConversion: false) else { continue }
@@ -129,8 +133,8 @@ enum GarbledNameFixer {
                       decoded != normalized,
                       isValidFilenameCandidate(decoded) else { continue }
                 let (cjkOrKana, score) = weightedScore(rawBytes: rawBytes, decoded: decoded, target: dst.kind)
-                // 正常欧文单词中成对重音字母（如 Informação / créé / l’Égal）在双字节表下可能凑出单个生僻汉字
-                if preferredEncoding == .auto && looksLikeEuropeanWord && cjkOrKana <= 1 {
+                // 单独一个小假名（如 ÉÉ_Test.pdf -> ャ_Test.pdf）不可能是合法独立日文文件名
+                if preferredEncoding == .auto && cjkOrKana == 1 && isOnlySmallKana(decoded) {
                     continue
                 }
                 if score > 0, best == nil || score > best!.score {
@@ -208,57 +212,158 @@ enum GarbledNameFixer {
         return (base.cjkOrKana, finalScore)
     }
 
-    // 识别正常欧文单词里的相邻重音字母或弯撇号+重音字母（紧挨 ASCII 字母且无乱码符号）
-    private static func looksLikeNaturalEuropeanWord(_ text: String) -> Bool {
+    // 常见欧文/排版/数学符号：不应单独触发 Big5 ASCII 尾字节乱码启发式
+    private static func isCommonTypographyOrMathSymbol(_ v: UInt32) -> Bool {
+        switch v {
+        case 0x00A1, 0x00A3, 0x00A5, 0x00A7, 0x00A9, 0x00AE, 0x00B0, 0x00B1,
+             0x00B6, 0x00B7, 0x00BF, 0x00D7, 0x00F7,
+             0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2020, 0x2021, 0x2022, 0x2026,
+             0x20AC, 0x2122, 0x2260, 0x2264, 0x2265:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isLowercaseLatinAccented(_ v: UInt32) -> Bool {
+        (0x00DF...0x00F6).contains(v) || (0x00F8...0x00FF).contains(v) || v == 0x0153
+    }
+
+    private static func isUppercaseLatinAccented(_ v: UInt32) -> Bool {
+        (0x00C0...0x00D6).contains(v) || (0x00D8...0x00DE).contains(v) || v == 0x0152
+    }
+
+    private static func isLatinAccentedLetter(_ v: UInt32) -> Bool {
+        isLowercaseLatinAccented(v) || isUppercaseLatinAccented(v)
+    }
+
+    private static func isASCIILetter(_ v: UInt32) -> Bool {
+        (0x41...0x5A).contains(v) || (0x61...0x7A).contains(v)
+    }
+
+    private static func isWordSeparator(_ v: UInt32) -> Bool {
+        switch v {
+        case 0x20, 0x2D, 0x2E, 0x5F, 0x28, 0x29, 0x5B, 0x5D, 0x27, 0x22, 0x2F,
+             0x00A1, 0x00BF, 0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022:
+            return true
+        default:
+            return false
+        }
+    }
+
+    // 校验多字节 UTF-8 还原结果的可读性（支持中日韩 CJK/假名/韩文 Hangul，以及 Latin-1/CP1252 下的欧文重音）
+    private static func isReadableUTF8Candidate(_ text: String, source: String.Encoding) -> Bool {
+        var cjkKanaHangul = 0
+        var latinAccented = 0
+        var cyrillicOrGreek = 0
+        var weird = 0
+
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if v >= 0x20 && v < 0x7F {
+                continue
+            } else if (0x4E00...0x9FFF).contains(v)
+                || (0x3400...0x4DBF).contains(v)
+                || (0x3040...0x30FF).contains(v)
+                || (0xAC00...0xD7AF).contains(v)
+                || (0x3130...0x318F).contains(v) {
+                cjkKanaHangul += 1
+            } else if (0x3000...0x303F).contains(v)
+                || (0xFF01...0xFF5E).contains(v)
+                || isCommonTypographyOrMathSymbol(v)
+                || (0x1F300...0x1FAFF).contains(v)
+                || (0x2600...0x27BF).contains(v)
+                || v == 0xFE0F {
+                continue
+            } else if isLatinAccentedLetter(v)
+                || (0x0100...0x024F).contains(v)
+                || (0x1E00...0x1EFF).contains(v) {
+                latinAccented += 1
+            } else if (0x0400...0x04FF).contains(v) || (0x0370...0x03FF).contains(v) {
+                cyrillicOrGreek += 1
+            } else {
+                weird += 1
+            }
+        }
+
+        guard weird == 0 else { return false }
+        if cjkKanaHangul > 0 { return true }
+        // 避免 MacRoman 弯引号/破折号等标点偶发拼出欧文或西里尔字符
+        if source != .macOSRoman && (latinAccented > 0 || cyrillicOrGreek >= 2) {
+            return true
+        }
+        return false
+    }
+
+    private static func isOnlySmallKana(_ text: String) -> Bool {
+        let smallKana: Set<UInt32> = [
+            0x3041, 0x3043, 0x3045, 0x3047, 0x3049, 0x3063, 0x3083, 0x3085, 0x3087, 0x308E,
+            0x30A1, 0x30A3, 0x30A5, 0x30A7, 0x30A9, 0x30C3, 0x30E3, 0x30E5, 0x30E7, 0x30EE, 0x30F5, 0x30F6,
+        ]
+        var foundSmall = false
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if (0x4E00...0x9FFF).contains(v) { return false }
+            if (0x3040...0x30FF).contains(v) {
+                if smallKana.contains(v) {
+                    foundSmall = true
+                } else {
+                    return false
+                }
+            }
+        }
+        return foundSmall
+    }
+
+    // 识别正常欧文单词与排版符号文件名（支持多词重音、Œ/œ、¿/¡ 与 ™©®—•，避免任意数量的欧文重音词被双字节 CJK 误拼）
+    private static func looksLikeNaturalEuropeanText(_ text: String) -> Bool {
+        let stem = (text as NSString).deletingPathExtension
+        let stemHasASCIILetter = stem.unicodeScalars.contains { isASCIILetter($0.value) }
         let scalars = Array(text.unicodeScalars)
         var nonASCIICount = 0
         var hasAdjacentASCIILetter = false
 
-        func isASCIILetter(_ v: UInt32) -> Bool {
-            (0x41...0x5A).contains(v) || (0x61...0x7A).contains(v)
-        }
-
-        func isLowercaseLatinAccented(_ v: UInt32) -> Bool {
-            (0x00DF...0x00F6).contains(v) || (0x00F8...0x00FF).contains(v)
-        }
-
-        func isUppercaseLatinAccented(_ v: UInt32) -> Bool {
-            (0x00C0...0x00D6).contains(v) || (0x00D8...0x00DE).contains(v)
-        }
-
         for (i, s) in scalars.enumerated() where s.value >= 128 {
             nonASCIICount += 1
             let v = s.value
-            let prevASCII = i > 0 && isASCIILetter(scalars[i - 1].value)
-            let nextASCII = i + 1 < scalars.count && isASCIILetter(scalars[i + 1].value)
+            let prevV: UInt32? = i > 0 ? scalars[i - 1].value : nil
+            let nextV: UInt32? = i + 1 < scalars.count ? scalars[i + 1].value : nil
+            let prevASCII = prevV.map(isASCIILetter) ?? false
+            let nextASCII = nextV.map(isASCIILetter) ?? false
             if prevASCII || nextASCII {
                 hasAdjacentASCIILetter = true
             }
             if isLowercaseLatinAccented(v) {
                 continue
             }
-            // 允许如 l’Égal 中的弯撇号 U+2019 与紧跟其后的大写重音字母
-            if v == 0x2019 {
-                continue
+            if isUppercaseLatinAccented(v) {
+                // 大写重音字母只允许出现在词首（后接字母）或全大写欧文词内，排除 Shift-JIS MacRoman 片假名中反复穿插的词中 É
+                let atWordStart = (prevV == nil) || isWordSeparator(prevV!)
+                let nextIsLetter = nextV.map { isASCIILetter($0) || isLatinAccentedLetter($0) } ?? false
+                let prevIsUpper = prevV.map { (0x41...0x5A).contains($0) || isUppercaseLatinAccented($0) } ?? false
+                let nextIsUpperOrSep = nextV.map { (0x41...0x5A).contains($0) || isUppercaseLatinAccented($0) || isWordSeparator($0) } ?? true
+                if (atWordStart && nextIsLetter) || (prevIsUpper && nextIsUpperOrSep) {
+                    continue
+                }
+                return false
             }
-            if isUppercaseLatinAccented(v), i > 0, scalars[i - 1].value == 0x2019 {
+            if isCommonTypographyOrMathSymbol(v) {
                 continue
             }
             return false
         }
-        return nonASCIICount > 0 && hasAdjacentASCIILetter
+        return nonASCIICount > 0 && (hasAdjacentASCIILetter || stemHasASCIILetter)
     }
 
     private static func hasMojibakeSignal(_ text: String) -> Bool {
+        let scalars = Array(text.unicodeScalars)
         var prevNonASCII = false
         var nonASCIICount = 0
-        var hasNonLetterHighScalar = false
+        var hasMojibakeNonLetterHighScalar = false
+        var sjisMacRomanKatakanaPairs = 0
+        var hasMidTokenMacRomanSjisLead = false
 
-        func isLatinAccentedLetter(_ v: UInt32) -> Bool {
-            (0x00C0...0x00D6).contains(v) || (0x00D8...0x00F6).contains(v) || (0x00F8...0x00FF).contains(v)
-        }
-
-        for scalar in text.unicodeScalars {
+        for (i, scalar) in scalars.enumerated() {
             let v = scalar.value
             let isNonASCII = v >= 128
             if isNonASCII {
@@ -266,14 +371,27 @@ enum GarbledNameFixer {
                     return true
                 }
                 nonASCIICount += 1
-                if !isLatinAccentedLetter(v) {
-                    hasNonLetterHighScalar = true
+                if !isLatinAccentedLetter(v) && !isCommonTypographyOrMathSymbol(v) {
+                    hasMojibakeNonLetterHighScalar = true
+                }
+                // Shift-JIS 片假名 (0x83 0x40..0x7E) 被 MacRoman 误解码为反复出现的 'É' (U+00C9) + ASCII 尾字节（如 ÉJÉ^ÉJÉiÉeÉXÉg）
+                if v == 0x00C9, i + 1 < scalars.count {
+                    let nextV = scalars[i + 1].value
+                    if (0x40...0x7E).contains(nextV) {
+                        sjisMacRomanKatakanaPairs += 1
+                        if i > 0 && !isWordSeparator(scalars[i - 1].value) {
+                            hasMidTokenMacRomanSjisLead = true
+                        }
+                    }
                 }
             }
             prevNonASCII = isNonASCII
         }
-        // 兼容 Big5 等尾字节落入 ASCII (0x40-0x7E) 的乱码（如 ≠pµe.docx -> 計畫.docx）
-        return nonASCIICount >= 2 && hasNonLetterHighScalar
+        // 兼容 Big5 等尾字节落入 ASCII (0x40-0x7E) 的乱码（如 ≠pµe.docx -> 計畫.docx）与 Shift-JIS MacRoman 片假名乱码
+        if sjisMacRomanKatakanaPairs >= 2 && hasMidTokenMacRomanSjisLead {
+            return true
+        }
+        return nonASCIICount >= 2 && hasMojibakeNonLetterHighScalar
     }
 
     private static func containsNormalCJK(_ text: String) -> Bool {

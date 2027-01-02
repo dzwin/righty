@@ -112,7 +112,8 @@ enum Shell {
         do {
             try fm.removeItem(at: url)
         } catch {
-            // 压缩包内可能包含 0555/0444 只读目录导致首次删除失败，补写权限后二次清理（BSD chmod 要求 -- 在 mode 之前）
+            // 先递归解除 UF_IMMUTABLE（BSD chflags 禁止 -R 与 -h 同用，-R -P 可递归清除且不跟随符号链接），再补写权限清理只读目录
+            _ = Shell.run("/usr/bin/chflags", ["-R", "-P", "--", "nouchg", url.path], timeout: 15)
             _ = Shell.run("/bin/chmod", ["-R", "--", "u+rwx", url.path], timeout: 15)
             try? fm.removeItem(at: url)
         }
@@ -232,6 +233,52 @@ enum Shell {
             b == 0x20 || b == 0x09
         }
 
+        func is7zActionOrSeparatorByte(_ b: UInt8) -> Bool {
+            switch b {
+            case 0x2B, 0x2D, 0x2E, 0x3A, 0x3D, // + - . : =
+                 0x41, 0x44, 0x4D, 0x52, 0x54, 0x55: // A D M R T U
+                return true
+            default:
+                return false
+            }
+        }
+
+        func isValidProgressContinuation(from pos: Int, end: Int) -> Bool {
+            var p = pos
+            while p < end && isHorizontalSpace(bytes[p]) {
+                p += 1
+            }
+            if p >= end { return true }
+            let tokenStart = p
+            while p < end && !isHorizontalSpace(bytes[p]) {
+                p += 1
+            }
+            let tokenLen = p - tokenStart
+            if tokenLen == 1 && is7zActionOrSeparatorByte(bytes[tokenStart]) {
+                return true
+            }
+            // 纯数字文件计数（如 "100% 3  : 0%" / "23% 4 - foo"）或紧跟另一个百分比令牌（如 "12% 34% 56%"）
+            var allDigits = true
+            for idx in tokenStart..<p {
+                if bytes[idx] < 0x30 || bytes[idx] > 0x39 {
+                    allDigits = false
+                    break
+                }
+            }
+            if allDigits { return true }
+            if tokenLen >= 2 && tokenLen <= 4 && bytes[p - 1] == 0x25 {
+                var pctDigits = true
+                for idx in tokenStart..<(p - 1) {
+                    if bytes[idx] < 0x30 || bytes[idx] > 0x39 {
+                        pctDigits = false
+                        break
+                    }
+                }
+                if pctDigits { return true }
+            }
+            return false
+        }
+
         func parseLeadingPercentage(in range: Range<Int>) -> Int? {
             var pos = range.lowerBound
             let end = range.upperBound
@@ -257,6 +304,7 @@ enum Shell {
                     value = value * 10 + Int(bytes[idx] - 0x30)
                 }
                 guard value >= 0 && value <= 100 else { break }
+                guard isValidProgressContinuation(from: afterPercent, end: end) else { break }
                 lastValid = value
                 pos = afterPercent
             }
@@ -419,6 +467,10 @@ enum Shell {
 
         if let data = stdinData, let inPipe {
             try? inPipe.fileHandleForReading.close()
+            let writeFD = inPipe.fileHandleForWriting.fileDescriptor
+            if writeFD >= 0 {
+                _ = fcntl(writeFD, F_SETNOSIGPIPE, 1)
+            }
             readQueue.async {
                 if !data.isEmpty {
                     try? inPipe.fileHandleForWriting.write(contentsOf: data)

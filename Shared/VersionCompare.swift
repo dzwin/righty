@@ -58,6 +58,7 @@ enum VersionCompare {
                 if ai == bi { continue }
                 switch (Int(ai), Int(bi)) {
                 case (.some(let an), .some(let bn)):
+                    if an == bn { continue }
                     return an < bn ? .orderedAscending : .orderedDescending
                 case (.some, nil):
                     return .orderedAscending
@@ -75,13 +76,17 @@ enum VersionCompare {
 
     static let fallbackReleasePageURL = "https://github.com/dzwin/righty/releases"
 
-    // 仅允许跳转到官方 HTTPS GitHub 仓库页面，拦截 file:// / smb:// 等恶意 Scheme 注入
+    // 仅允许跳转到官方 HTTPS GitHub 仓库页面，拦截 file:// / smb:// / userinfo / .. 路径遍历注入
     static func sanitizedReleaseURL(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let parsed = URL(string: trimmed),
               parsed.scheme?.lowercased() == "https",
               parsed.host?.lowercased() == "github.com",
-              parsed.path.lowercased().hasPrefix("/dzwin/righty/") else {
+              parsed.user == nil,
+              parsed.password == nil,
+              parsed.port == nil,
+              !parsed.pathComponents.contains(".."),
+              parsed.standardized.path.lowercased().hasPrefix("/dzwin/righty/") else {
             return fallbackReleasePageURL
         }
         return parsed.absoluteString

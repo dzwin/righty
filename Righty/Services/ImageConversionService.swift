@@ -167,7 +167,8 @@ extension AppModel {
             try convertWithSips(source, format: "png", destination: tmp, lang: lang, taskID: taskID)
             inputURL = tmp
         }
-        let result = Shell.run(tool, ["-q", "88", inputURL.path, "-quiet", "-o", destination.path], timeout: 60, lang: lang, taskID: taskID)
+        // 保留 EXIF 方向与 ICC 色彩配置文件，避免竖拍照片转为 WebP 后横向倒转或 P3 广色域发灰
+        let result = Shell.run(tool, ["-q", "88", "-metadata", "all", inputURL.path, "-quiet", "-o", destination.path], timeout: 60, lang: lang, taskID: taskID)
         if result.cancelled || Shell.isCancelled(taskID: taskID) {
             try? FileManager.default.removeItem(at: destination)
             throw convertCancelledError(lang: lang)

@@ -473,35 +473,31 @@ private struct NewFileGlassRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             // 后缀胶囊（自动去除前导 '.' 与非法路径字符，并同步内置空白模板）
-            HStack(spacing: 0) {
-                Text(".")
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .foregroundStyle(UI.tertiary)
-                EditableGlassTextField(
-                    placeholder: "ext",
-                    text: Binding(
-                        get: { type.ext },
-                        set: { newRaw in
-                            let normalized = NewFileType.normalizeExt(newRaw)
-                            guard !normalized.isEmpty else { return }
-                            type.ext = normalized
-                            if let builtin = NewFileType.builtinTemplatePath(forExt: normalized) {
-                                if type.templatePath == nil || type.templatePath?.hasPrefix("builtin:") == true {
-                                    type.templatePath = builtin
-                                }
-                            } else if type.templatePath?.hasPrefix("builtin:") == true {
-                                type.templatePath = nil
+            EditableGlassTextField(
+                placeholder: "ext",
+                text: Binding(
+                    get: { type.ext },
+                    set: { newRaw in
+                        let normalized = NewFileType.normalizeExt(newRaw)
+                        guard !normalized.isEmpty else { return }
+                        type.ext = normalized
+                        if let builtin = NewFileType.builtinTemplatePath(forExt: normalized) {
+                            if type.templatePath == nil || type.templatePath?.hasPrefix("builtin:") == true {
+                                type.templatePath = builtin
                             }
+                        } else if type.templatePath?.hasPrefix("builtin:") == true {
+                            type.templatePath = nil
                         }
-                    ),
-                    font: .system(size: 12, weight: .semibold, design: .monospaced),
-                    color: UI.link,
-                    width: 68,
-                    sanitize: { raw in
-                        NewFileType.normalizeExt(raw)
                     }
-                )
-            }
+                ),
+                font: .system(size: 12, weight: .semibold, design: .monospaced),
+                color: UI.link,
+                prefix: ".",
+                width: 76,
+                sanitize: { raw in
+                    NewFileType.normalizeExt(raw)
+                }
+            )
 
             // 模板绑定胶囊
             templateCell

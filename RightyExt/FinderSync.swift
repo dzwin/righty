@@ -829,7 +829,8 @@ final class FinderSync: FIFinderSync {
             return menuCopy(menuIcon("folder_\(item.key)") ?? menuIcon("folder"))
         }
         let now = Date().timeIntervalSinceReferenceDate
-        let cacheKey = "custom:\(item.imagePath)"
+        let expandedPath = MenuModelBuilder.expandTildePath(item.imagePath)
+        let cacheKey = "custom:\(expandedPath)"
         cacheLock.lock()
         if let entry = folderIconCache[cacheKey], now - entry.ts < dynamicCacheTTL {
             cacheLock.unlock()
@@ -837,8 +838,9 @@ final class FinderSync: FIFinderSync {
         }
         cacheLock.unlock()
 
-        guard FileManager.default.fileExists(atPath: item.imagePath),
-              let rawImage = NSImage(contentsOfFile: item.imagePath) else {
+        guard !expandedPath.isEmpty,
+              FileManager.default.fileExists(atPath: expandedPath),
+              let rawImage = NSImage(contentsOfFile: expandedPath) else {
             return menuCopy(menuIcon("folder"))
         }
         let image = rasterizeMenuIcon(rawImage)

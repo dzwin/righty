@@ -153,12 +153,12 @@ enum L10n {
 
     private static let toolboxEnglishHints: [String: String] = [
         "fileInfo": "Inspect type, size, dates, path, and SHA-256 / MD5",
-        "shortcutDesktop": "Create a symbolic link on Desktop",
+        "shortcutDesktop": "Create a Finder alias on Desktop (survives move/rename)",
         "airDrop": "Share selected items via AirDrop",
         "copyName": "Copy file or folder names only",
         "newFolderByName": "Create a matching folder and move the file inside",
         "dissolveFolder": "Move contents up to parent and remove empty folder",
-        "cut": "Cut items and paste in target folder (when hiding cut items, use Righty's Paste menu instead of ⌥⌘V)",
+        "cut": "Cut & paste to move (use Righty Paste when hiding)",
         "copyPath": "Copy full path of selected items or current folder",
         "addCommonDir": "Add current folder to Favorite Folders",
         "permanentDelete": "Delete immediately without moving to Trash",
@@ -203,7 +203,12 @@ enum L10n {
     }
 
     static func toolboxHint(for descriptor: ToolboxDescriptor, lang: AppLanguage) -> String {
-        guard isEnglish(lang) else { return descriptor.hint }
+        guard isEnglish(lang) else {
+            if descriptor.key == "cut" {
+                return "剪切后右键「粘贴」移动（隐藏模式请用小右键粘贴）"
+            }
+            return descriptor.hint
+        }
         if let hint = toolboxEnglishHints[descriptor.key] {
             return hint
         }
@@ -269,10 +274,18 @@ enum L10n {
         return folderIconEnglishNames[item.name] ?? item.name
     }
 
+    private static func normalizedDirComparisonPath(_ raw: String) -> String {
+        var expanded = MenuModelBuilder.expandTildePath(raw)
+        while expanded.count > 1 && expanded.hasSuffix("/") {
+            expanded.removeLast()
+        }
+        return expanded
+    }
+
     static func commonDirName(for dir: CommonDir, lang: AppLanguage) -> String {
         guard isEnglish(lang) else { return dir.name }
-        let expanded = MenuModelBuilder.expandTildePath(dir.path)
-        let home = ConfigStore.realHomeDirectory
+        let expanded = normalizedDirComparisonPath(dir.path)
+        let home = normalizedDirComparisonPath(ConfigStore.realHomeDirectory)
         if dir.name == "桌面" && expanded == home + "/Desktop" { return "Desktop" }
         if dir.name == "下载" && expanded == home + "/Downloads" { return "Downloads" }
         if dir.name == "文稿" && expanded == home + "/Documents" { return "Documents" }
@@ -325,8 +338,8 @@ enum L10n {
 
     static func canonicalCommonDirName(edited: String, dir: CommonDir) -> String {
         let trimmed = edited.trimmingCharacters(in: .whitespacesAndNewlines)
-        let expanded = MenuModelBuilder.expandTildePath(dir.path)
-        let home = ConfigStore.realHomeDirectory
+        let expanded = normalizedDirComparisonPath(dir.path)
+        let home = normalizedDirComparisonPath(ConfigStore.realHomeDirectory)
         if expanded == home + "/Desktop" {
             return canonicalBuiltinName(edited: edited, canonicalKey: "桌面", defaultEnglish: "Desktop")
         }

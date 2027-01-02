@@ -25,13 +25,14 @@ extension AppModel {
             var missingTemplatePath: String?
             var usedBuiltinFallback = false
             if let templateURL = resolveTemplateURL(templatePath) {
-                if fileManager.fileExists(atPath: templateURL.path) {
-                    try fileManager.copyItem(at: templateURL, to: destination)
+                let resolvedTemplate = templateURL.resolvingSymlinksInPath()
+                if fileManager.fileExists(atPath: resolvedTemplate.path) {
+                    try fileManager.copyItem(at: resolvedTemplate, to: destination)
                     normalizeCreatedFileMetadata(at: destination)
                 } else {
                     missingTemplatePath = templateURL.path
                     if let builtinPath = NewFileType.builtinTemplatePath(forExt: cleanExt),
-                       let builtinURL = resolveTemplateURL(builtinPath),
+                       let builtinURL = resolveTemplateURL(builtinPath)?.resolvingSymlinksInPath(),
                        fileManager.fileExists(atPath: builtinURL.path) {
                         try fileManager.copyItem(at: builtinURL, to: destination)
                         normalizeCreatedFileMetadata(at: destination)
@@ -95,30 +96,31 @@ extension AppModel {
         }
     }
 
-    // 复制模板后剥离锁定/隐藏/隔离属性、重置时间戳并补上写权限
+    // 复制模板后剥离锁定/隐藏/隔离属性、补上写权限并重置时间戳
     private func normalizeCreatedFileMetadata(at url: URL) {
         let fm = FileManager.default
         let path = url.path
 
-        // 先清除 UF_IMMUTABLE / UF_HIDDEN（必须先解锁，后续修改属性与清除 xattr 才能生效）
+        // 先用 lchflags 清除 UF_IMMUTABLE / UF_HIDDEN（不跟随符号链接，先解锁以便后续权限与 xattr 操作生效）
         var st = stat()
         if lstat(path, &st) == 0 {
             let stripMask = UInt32(UF_IMMUTABLE | UF_HIDDEN)
             if (st.st_flags & stripMask) != 0 {
-                _ = Darwin.chflags(path, st.st_flags & ~stripMask)
+                _ = Darwin.lchflags(path, st.st_flags & ~stripMask)
             }
+        }
+
+        // 先补上拥有者写权限，避免 0444 只读模板调用 removexattr 触发 EACCES
+        if let currentMode = (try? fm.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?.uint16Value,
+           (currentMode & 0o200) == 0 {
+            try? fm.setAttributes([.posixPermissions: NSNumber(value: currentMode | 0o200)], ofItemAtPath: path)
         }
 
         // 剥离从外部下载模板继承的 Gatekeeper 隔离扩展属性
         _ = removexattr(path, "com.apple.quarantine", XATTR_NOFOLLOW)
 
         let now = Date()
-        var attrs: [FileAttributeKey: Any] = [.modificationDate: now, .creationDate: now]
-        if let currentMode = (try? fm.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?.uint16Value,
-           (currentMode & 0o200) == 0 {
-            attrs[.posixPermissions] = NSNumber(value: currentMode | 0o200)
-        }
-        try? fm.setAttributes(attrs, ofItemAtPath: path)
+        try? fm.setAttributes([.modificationDate: now, .creationDate: now], ofItemAtPath: path)
     }
 
     // 在访达里选中新文件并确认选中项匹配后再按回车进入重命名，避免误改其他文件
@@ -169,8 +171,11 @@ extension AppModel {
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             }
             AppLog.write("自动开始重命名提示: 需要辅助功能或自动化权限 out=\(trimmedOut)")
-            if lowerOut.contains("-1743") || lowerOut.contains("not authorized to send apple events") {
-                showAutomationPermissionAlert(appName: nil, lang: lang)
+            if lowerOut.contains("(-1743)") || lowerOut.contains("not authorized to send apple events") {
+                let targetApp = lowerOut.contains("system events")
+                    ? L10n.t("系统事件", "System Events", lang: lang)
+                    : nil
+                showAutomationPermissionAlert(appName: targetApp, lang: lang)
             } else if !CloudMenuMonitor.isAccessibilityGranted
                 || lowerOut.contains("1002")
                 || lowerOut.contains("-1719")
@@ -244,13 +249,14 @@ extension AppModel {
             var missingTemplatePath: String?
             var usedBuiltinFallback = false
             if let templateURL = resolveTemplateURL(matched?.templatePath) {
-                if fileManager.fileExists(atPath: templateURL.path) {
-                    try fileManager.copyItem(at: templateURL, to: tempURL)
+                let resolvedTemplate = templateURL.resolvingSymlinksInPath()
+                if fileManager.fileExists(atPath: resolvedTemplate.path) {
+                    try fileManager.copyItem(at: resolvedTemplate, to: tempURL)
                     normalizeCreatedFileMetadata(at: tempURL)
                 } else {
                     missingTemplatePath = templateURL.path
                     if let builtinPath = NewFileType.builtinTemplatePath(forExt: ext),
-                       let builtinURL = resolveTemplateURL(builtinPath),
+                       let builtinURL = resolveTemplateURL(builtinPath)?.resolvingSymlinksInPath(),
                        fileManager.fileExists(atPath: builtinURL.path) {
                         try fileManager.copyItem(at: builtinURL, to: tempURL)
                         normalizeCreatedFileMetadata(at: tempURL)

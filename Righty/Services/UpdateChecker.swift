@@ -27,14 +27,14 @@ enum UpdateChecker {
             } else if let http = response as? HTTPURLResponse, http.statusCode != 200 {
                 if http.statusCode == 403 || http.statusCode == 429 {
                     result = .failed(message: L10n.t(
-                        "GitHub API 请求频率受限（HTTP \(http.statusCode)），请稍后再试或直接访问 GitHub Releases：\n\(VersionCompare.fallbackReleasePageURL)",
-                        "GitHub API rate limit reached (HTTP \(http.statusCode)). Try again later or open GitHub Releases:\n\(VersionCompare.fallbackReleasePageURL)",
+                        "GitHub API 请求频率受限（HTTP \(http.statusCode)），请稍后再试或直接前往 GitHub Releases 查看。",
+                        "GitHub API rate limit reached (HTTP \(http.statusCode)). Try again later or open GitHub Releases.",
                         lang: lang
                     ))
                 } else if http.statusCode == 404 {
                     result = .failed(message: L10n.t(
-                        "暂未找到正式发布版本（HTTP 404），可前往 GitHub Releases 查看：\n\(VersionCompare.fallbackReleasePageURL)",
-                        "No published release found (HTTP 404). Visit GitHub Releases:\n\(VersionCompare.fallbackReleasePageURL)",
+                        "暂未找到正式发布版本（HTTP 404），请直接前往 GitHub Releases 查看。",
+                        "No published release found (HTTP 404). Check GitHub Releases directly.",
                         lang: lang
                     ))
                 } else {

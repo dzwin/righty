@@ -182,7 +182,6 @@ final class CloudMenuMonitor: NSObject {
         kAXSheetRole as String,
         kAXDrawerRole as String,
         kAXPopoverRole as String,
-        kAXTextFieldRole as String,
         kAXTextAreaRole as String,
         kAXComboBoxRole as String,
         kAXButtonRole as String,
@@ -198,24 +197,36 @@ final class CloudMenuMonitor: NSObject {
         "AXTitleBar",
     ]
 
-    private func axStringAttribute(_ element: AXUIElement, _ attr: String) -> String? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attr as CFString, &value) == .success else { return nil }
-        return value as? String
-    }
+    private static let inspectedAXAttributes: CFArray = [
+        kAXRoleAttribute as CFString,
+        kAXSubroleAttribute as CFString,
+        kAXFocusedAttribute as CFString,
+        kAXIdentifierAttribute as CFString,
+        kAXDescriptionAttribute as CFString,
+        kAXURLAttribute as CFString,
+        kAXDocumentAttribute as CFString,
+        kAXParentAttribute as CFString,
+    ] as CFArray
 
-    private func axURLAttribute(_ element: AXUIElement) -> URL? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXURLAttribute as CFString, &value) == .success else { return nil }
-        if let url = value as? URL { return url }
-        if let nsurl = value as? NSURL { return nsurl as URL }
-        if let str = value as? String { return URL(string: str) }
+    private static func extractURL(from raw: AnyObject?) -> URL? {
+        if let url = raw as? URL { return url }
+        if let nsurl = raw as? NSURL { return nsurl as URL }
+        if let str = raw as? String { return URL(string: str) }
         return nil
     }
 
-    private func axDocumentURLAttribute(_ element: AXUIElement) -> URL? {
-        guard let str = axStringAttribute(element, kAXDocumentAttribute as String) else { return nil }
-        return URL(string: str)
+    private static func isLexicallyBlacklisted(path: String, blacklistedDirs: [String]) -> Bool {
+        guard !blacklistedDirs.isEmpty else { return false }
+        let target = MenuModelBuilder.normalizedPath(path).precomposedStringWithCanonicalMapping.lowercased()
+        guard !target.isEmpty else { return false }
+        for rawDir in blacklistedDirs {
+            let dir = MenuModelBuilder.normalizedPath(rawDir).precomposedStringWithCanonicalMapping.lowercased()
+            guard !dir.isEmpty else { continue }
+            if target == dir { return true }
+            let prefix = dir == "/" ? "/" : dir + "/"
+            if target.hasPrefix(prefix) { return true }
+        }
+        return false
     }
 
     private func shouldInterceptClick(at event: CGEvent) -> Bool {
@@ -234,50 +245,64 @@ final class CloudMenuMonitor: NSObject {
             return false
         }
 
-        let config = model?.config
+        let blacklistedDirs = model?.config.blacklistedDirs ?? []
         var current: AXUIElement? = startElement
         var depth = 0
-        while let el = current, depth < 8 {
-            if let role = axStringAttribute(el, kAXRoleAttribute as String) {
+        while let el = current, depth < 12 {
+            var valuesRef: CFArray?
+            let status = AXUIElementCopyMultipleAttributeValues(
+                el,
+                Self.inspectedAXAttributes,
+                AXCopyMultipleAttributeOptions(rawValue: 0),
+                &valuesRef
+            )
+            guard status == .success,
+                  let values = valuesRef as? [AnyObject],
+                  values.count == 8 else {
+                break
+            }
+
+            let role = values[0] as? String
+            let subrole = values[1] as? String
+            let isFocused = (values[2] as? Bool) ?? ((values[2] as? NSNumber)?.boolValue ?? false)
+
+            if let role {
                 if Self.passthroughAXRoles.contains(role) {
+                    return false
+                }
+                // 访达列表/分栏视图的文件名单元格为 AXTextField，仅在聚焦编辑重命名或搜索框时放行
+                if role == (kAXTextFieldRole as String), (isFocused || subrole == "AXSearchField") {
                     return false
                 }
                 // 跳过访达侧边栏（Sidebar）的点击
                 if role == (kAXOutlineRole as String) || role == (kAXScrollAreaRole as String) {
-                    let ident = (axStringAttribute(el, kAXIdentifierAttribute as String) ?? "").lowercased()
-                    let desc = (axStringAttribute(el, kAXDescriptionAttribute as String) ?? "").lowercased()
+                    let ident = (values[3] as? String ?? "").lowercased()
+                    let desc = (values[4] as? String ?? "").lowercased()
                     if ident.contains("sidebar") || desc.contains("sidebar") || desc.contains("边栏") {
                         return false
                     }
                 }
             }
-            if let subrole = axStringAttribute(el, kAXSubroleAttribute as String) {
+            if let subrole {
                 if subrole == "AXSearchField" || subrole == "AXCloseButton" || subrole == "AXZoomButton"
                     || subrole == "AXMinimizeButton" || subrole == "AXFullScreenButton" || subrole == "AXSheet" {
                     return false
                 }
             }
-            if let url = axURLAttribute(el) ?? axDocumentURLAttribute(el), url.isFileURL {
+            // 仅在事件钩子内做零磁盘 I/O 的词法快速过滤；完整 realpath/外置盘校验留给异步 buildMenu
+            if let url = Self.extractURL(from: values[5]) ?? Self.extractURL(from: values[6]), url.isFileURL {
                 if MenuModelBuilder.isTrashPath(url.path) {
                     return false
                 }
-                if let config {
-                    if config.diskScope == .systemOnly && MenuModelBuilder.isOnExternalVolume(url) {
-                        return false
-                    }
-                    if MenuModelBuilder.isBlacklisted(
-                        selectedPaths: [url.path],
-                        targetedPath: nil,
-                        blacklistedDirs: config.blacklistedDirs
-                    ) {
-                        return false
-                    }
+                if Self.isLexicallyBlacklisted(path: url.path, blacklistedDirs: blacklistedDirs) {
+                    return false
                 }
             }
-            var parentRef: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentRef) == .success,
-                  let rawParent = parentRef,
-                  CFGetTypeID(rawParent) == AXUIElementGetTypeID() else {
+            if role == (kAXWindowRole as String) {
+                break
+            }
+            let rawParent = values[7]
+            guard CFGetTypeID(rawParent) == AXUIElementGetTypeID() else {
                 break
             }
             current = (rawParent as! AXUIElement)
@@ -357,7 +382,7 @@ final class CloudMenuMonitor: NSObject {
             let trimmedOut = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.write("云盘快捷菜单查询访达失败: status=\(result.status) out=\(trimmedOut)")
             let lower = trimmedOut.lowercased()
-            if lower.contains("-1743") || lower.contains("not authorized") || lower.contains("not permitted") {
+            if lower.contains("(-1743)") || lower.contains("not authorized to send apple events") || lower.contains("not authorized") {
                 return .permissionDenied
             }
             return .unavailable

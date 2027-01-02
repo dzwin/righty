@@ -55,6 +55,10 @@ final class UIAssetCache {
 
     func evictFolderIconPreview(for imagePath: String) {
         folderPreviewCache.removeObject(forKey: imagePath as NSString)
+        let expanded = MenuModelBuilder.expandTildePath(imagePath)
+        if expanded != imagePath {
+            folderPreviewCache.removeObject(forKey: expanded as NSString)
+        }
     }
 
     func evictFileExists(forPath path: String) {
@@ -283,8 +287,9 @@ final class UIAssetCache {
                 loaded = nil
             }
         } else {
-            let url = URL(fileURLWithPath: imagePath)
-            loaded = Self.downsampledThumbnail(at: url, maxPixel: 128) ?? NSImage(contentsOfFile: imagePath)
+            let expanded = MenuModelBuilder.expandTildePath(imagePath)
+            let url = URL(fileURLWithPath: expanded)
+            loaded = Self.downsampledThumbnail(at: url, maxPixel: 128) ?? NSImage(contentsOfFile: expanded)
         }
 
         if let loaded {

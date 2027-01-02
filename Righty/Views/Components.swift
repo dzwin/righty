@@ -129,17 +129,23 @@ struct GlassHeaderTogglePill: View {
 
 struct GlassSectionCard<HeaderAccessory: View, Content: View>: View {
     let icon: String?
+    let systemIcon: String?
+    let systemIconTint: Color
     let title: String
     @ViewBuilder var accessory: () -> HeaderAccessory
     @ViewBuilder var content: () -> Content
 
     init(
         icon: String? = nil,
+        systemIcon: String? = nil,
+        systemIconTint: Color = UI.link,
         title: String,
         @ViewBuilder accessory: @escaping () -> HeaderAccessory = { EmptyView() },
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.icon = icon
+        self.systemIcon = systemIcon
+        self.systemIconTint = systemIconTint
         self.title = title
         self.accessory = accessory
         self.content = content
@@ -154,6 +160,15 @@ struct GlassSectionCard<HeaderAccessory: View, Content: View>: View {
                         .interpolation(.high)
                         .scaledToFit()
                         .frame(width: 24, height: 24)
+                } else if let systemIcon {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(systemIconTint.opacity(0.14))
+                        Image(systemName: systemIcon)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(systemIconTint)
+                    }
+                    .frame(width: 24, height: 24)
                 }
                 Text(title)
                     .font(.system(size: 14.5, weight: .semibold))
@@ -281,6 +296,7 @@ struct EditableGlassTextField: View {
     @Binding var text: String
     var font: Font = .system(size: 13.5, weight: .medium)
     var color: Color = UI.text
+    var prefix: String? = nil
     var width: CGFloat? = nil
     var alignment: Alignment = .leading
     var allowEmpty: Bool = false
@@ -321,28 +337,35 @@ struct EditableGlassTextField: View {
     var body: some View {
         Group {
             if isEditing {
-                TextField(placeholder, text: $draft)
-                    .textFieldStyle(.plain)
-                    .font(font)
-                    .foregroundStyle(color)
-                    .focused($focused)
-                    .onSubmit {
-                        commitEditing()
+                HStack(spacing: 1) {
+                    if let prefix {
+                        Text(prefix)
+                            .font(font)
+                            .foregroundStyle(UI.tertiary)
                     }
-                    .onExitCommand {
-                        cancelEditing()
-                    }
-                    .onChange(of: focused) { _, isFocused in
-                        if !isFocused {
+                    TextField(placeholder, text: $draft)
+                        .textFieldStyle(.plain)
+                        .font(font)
+                        .foregroundStyle(color)
+                        .focused($focused)
+                        .onSubmit {
                             commitEditing()
                         }
-                    }
-                    .onReceive(NotificationCenter.default.publisher(for: .rightyCommitInlineEdits)) { _ in
-                        commitEditing()
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .frame(width: width, alignment: alignment)
+                        .onExitCommand {
+                            cancelEditing()
+                        }
+                        .onChange(of: focused) { _, isFocused in
+                            if !isFocused {
+                                commitEditing()
+                            }
+                        }
+                        .onReceive(NotificationCenter.default.publisher(for: .rightyCommitInlineEdits)) { _ in
+                            commitEditing()
+                        }
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .frame(width: width, alignment: alignment)
             } else {
                 Button(action: beginEditing) {
                     Group {
@@ -363,7 +386,12 @@ struct EditableGlassTextField: View {
                                     }
                                 }
                         } else {
-                            HStack(spacing: 5) {
+                            HStack(spacing: prefix != nil ? 1 : 5) {
+                                if let prefix {
+                                    Text(prefix)
+                                        .font(font)
+                                        .foregroundStyle(UI.tertiary)
+                                }
                                 Text(text.isEmpty ? placeholder : text)
                                     .font(font)
                                     .foregroundStyle(text.isEmpty ? UI.tertiary : color)
@@ -384,7 +412,7 @@ struct EditableGlassTextField: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(text.isEmpty ? placeholder : "\(placeholder): \(text)")
+                .accessibilityLabel(text.isEmpty ? placeholder : "\(placeholder): \(prefix ?? "")\(text)")
             }
         }
         .background(
@@ -450,6 +478,7 @@ struct StatusPill: View {
 struct GlassSearchField: View {
     let placeholder: String
     @Binding var text: String
+    var lang: AppLanguage = .system
 
     var body: some View {
         HStack(spacing: 7) {
@@ -472,7 +501,7 @@ struct GlassSearchField: View {
                         .foregroundStyle(UI.tertiary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Clear")
+                .accessibilityLabel(L10n.t("清除", "Clear", lang: lang))
             }
         }
         .padding(.horizontal, 11)

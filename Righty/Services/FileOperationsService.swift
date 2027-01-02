@@ -131,21 +131,27 @@ extension AppModel {
         cancelBtn.keyEquivalent = "\u{1b}"
     }
 
-    // 解析普通文件夹、指向文件夹的符号链接或访达替身（绝不弹系统挂载窗）
-    private static func resolveFolderLikeTargetURL(_ url: URL) -> URL? {
-        if MenuModelBuilder.isPlainFolderEntry(url) {
-            return url
+    // 检测目录子树中是否包含已锁定（UF_IMMUTABLE）的子项，扫描设上限避免深目录卡顿
+    private static func containsLockedEntry(under url: URL, limit: Int = 2000) -> Bool {
+        guard let enumerator = FileManager.default.enumerator(
+            at: url,
+            includingPropertiesForKeys: nil,
+            options: [],
+            errorHandler: { _, _ in true }
+        ) else {
+            return false
         }
-        if MenuModelBuilder.isSymbolicLinkEntry(atPath: url.path) {
-            let resolved = url.resolvingSymlinksInPath()
-            return MenuModelBuilder.isPlainFolderEntry(resolved) ? resolved : nil
+        var visited = 0
+        for case let child as URL in enumerator {
+            visited += 1
+            if MenuModelBuilder.isLockedEntry(atPath: child.path) {
+                return true
+            }
+            if visited >= limit {
+                break
+            }
         }
-        if (try? url.resourceValues(forKeys: [.isAliasFileKey]).isAliasFile) == true,
-           let resolved = try? URL(resolvingAliasFileAt: url, options: [.withoutUI, .withoutMounting]),
-           MenuModelBuilder.isPlainFolderEntry(resolved) {
-            return resolved
-        }
-        return nil
+        return false
     }
 
     // MARK: - 文件信息
@@ -289,7 +295,7 @@ extension AppModel {
     }
 
     func addCommonDirectory(_ command: PendingCommand, snapshot: RightyConfig) {
-        let selectedFolders = selectedURLs(command).compactMap { Self.resolveFolderLikeTargetURL($0) }
+        let selectedFolders = selectedURLs(command).compactMap { MenuModelBuilder.resolvedFolderURL(for: $0) }
         let targets: [URL]
         if !selectedFolders.isEmpty {
             targets = selectedFolders
@@ -335,7 +341,7 @@ extension AppModel {
         var failures: [String] = []
         var createdCount = 0
         for url in selectedURLs(command) {
-            if ToolboxCatalog.isDirectoryURL(url) { continue }
+            if ToolboxCatalog.isDirectoryURL(url) || MenuModelBuilder.isFolderLikeEntry(url) { continue }
             let parent = url.deletingLastPathComponent()
             let name = MenuModelBuilder.folderNameFromFileName(url.lastPathComponent, lang: lang)
             // 无后缀文件（如 Makefile）同名目录会先与文件自身冲突，先建临时目录移入后再精确改名
@@ -630,7 +636,26 @@ extension AppModel {
                 }
                 if Shell.isCancelled(taskID: taskID) { return false }
                 do {
+                    // ditto 会保留源文件的 UF_IMMUTABLE 锁定标记，导致 moveItem 落盘时报 EPERM；落盘前临时解锁，移入目标后恢复锁定
+                    let stagedWasLocked = MenuModelBuilder.isLockedEntry(atPath: stagedTarget.path)
+                    if stagedWasLocked {
+                        var st = stat()
+                        if lstat(stagedTarget.path, &st) == 0 {
+                            _ = Darwin.lchflags(stagedTarget.path, st.st_flags & ~UInt32(UF_IMMUTABLE))
+                        }
+                    }
                     try fm.moveItem(at: stagedTarget, to: target)
+                    if stagedWasLocked {
+                        var dstSt = stat()
+                        if lstat(target.path, &dstSt) == 0 {
+                            _ = Darwin.lchflags(target.path, dstSt.st_flags | UInt32(UF_IMMUTABLE))
+                        }
+                    }
+                    transferredCount += 1
+                    if wasAutoRenamed {
+                        renamedTargets.append(target.lastPathComponent)
+                    }
+                    AppLog.write("\(actionLabel)(\(sameVol ? "同卷ditto" : "跨卷")): \(source.path) -> \(target.path)")
                     if isMove {
                         if MenuModelBuilder.isProtectedCriticalPath(source) {
                             failures.append(L10n.t(
@@ -639,14 +664,18 @@ extension AppModel {
                                 lang: lang
                             ))
                         } else {
-                            try fm.removeItem(at: source)
+                            do {
+                                try fm.removeItem(at: source)
+                            } catch {
+                                AppLog.write("\(actionLabel)删除源文件失败: \(source.path) \(error.localizedDescription)")
+                                failures.append(L10n.t(
+                                    "已复制到目标目录，但删除原文件「\(source.lastPathComponent)」失败：\(error.localizedDescription)",
+                                    "Copied to destination, but failed to delete \"\(source.lastPathComponent)\": \(error.localizedDescription)",
+                                    lang: lang
+                                ))
+                            }
                         }
                     }
-                    transferredCount += 1
-                    if wasAutoRenamed {
-                        renamedTargets.append(target.lastPathComponent)
-                    }
-                    AppLog.write("\(actionLabel)(\(sameVol ? "同卷ditto" : "跨卷")): \(source.path) -> \(target.path)")
                 } catch {
                     AppLog.write("\(actionLabel)落盘失败: \(source.path) \(error.localizedDescription)")
                     failures.append("\(source.lastPathComponent)\(sep)\(error.localizedDescription)")
@@ -1022,10 +1051,20 @@ extension AppModel {
             AppLog.write("授予写权限: \(url.path) status=\(result.status) out=\(output)")
             if result.status != 0 {
                 let isLocked = MenuModelBuilder.isLockedEntry(atPath: url.path)
+                let lowerOut = output.lowercased()
+                let isPermDenied = lowerOut.contains("operation not permitted") || lowerOut.contains("eperm")
+                let hasLockedChild = !isLocked && isPermDenied && Self.containsLockedEntry(under: url)
                 let baseMsg = output.isEmpty ? L10n.t("权限不足", "Permission denied", lang: lang) : output
-                let lockHint = isLocked
-                    ? L10n.t("（该项目已锁定，请先右键「取消锁定」）", " (item is locked — unlock it first)", lang: lang)
-                    : ""
+                let lockHint: String
+                if isLocked {
+                    lockHint = L10n.t("（该项目已锁定，请先右键「取消锁定」）", " (item is locked — unlock it first)", lang: lang)
+                } else if hasLockedChild {
+                    lockHint = L10n.t("（目录内包含已锁定的子项，请先取消锁定后重试）", " (contains locked item(s) — unlock them first)", lang: lang)
+                } else if isPermDenied {
+                    lockHint = L10n.t("（可能包含已锁定或受系统保护的项目）", " (may contain locked or system-protected items)", lang: lang)
+                } else {
+                    lockHint = ""
+                }
                 failures.append("\(url.lastPathComponent)\(sep)\(baseMsg)\(lockHint)")
             }
             if let taskID, urls.count > 1 {
@@ -1533,7 +1572,15 @@ extension AppModel {
                     if size <= QRCodeGenerator.maxRecommendedBytes {
                         if let data = try? Data(contentsOf: resolved),
                            let text = Self.decodeTextFileForQR(data) {
-                            alternateContent = text
+                            if text.utf8.count <= QRCodeGenerator.maxRecommendedBytes {
+                                alternateContent = text
+                            } else {
+                                fallbackHint = L10n.t(
+                                    "文本内容超出二维码容量上限（\(QRCodeGenerator.maxRecommendedBytes) 字节），已改为显示文件路径。",
+                                    "Text file exceeds the \(QRCodeGenerator.maxRecommendedBytes)-byte QR limit; showing file path instead.",
+                                    lang: lang
+                                )
+                            }
                         } else if Self.looksLikeTextFile(resolved) {
                             fallbackHint = L10n.t(
                                 "无法以 UTF-8 / UTF-16 / GB18030 读取该文本内容，已显示文件路径。",

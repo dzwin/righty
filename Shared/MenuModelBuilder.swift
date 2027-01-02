@@ -110,44 +110,106 @@ enum MenuModelBuilder {
         return resolved.hasPrefix("/Volumes/")
     }
 
-    // 废纸篓目录检查（~/.Trash 以及外置卷 /.Trashes）
-    static func isTrashPath(_ rawPath: String) -> Bool {
-        guard !rawPath.isEmpty else { return false }
-        let norm = normalizedPath(rawPath).lowercased()
-        let userTrash = normalizedPath(ConfigStore.realHomeDirectory + "/.Trash").lowercased()
-        if norm == userTrash || norm.hasPrefix(userTrash + "/") {
+    private static func matchesTrashPath(_ normLower: String, userTrashLower: String) -> Bool {
+        guard !normLower.isEmpty else { return false }
+        if normLower == userTrashLower || normLower.hasPrefix(userTrashLower + "/") {
             return true
         }
-        if norm == "/.trashes" || norm.hasPrefix("/.trashes/") || norm.contains("/.trashes/") || norm.hasSuffix("/.trashes") {
+        if normLower == "/.trashes" || normLower.hasPrefix("/.trashes/") || normLower.contains("/.trashes/") || normLower.hasSuffix("/.trashes") {
             return true
         }
         return false
     }
 
+    // 废纸篓目录检查（~/.Trash 以及外置卷 /.Trashes）
+    static func isTrashPath(_ rawPath: String) -> Bool {
+        guard !rawPath.isEmpty else { return false }
+        let userTrash = normalizedPath(ConfigStore.realHomeDirectory + "/.Trash").lowercased()
+        return matchesTrashPath(normalizedPath(rawPath).lowercased(), userTrashLower: userTrash)
+    }
+
     static func isInTrash(selectedPaths: [String], targetedPath: String?) -> Bool {
-        if let targetedPath, isTrashPath(targetedPath) {
-            return true
-        }
-        for path in selectedPaths.prefix(8) {
-            if isTrashPath(path) {
+        let userTrash = normalizedPath(ConfigStore.realHomeDirectory + "/.Trash").lowercased()
+        if let targetedPath, !targetedPath.isEmpty {
+            if matchesTrashPath(normalizedPath(targetedPath).lowercased(), userTrashLower: userTrash) {
                 return true
+            }
+        }
+        guard !selectedPaths.isEmpty else { return false }
+        var resolvedParentCache: [String: String] = [:]
+        for raw in selectedPaths {
+            var trimmed = raw.hasPrefix("~") ? expandTildePath(raw) : raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            while trimmed.count > 1 && trimmed.hasSuffix("/") {
+                trimmed.removeLast()
+            }
+            // 快速词法检查，覆盖所有选中项且无截断盲区
+            let fastLower = trimmed.lowercased()
+            if matchesTrashPath(fastLower, userTrashLower: userTrash) {
+                return true
+            }
+            var st = stat()
+            let lstatOK = (lstat(trimmed, &st) == 0)
+            let isSymlink = lstatOK && (st.st_mode & S_IFMT) == S_IFLNK
+            if trimmed != "/",
+               !trimmed.contains("/.."),
+               !trimmed.contains("/./"),
+               !trimmed.hasSuffix("/."),
+               !isSymlink,
+               let slash = trimmed.lastIndex(of: "/") {
+                let parentRaw = slash == trimmed.startIndex ? "/" : String(trimmed[..<slash])
+                let parentResolved: String
+                if let cached = resolvedParentCache[parentRaw] {
+                    parentResolved = cached
+                } else {
+                    let resolved = normalizedPath(parentRaw).lowercased()
+                    resolvedParentCache[parentRaw] = resolved
+                    parentResolved = resolved
+                }
+                if matchesTrashPath(parentResolved, userTrashLower: userTrash) {
+                    return true
+                }
+                let childName = trimmed[trimmed.index(after: slash)...].lowercased()
+                let fullLower = (parentResolved == "/" ? "/" : parentResolved + "/") + childName
+                if matchesTrashPath(fullLower, userTrashLower: userTrash) {
+                    return true
+                }
+            } else {
+                if matchesTrashPath(normalizedPath(trimmed).lowercased(), userTrashLower: userTrash) {
+                    return true
+                }
             }
         }
         return false
     }
 
-    // 仅当目录真实存在且位于只读卷或当前用户无写权限时返回 false（不存在的合成测试路径默认放行；自动解析符号链接与访达替身指向的实际目录）
+    // 仅当目录真实存在且位于只读卷或当前用户无写权限时返回 false；
+    // 磁盘上已存在的非目录项（普通文件、.app 包目录、悬空/循环符号链接、失效访达替身）一律返回 false；
+    // 不存在的合成测试路径默认放行；自动解析符号链接与访达替身指向的实际目录
     static func isDirectoryWritable(_ url: URL?) -> Bool {
         guard let url else { return false }
-        let effectiveURL = resolvedFolderURL(for: url) ?? url
-        let path = effectiveURL.path
-        guard !path.isEmpty else { return false }
-        var st = stat()
-        guard stat(path, &st) == 0 else { return true }
-        if let rv = try? effectiveURL.resourceValues(forKeys: [.volumeIsReadOnlyKey]), rv.volumeIsReadOnly == true {
+        var rawPath = url.path
+        guard !rawPath.isEmpty else { return false }
+        if let resolved = resolvedFolderURL(for: url) {
+            let path = resolved.path
+            var st = stat()
+            guard stat(path, &st) == 0 else { return true }
+            guard (st.st_mode & S_IFMT) == S_IFDIR else { return false }
+            if let rv = try? resolved.resourceValues(forKeys: [.volumeIsReadOnlyKey]), rv.volumeIsReadOnly == true {
+                return false
+            }
+            return access(path, W_OK) == 0
+        }
+        while rawPath.count > 1 && rawPath.hasSuffix("/") {
+            rawPath.removeLast()
+        }
+        var lst = stat()
+        if lstat(rawPath, &lst) == 0 {
+            // 已存在但 resolvedFolderURL == nil：普通文件、包目录、悬空/循环符号链接或失效替身，均不是可写普通目录
             return false
         }
-        return access(path, W_OK) == 0
+        // 不存在的合成测试路径默认放行
+        return true
     }
 
     // 剪贴板粘贴目标检查：禁止粘贴到只读目录或被剪切文件夹自身/子目录内（支持解析目录替身与符号链接）
@@ -294,17 +356,19 @@ enum MenuModelBuilder {
         return (st.st_flags & UInt32(UF_HIDDEN)) != 0
     }
 
-    // 可打印的普通文件（排除普通文件夹、指向文件夹/包的符号链接、访达替身和 .app/.pages 等包目录；保留指向普通文件的符号链接）
+    // 可打印的普通文件（排除普通文件夹、指向文件夹/包/替身的符号链接、悬空或循环符号链接、访达替身和 .app/.pages 等包目录；保留指向真实普通文件的符号链接）
     static func isPrintableFileEntry(_ url: URL) -> Bool {
         if isFolderLikeEntry(url) { return false }
         let isSymlink = isSymbolicLinkEntry(atPath: url.path)
         if isSymlink {
-            let resolved = url.resolvingSymlinksInPath()
-            if let rv = try? resolved.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]),
-               rv.isDirectory == true || rv.isPackage == true {
+            guard let resolvedPtr = realpath(url.path, nil) else { return false }
+            defer { free(resolvedPtr) }
+            let resolved = URL(fileURLWithPath: String(cString: resolvedPtr))
+            guard let rv = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isPackageKey, .isAliasFileKey, .isSymbolicLinkKey]) else {
                 return false
             }
-            return true
+            let isNonSymlinkAlias = (rv.isAliasFile == true) && (rv.isSymbolicLink != true)
+            return rv.isRegularFile == true && rv.isDirectory != true && rv.isPackage != true && !isNonSymlinkAlias
         }
         if let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .isAliasFileKey]) {
             let isNonSymlinkAlias = (values.isAliasFile == true) && (values.isSymbolicLink != true)
@@ -384,13 +448,15 @@ enum MenuModelBuilder {
     }
 
     // 解析普通文件夹、指向普通文件夹的符号链接或访达替身（排除 .app/.pages 等包目录）
+    // 使用 POSIX realpath 替代 resolvingSymlinksInPath()，避免 Foundation 剥离 /private 前缀导致 /tmp -> /tmp 误判为未解析
     static func resolvedFolderURL(for url: URL) -> URL? {
         if isPlainFolderEntry(url) { return url }
         let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isAliasFileKey])
         let isSymlink = (values?.isSymbolicLink == true) || isSymbolicLinkEntry(atPath: url.path)
         if isSymlink {
-            let resolved = url.resolvingSymlinksInPath()
-            guard resolved.path != url.path else { return nil }
+            guard let resolvedPtr = realpath(url.path, nil) else { return nil }
+            defer { free(resolvedPtr) }
+            let resolved = URL(fileURLWithPath: String(cString: resolvedPtr))
             return isPlainFolderEntry(resolved) ? resolved : nil
         }
         if values?.isAliasFile == true,
@@ -405,11 +471,30 @@ enum MenuModelBuilder {
         resolvedFolderURL(for: url) != nil
     }
 
+    private static func resolveAliasTargetLowerIfNeeded(_ path: String, mode: mode_t) -> String? {
+        guard (mode & S_IFMT) == S_IFREG else { return nil }
+        let url = URL(fileURLWithPath: path)
+        guard let values = try? url.resourceValues(forKeys: [.isAliasFileKey, .isSymbolicLinkKey]),
+              values.isAliasFile == true,
+              values.isSymbolicLink != true,
+              let resolved = try? URL(resolvingAliasFileAt: url, options: [.withoutUI, .withoutMounting]) else {
+            return nil
+        }
+        return normalizedPath(resolved.path).lowercased()
+    }
+
     static func isBlacklisted(selectedPaths: [String], targetedPath: String?, blacklistedDirs: [String]) -> Bool {
         guard !blacklistedDirs.isEmpty else { return false }
         let normalizedRules = blacklistedDirs.map { normalizedPath($0).lowercased() }.filter { !$0.isEmpty }
         guard !normalizedRules.isEmpty else { return false }
         if normalizedRules.contains("/") { return true }
+
+        // 同时保留展开后的词法规则，用于 O(N) 零分配预检（零系统调用即可秒杀全部非符号链接命中）
+        let lexicalRules = Array(Set(normalizedRules + blacklistedDirs.compactMap { raw -> String? in
+            var p = expandTildePath(raw)
+            while p.count > 1 && p.hasSuffix("/") { p.removeLast() }
+            return p.isEmpty ? nil : p.lowercased()
+        }))
 
         func matchesAnyRule(_ normalizedLower: String) -> Bool {
             guard !normalizedLower.isEmpty else { return false }
@@ -418,39 +503,60 @@ enum MenuModelBuilder {
             }
         }
 
-        // 先检查目标目录，命中则立刻返回
-        if let targetedPath {
-            let normTarget = normalizedPath(targetedPath).lowercased()
-            if matchesAnyRule(normTarget) {
+        func matchesAnyLexicalRule(_ lower: String) -> Bool {
+            guard !lower.isEmpty else { return false }
+            return lexicalRules.contains { blocked in
+                lower == blocked || lower.hasPrefix(blocked + "/")
+            }
+        }
+
+        // 先检查目标目录（含访达替身指向黑名单目录的情况），命中则立刻返回
+        if let targetedPath, !targetedPath.isEmpty {
+            var trimmedTarget = targetedPath.hasPrefix("~")
+                ? expandTildePath(targetedPath)
+                : targetedPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            while trimmedTarget.count > 1 && trimmedTarget.hasSuffix("/") {
+                trimmedTarget.removeLast()
+            }
+            if matchesAnyRule(normalizedPath(trimmedTarget).lowercased()) {
+                return true
+            }
+            var tst = stat()
+            if lstat(trimmedTarget, &tst) == 0,
+               let aliasTarget = resolveAliasTargetLowerIfNeeded(trimmedTarget, mode: tst.st_mode),
+               matchesAnyRule(aliasTarget) {
                 return true
             }
         }
 
-        // 超大选集抽检前 256 项 + 后 256 项（<= 512 项全检），防止 ⌘A 选数千项拖慢主线程右键弹出
-        let pathsToCheck: [String]
-        if selectedPaths.count <= 512 {
-            pathsToCheck = selectedPaths
-        } else {
-            pathsToCheck = Array(selectedPaths.prefix(256)) + Array(selectedPaths.suffix(256))
-        }
+        guard !selectedPaths.isEmpty else { return false }
 
-        // 批量选中时复用父目录的 realpath 结果，避免对同目录下大量项重复做 realpath
+        // 单遍全量检查：先词法快判，再复用去重后的父目录 realpath（含已存在非链接项与不存在路径），
+        // 仅对真实符号链接或含 /.. /./ 的路径做单独 realpath；小选集（<= 64 项）同时解析访达替身目标
+        let checkAliases = selectedPaths.count <= 64
         var resolvedParentCache: [String: String] = [:]
-        for raw in pathsToCheck {
-            var trimmed = expandTildePath(raw)
+        for raw in selectedPaths {
+            var trimmed: String
+            if raw.hasPrefix("/"), let last = raw.last, last != " ", last != "\n", last != "\t", last != "\r" {
+                trimmed = raw
+            } else if raw.hasPrefix("~") {
+                trimmed = expandTildePath(raw)
+            } else {
+                trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             guard !trimmed.isEmpty else { continue }
             while trimmed.count > 1 && trimmed.hasSuffix("/") {
                 trimmed.removeLast()
             }
+            let hasDotSegments = trimmed.contains("/..") || trimmed.contains("/./") || trimmed.hasSuffix("/.")
+            if !hasDotSegments && matchesAnyLexicalRule(trimmed.lowercased()) {
+                return true
+            }
             var st = stat()
-            let canUseParentCache = trimmed != "/"
-                && !trimmed.contains("/..")
-                && !trimmed.hasSuffix("/.")
-                && lstat(trimmed, &st) == 0
-                && (st.st_mode & S_IFMT) != S_IFLNK
-            if canUseParentCache {
-                let url = URL(fileURLWithPath: trimmed).standardizedFileURL
-                let parentRaw = url.deletingLastPathComponent().path
+            let lstatOK = (lstat(trimmed, &st) == 0)
+            let isSymlink = lstatOK && (st.st_mode & S_IFMT) == S_IFLNK
+            if trimmed != "/", !hasDotSegments, !isSymlink, let slash = trimmed.lastIndex(of: "/") {
+                let parentRaw = slash == trimmed.startIndex ? "/" : String(trimmed[..<slash])
                 let parentResolved: String
                 if let cached = resolvedParentCache[parentRaw] {
                     parentResolved = cached
@@ -462,9 +568,14 @@ enum MenuModelBuilder {
                 if matchesAnyRule(parentResolved) {
                     return true
                 }
-                let childName = url.lastPathComponent.lowercased()
+                let childName = trimmed[trimmed.index(after: slash)...].lowercased()
                 let fullLower = (parentResolved == "/" ? "/" : parentResolved + "/") + childName
                 if matchesAnyRule(fullLower) {
+                    return true
+                }
+                if checkAliases, lstatOK,
+                   let aliasTarget = resolveAliasTargetLowerIfNeeded(trimmed, mode: st.st_mode),
+                   matchesAnyRule(aliasTarget) {
                     return true
                 }
             } else {

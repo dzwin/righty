@@ -91,12 +91,41 @@ struct GuidePage: View {
                             GlassButton(title: L10n.t("前往下载", "Download", lang: lang), systemImage: "arrow.up.forward", role: .primary) {
                                 openExternal(url)
                             }
-                        case .failed(let msg):
-                            StatusPill(text: msg, tint: UI.red)
+                        case .failed:
+                            EmptyView()
                         }
                     }
                 }
                 .padding(.top, 2)
+
+                if case .failed(let msg) = model.updateStatus {
+                    HStack(alignment: .center, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(UI.red)
+                        Text(msg)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(UI.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        GlassButton(
+                            title: L10n.t("打开 Releases", "Open GitHub Releases", lang: lang),
+                            systemImage: "arrow.up.forward"
+                        ) {
+                            openExternal(VersionCompare.fallbackReleasePageURL)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(UI.red.opacity(0.10))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(UI.red.opacity(0.24), lineWidth: 0.7)
+                    )
+                }
             }
             Spacer(minLength: 0)
         }

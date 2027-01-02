@@ -90,8 +90,8 @@ struct ToolboxDescriptor {
 enum ToolboxCatalog {
     static let descriptors: [ToolboxDescriptor] = {
         var list: [ToolboxDescriptor] = [
-            ToolboxDescriptor(key: "fileInfo", name: "文件信息", symbol: "info.circle", context: .items, group: .fileOps, hint: "显示类型、大小、时间、路径"),
-            ToolboxDescriptor(key: "shortcutDesktop", name: "发送快捷方式到桌面", symbol: "arrow.up.forward.app", context: .items, group: .fileOps, hint: "在桌面创建符号链接"),
+            ToolboxDescriptor(key: "fileInfo", name: "文件信息", symbol: "info.circle", context: .items, group: .fileOps, hint: "显示类型、大小、时间、路径、SHA-256 / MD5"),
+            ToolboxDescriptor(key: "shortcutDesktop", name: "发送快捷方式到桌面", symbol: "arrow.up.forward.app", context: .items, group: .fileOps, hint: "在桌面创建访达替身（原文件移动仍有效）"),
             ToolboxDescriptor(key: "airDrop", name: "隔空投送", symbol: "dot.radiowaves.left.and.right", context: .items, group: .fileOps, hint: "通过隔空投送发送"),
             ToolboxDescriptor(key: "copyName", name: "拷贝文件(夹)名称", symbol: "doc.on.doc", context: .items, group: .fileOps, hint: "只复制名称，不带路径"),
             ToolboxDescriptor(key: "newFolderByName", name: "根据文件名新建文件夹", symbol: "folder.badge.plus", context: .files, group: .fileOps, hint: "新建同名文件夹并移入文件"),

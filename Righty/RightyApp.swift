@@ -30,11 +30,13 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     private var powerOffObserver: NSObjectProtocol?
     private var isTerminatingDueToPowerOff = false
     private var isDuplicateInstance = false
+    private var singleInstanceLockFD: Int32 = -1
 
     private let hasCompletedInitialLaunchKey = "hasCompletedInitialLaunch"
     private let didQuitIntentionallyKey = "didQuitIntentionally"
 
     deinit {
+        releaseSingleInstanceLock()
         if let obs = reopenObserver {
             DistributedNotificationCenter.default().removeObserver(obs)
         }
@@ -43,21 +45,53 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         }
     }
 
+    private func acquireSingleInstanceLock() -> Bool {
+        let dirURL = ConfigStore.directoryURL
+        try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        let lockPath = dirURL.appendingPathComponent(".righty.lock").path
+        let fd = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        if fd >= 0 {
+            if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+                singleInstanceLockFD = fd
+                return true
+            }
+            let err = errno
+            close(fd)
+            if err == EWOULDBLOCK || err == EAGAIN {
+                return false
+            }
+        }
+        // 极端情况下锁文件不可用，退回确定性最小 PID 仲裁，避免并发双启互杀
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let bundleID = Bundle.main.bundleIdentifier ?? ConfigStore.mainAppBundleID
+        let olderRunning = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .contains { $0.processIdentifier != myPID && !$0.isTerminated && $0.processIdentifier < myPID }
+        return !olderRunning
+    }
+
+    private func releaseSingleInstanceLock() {
+        if singleInstanceLockFD >= 0 {
+            _ = flock(singleInstanceLockFD, LOCK_UN)
+            close(singleInstanceLockFD)
+            singleInstanceLockFD = -1
+        }
+    }
+
     // MARK: - App 生命周期
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // 单实例保护：若已有同 Bundle ID 实例在运行，唤起它并退出当前重复进程
-        let myPID = ProcessInfo.processInfo.processIdentifier
-        let bundleID = Bundle.main.bundleIdentifier ?? ConfigStore.mainAppBundleID
-        let runningOthers = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-            .filter { $0.processIdentifier != myPID && !$0.isTerminated }
-        if let existing = runningOthers.first {
+        // 单实例保护：通过内核 flock 原子仲裁（避免并发双启互杀），重复进程转发 --section 并唤起现有实例后退出
+        if !acquireSingleInstanceLock() {
             isDuplicateInstance = true
+            let myPID = ProcessInfo.processInfo.processIdentifier
+            let bundleID = Bundle.main.bundleIdentifier ?? ConfigStore.mainAppBundleID
+            let existing = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .first { $0.processIdentifier != myPID && !$0.isTerminated }
             if !ProcessInfo.processInfo.arguments.contains("--background") {
-                existing.activate(options: [.activateAllWindows])
+                existing?.activate(options: [.activateAllWindows])
                 DistributedNotificationCenter.default().postNotificationName(
                     .rightyReopenMainWindow,
-                    object: nil,
+                    object: requestedSectionFromArguments()?.rawValue,
                     userInfo: nil,
                     deliverImmediately: true
                 )
@@ -70,8 +104,13 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             forName: .rightyReopenMainWindow,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
-            self?.showMainWindow()
+        ) { [weak self] note in
+            guard let self else { return }
+            if let raw = note.object as? String,
+               let target = SidebarSection(rawValue: raw) {
+                self.model.requestedSection = target
+            }
+            self.showMainWindow()
         }
 
         powerOffObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -210,11 +249,13 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             return true
         }
         // macOS 13+ SMAppService.mainApp 登录自启经常不附带 keyAELaunchedAsLogInItem：
-        // 若已开启开机自启、非用户手动退出后再启动、且菜单栏图标可见，则静默驻留菜单栏
+        // 仅在刚开机不久（uptime < 180s）、已开启开机自启、非用户手动退出且菜单栏图标可见时静默驻留，
+        // 避免崩溃、killall 或升级覆盖安装后手动点击 Righty.app 打不开设置窗口
         let didQuitIntentionally = UserDefaults.standard.bool(forKey: didQuitIntentionallyKey)
         if SMAppService.mainApp.status == .enabled,
            !didQuitIntentionally,
-           model.config.showMenuBarIcon {
+           model.config.showMenuBarIcon,
+           ProcessInfo.processInfo.systemUptime < 180 {
             return true
         }
         return false
@@ -267,10 +308,13 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     // 退出前提交行内编辑、落盘未写完的配置、终止后台子进程并恢复剪切时隐藏的文件
     func applicationWillTerminate(_ notification: Notification) {
         guard !isDuplicateInstance else { return }
-        if !isTerminatingDueToPowerOff && !(model?.isPreparingForUninstall ?? false) {
+        defer { releaseSingleInstanceLock() }
+        let preparingUninstall = model?.isPreparingForUninstall ?? false
+        if !isTerminatingDueToPowerOff && !preparingUninstall {
             UserDefaults.standard.set(true, forKey: didQuitIntentionallyKey)
         }
         NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
+        guard !preparingUninstall else { return }
         model?.flushPendingConfigSave()
         model?.cancelAllHeavyTasksOnQuit()
         Shell.terminateAllActiveProcesses()
@@ -357,14 +401,18 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
 
     // MARK: - 主窗口管理
 
-    private func initialSectionFromArguments() -> SidebarSection {
+    private func requestedSectionFromArguments() -> SidebarSection? {
         let args = ProcessInfo.processInfo.arguments
         if let idx = args.firstIndex(of: "--section"),
            idx + 1 < args.count,
            let parsed = SidebarSection(rawValue: args[idx + 1]) {
             return parsed
         }
-        return .general
+        return nil
+    }
+
+    private func initialSectionFromArguments() -> SidebarSection {
+        requestedSectionFromArguments() ?? .general
     }
 
     private func ensureMainWindow() -> NSWindow {
@@ -372,8 +420,10 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             return existing
         }
 
+        let initialSection = model.requestedSection ?? initialSectionFromArguments()
+        model.requestedSection = nil
         let hostingController = NSHostingController(
-            rootView: ContentView(initialSection: initialSectionFromArguments()).environmentObject(model)
+            rootView: ContentView(initialSection: initialSection).environmentObject(model)
         )
         hostingController.sizingOptions = []
 
@@ -418,6 +468,10 @@ final class RightyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             window.deminiaturize(nil)
         } else {
             window.makeKeyAndOrderFront(nil)
+        }
+        // 清除窗口初开时 AppKit 自动落在首个自定义 .focusable() 控件上的焦点蓝框，保留 Tab/方向键无障碍导航
+        DispatchQueue.main.async { [weak window] in
+            window?.makeFirstResponder(nil)
         }
     }
 

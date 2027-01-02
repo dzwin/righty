@@ -7,6 +7,14 @@ enum AppLog {
     private static let lock = NSLock()
     private static let asyncQueue = DispatchQueue(label: "com.dzwin.righty.applog", qos: .utility)
     private static let formatter = ISO8601DateFormatter()
+    private static var disabled = false
+
+    static func disableAndDrain() {
+        lock.lock()
+        disabled = true
+        lock.unlock()
+        asyncQueue.sync {}
+    }
 
     static func summarize(paths: [String], maxVisible: Int = 5) -> String {
         guard !paths.isEmpty else { return "[]" }
@@ -18,6 +26,10 @@ enum AppLog {
     }
 
     static func writeAsync(_ text: String) {
+        lock.lock()
+        let isDisabled = disabled
+        lock.unlock()
+        guard !isDisabled else { return }
         asyncQueue.async {
             write(text)
         }
@@ -26,6 +38,7 @@ enum AppLog {
     static func write(_ text: String) {
         lock.lock()
         defer { lock.unlock() }
+        guard !disabled else { return }
 
         let dirURL = ConfigStore.directoryURL
         let logURL = dirURL.appendingPathComponent("log.txt")

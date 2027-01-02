@@ -7,15 +7,18 @@ extension AppModel {
     private enum TerminalTabResult {
         case opened
         case notRunningOrNoWindow
-        case automationDenied
+        case automationDenied(isSystemEvents: Bool)
         case failed
     }
 
     private static func isAutomationDenied(_ result: ShellResult) -> Bool {
         let lower = result.output.lowercased()
-        return lower.contains("-1743")
+        return lower.contains("(-1743)")
             || lower.contains("not authorized to send apple events")
-            || lower.contains("not permitted")
+    }
+
+    private static func isSystemEventsAutomationDenied(_ result: ShellResult) -> Bool {
+        result.output.lowercased().contains("system events")
     }
 
     private static func percentEncodedPathQueryValue(_ path: String) -> String? {
@@ -39,9 +42,12 @@ extension AppModel {
             case .opened:
                 AppLog.write("进入终端: mode=newTab path=\(directory.path) status=0")
                 return
-            case .automationDenied:
-                AppLog.write("进入终端新标签页失败: 终端自动化权限被拒绝，已改用新窗口并提示授权")
-                showAutomationPermissionAlert(appName: L10n.t("终端", "Terminal", lang: lang), lang: lang)
+            case .automationDenied(let isSystemEvents):
+                let targetApp = isSystemEvents
+                    ? L10n.t("系统事件", "System Events", lang: lang)
+                    : L10n.t("终端", "Terminal", lang: lang)
+                AppLog.write("进入终端新标签页失败: \(targetApp)自动化权限被拒绝，已改用新窗口并提示授权")
+                showAutomationPermissionAlert(appName: targetApp, lang: lang)
             case .notRunningOrNoWindow, .failed:
                 break
             }
@@ -85,7 +91,7 @@ extension AppModel {
                 if osa.output.contains("none") { return .notRunningOrNoWindow }
             }
             if Self.isAutomationDenied(osa) {
-                return .automationDenied
+                return .automationDenied(isSystemEvents: Self.isSystemEventsAutomationDenied(osa))
             }
             AppLog.write("终端新标签页(原生)失败: status=\(osa.status) out=\(osa.output.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
@@ -120,7 +126,7 @@ extension AppModel {
             if fallback.output.contains("none") { return .notRunningOrNoWindow }
         }
         if Self.isAutomationDenied(fallback) {
-            return .automationDenied
+            return .automationDenied(isSystemEvents: Self.isSystemEventsAutomationDenied(fallback))
         }
         AppLog.write("终端新标签页(兼容)失败: status=\(fallback.status) out=\(fallback.output.trimmingCharacters(in: .whitespacesAndNewlines))")
         return .failed
@@ -222,7 +228,10 @@ extension AppModel {
             }
             AppLog.write("\(displayName) AppleScript 失败: status=\(osa.status) out=\(osa.output.trimmingCharacters(in: .whitespacesAndNewlines))")
             if Self.isAutomationDenied(osa) {
-                showAutomationPermissionAlert(appName: "iTerm2", lang: lang)
+                let targetApp = Self.isSystemEventsAutomationDenied(osa)
+                    ? L10n.t("系统事件", "System Events", lang: lang)
+                    : "iTerm2"
+                showAutomationPermissionAlert(appName: targetApp, lang: lang)
             }
             // 安全回退 open -a 复用单实例，避免 open -na --args 启动损坏的重复 Dock 图标
             let fallback = Shell.run("/usr/bin/open", ["-a", appURL.path, directory.path], lang: lang)

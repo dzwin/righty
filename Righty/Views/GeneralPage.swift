@@ -329,7 +329,7 @@ struct GeneralPage: View {
     // MARK: 2. 云盘目录快捷呼出（iCloud / OneDrive）
 
     private var cloudMenuCard: some View {
-        GlassSectionCard(icon: "ui_common_dir", title: L10n.t("在 iCloud、OneDrive 文件夹中呼出菜单", "Cloud Folder Shortcut Menu (iCloud / OneDrive)", lang: lang)) {
+        GlassSectionCard(systemIcon: "icloud.fill", systemIconTint: UI.link, title: L10n.t("在 iCloud、OneDrive 文件夹中呼出菜单", "Cloud Folder Shortcut Menu (iCloud / OneDrive)", lang: lang)) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(L10n.t(
                     "macOS 14+ 系统限制第三方访达扩展在 iCloud 桌面/文稿与 OneDrive 同步目录弹出菜单。开启下方任一快捷方式后，在访达中左键选中文件（或点击空白处）再触发快捷键，即可呼出完整的小右键菜单（菜单顶部会显示当前作用目标）。",
@@ -361,7 +361,6 @@ struct GeneralPage: View {
                         .controlSize(.small)
                         .frame(width: 124)
                         .disabled(!model.config.cloudMenu.enableModifierRightClick)
-                        .opacity(model.config.cloudMenu.enableModifierRightClick ? 1.0 : 0.45)
                         Toggle("", isOn: $model.config.cloudMenu.enableModifierRightClick)
                             .labelsHidden()
                             .toggleStyle(.switch)
@@ -650,7 +649,7 @@ struct GeneralPage: View {
                     title: L10n.t("访达扩展开关", "Finder Extensions", lang: lang),
                     subtitle: L10n.t(
                         "macOS 15+：「通用 → 登录项与扩展 → 访达扩展」；macOS 14：「隐私与安全性 → 扩展 → 已添加的扩展」",
-                        "macOS 15+: General → Login Items & Extensions → Finder; macOS 14: Privacy & Security → Extensions → Added Extensions",
+                        "macOS 15+: General → Login Items & Extensions → Finder Extensions; macOS 14: Privacy & Security → Extensions → Added Extensions",
                         lang: lang
                     )
                 ) {

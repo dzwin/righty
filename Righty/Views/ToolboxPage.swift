@@ -543,7 +543,7 @@ struct ToolboxPage: View {
 
             Spacer(minLength: 6)
 
-            GlassSearchField(placeholder: L10n.t("搜索工具或编辑器…", "Search tools or apps…", lang: lang), text: $searchText)
+            GlassSearchField(placeholder: L10n.t("搜索工具或编辑器…", "Search tools or apps…", lang: lang), text: $searchText, lang: lang)
                 .focused($searchFocused)
                 .frame(minWidth: 136, maxWidth: 200)
         }

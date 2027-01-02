@@ -52,6 +52,7 @@ final class AppModel: ObservableObject {
     @Published var isCheckingUpdate: Bool = false
     // 刷新外部工具、已装 App 和文件夹缓存的触发计数
     @Published var assetRefreshToken: Int = 0
+    @Published var requestedSection: SidebarSection?
     private(set) var isPreparingForUninstall: Bool = false
 
     private var cloudMenuMonitor: CloudMenuMonitor?
@@ -164,13 +165,14 @@ final class AppModel: ObservableObject {
     }
 
     private func scheduleConfigSave(_ snapshot: RightyConfig, notifyFinder: Bool) {
+        guard !isPreparingForUninstall else { return }
         pendingSaveConfig = snapshot
         if notifyFinder {
             pendingSaveNotifyFinder = true
         }
         pendingConfigSaveWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, let configToWrite = self.pendingSaveConfig else { return }
+            guard let self, !self.isPreparingForUninstall, let configToWrite = self.pendingSaveConfig else { return }
             let shouldNotify = self.pendingSaveNotifyFinder
             self.pendingSaveConfig = nil
             self.pendingSaveNotifyFinder = false
@@ -178,10 +180,10 @@ final class AppModel: ObservableObject {
             self.inFlightConfigSaves += 1
             self.configSaveQueue.async { [weak self] in
                 ConfigStore.save(configToWrite)
-                DispatchQueue.main.async {
+                DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.inFlightConfigSaves = max(0, self.inFlightConfigSaves - 1)
-                    if shouldNotify {
+                    if shouldNotify && !self.isPreparingForUninstall {
                         self.postConfigChangedNotification()
                     }
                 }
@@ -449,7 +451,7 @@ final class AppModel: ObservableObject {
     }
 
     var hasDismissedReadinessTips: Bool {
-        !dismissedReadinessTipIDs.isEmpty || readinessBannerDismissed
+        !dismissedReadinessTipIDs.isEmpty
     }
 
     func setShowMenuBarIconWithConfirmation(_ visible: Bool) {
@@ -609,17 +611,23 @@ final class AppModel: ObservableObject {
         discardPendingConfigSave()
         cloudMenuMonitor?.stop()
         commandWatcher?.stop()
+        stopCutHiddenMonitor()
         cancelAllHeavyTasksOnQuit()
-        Shell.terminateAllActiveProcesses()
-        reclaimAllCutHiddenFilesSynchronouslyOnQuit()
         try? SMAppService.mainApp.unregister()
 
         DispatchQueue.global(qos: .userInitiated).async {
+            Shell.terminateAllActiveProcesses()
+            let hidden = CutClipboardStore.allHiddenCutPaths()
+            if !hidden.isEmpty {
+                _ = self.setHiddenFlag(false, paths: hidden)
+                CutClipboardStore.clear()
+            }
             _ = Shell.run("/usr/bin/pluginkit", ["-e", "ignore", "-i", bundleID], timeout: 15)
             _ = Shell.run("/usr/bin/pluginkit", ["-r", appex], timeout: 15)
             if removeUserData {
-                // 等待已在途的后台配置写入完成，防止删目录后又回写 config.json
+                // 等待已在途的后台配置写入与日志落盘完成并禁用新日志，防止删目录后又回写文件
                 self.configSaveQueue.sync {}
+                AppLog.disableAndDrain()
                 try? FileManager.default.removeItem(at: appSupportDir)
                 UserDefaults.standard.removePersistentDomain(forName: mainBundleID)
                 UserDefaults.standard.synchronize()
@@ -1512,7 +1520,8 @@ final class AppModel: ObservableObject {
     private func removeCustomIconFileIfOwned(_ imagePath: String) {
         let customRoot = ConfigStore.customIconsDirectoryURL.resolvingSymlinksInPath().standardizedFileURL.path
         let rootPrefix = customRoot.hasSuffix("/") ? customRoot : customRoot + "/"
-        let resolved = URL(fileURLWithPath: imagePath).resolvingSymlinksInPath().standardizedFileURL.path
+        let expanded = MenuModelBuilder.expandTildePath(imagePath)
+        let resolved = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
         guard resolved.hasPrefix(rootPrefix) else { return }
         try? FileManager.default.removeItem(atPath: resolved)
     }

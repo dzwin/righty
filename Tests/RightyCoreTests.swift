@@ -64,6 +64,12 @@ struct RightyCoreTests {
         run("VersionCompare SemVer pre-release ordering") { try testVersionCompareSemVerPrerelease() }
         run("L10n.canonicalBuiltinName and portable tilde default directories") { try testCanonicalBuiltinNamesAndTildeDefaults() }
         run("ConfigStore.drainCommands 60s expiration and PendingCommand.targetState") { try testConfigStoreDrainCommandsExpirationAndTargetState() }
+        run("Shell force-remove uchg, stdin F_SETNOSIGPIPE and filename percent guard") { try testShellForceRemoveLockedAndSigpipeAndFilenamePercent() }
+        run("GarbledNameFixer European/typography zero-FP and UTF-8/SJIS-MacRoman repair") { try testGarbledNameFixerEuropeanZeroFPAndMultilingualMojibake() }
+        run("MenuModelBuilder full blacklist, Finder alias block, Trash index and entry guards") { try testMenuModelBuilderFullBlacklistAliasTrashAndEntryGuards() }
+        run("VersionCompare antisymmetry and sanitizedReleaseURL traversal/userinfo guard") { try testVersionCompareAntisymmetryAndReleaseURLTraversal() }
+        run("L10n commonDirName and canonicalCommonDirName trailing-slash normalization") { try testLocalizationTrailingSlashCommonDirs() }
+        run("Toolchain bsdtar --null @-files, unzip -P-password and cwebp -metadata all") { try testToolchainTarNullUnzipDashPasswordAndCwebpMetadata() }
 
         print("\nSummary: \(passed) passed, \(failed) failed")
         if failed > 0 {
@@ -2943,5 +2949,305 @@ struct RightyCoreTests {
         try expectEqual(afterCorrupt.count, 1, "损坏的队列文件应被跳过，不影响有效命令消费")
         try expectEqual(afterCorrupt.first?.targetState, true, "有效命令的 targetState 应正常返回")
         try expect(((try? fm.contentsOfDirectory(atPath: tempCmdDir.path)) ?? []).isEmpty, "损坏队列文件消费后也应删除")
+    }
+
+    // MARK: - 54. Shell 强制清理 uchg 锁定目录、stdin F_SETNOSIGPIPE 与文件名 % 防误判
+
+    private static func testShellForceRemoveLockedAndSigpipeAndFilenamePercent() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-shell-hard-\(UUID().uuidString)", isDirectory: true)
+        let staging = base.appendingPathComponent(".righty-transfer-locked", isDirectory: true)
+        let nested = staging.appendingPathComponent("nested", isDirectory: true)
+        let externalTarget = base.appendingPathComponent("external_locked.txt")
+        try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+        defer {
+            _ = Shell.run("/usr/bin/chflags", ["-R", "-P", "--", "nouchg", base.path], timeout: 10)
+            _ = Shell.run("/bin/chmod", ["-R", "--", "u+rwx", base.path], timeout: 10)
+            try? fm.removeItem(at: base)
+        }
+
+        let lockedFile = nested.appendingPathComponent("locked.txt")
+        try Data("immutable".utf8).write(to: lockedFile)
+        try Data("keep-me-locked".utf8).write(to: externalTarget)
+        let lockedSym = staging.appendingPathComponent("sym_to_external")
+        try fm.createSymbolicLink(at: lockedSym, withDestinationURL: externalTarget)
+
+        try expectEqual(Shell.run("/usr/bin/chflags", ["uchg", lockedFile.path, externalTarget.path], timeout: 5).status, 0, "锁定测试文件应成功")
+        try expectEqual(Shell.run("/usr/bin/chflags", ["-h", "uchg", lockedSym.path], timeout: 5).status, 0, "锁定符号链接自身应成功")
+        try expectEqual(Shell.run("/usr/bin/chflags", ["uchg", nested.path], timeout: 5).status, 0, "锁定嵌套目录应成功")
+
+        Shell.removePathForcefully(staging)
+        try expect(!ConfigStore.entryExists(atPath: staging.path), "Shell.removePathForcefully 必须能通过 chflags -R -P -- nouchg 彻底清理含 uchg 锁定文件与链接的暂存目录")
+        try expect(MenuModelBuilder.isLockedEntry(atPath: externalTarget.path), "chflags -R -P 不得跟随符号链接解锁外部目标文件")
+
+        // 54b. 大块 stdinData 写入立即退出的子进程时，F_SETNOSIGPIPE 应防止触发 SIGPIPE 终止宿主进程
+        let bigStdin = Data(repeating: 0x42, count: 4 * 1024 * 1024)
+        for _ in 0..<3 {
+            let res = Shell.run("/usr/bin/true", [], timeout: 5, stdinData: bigStdin)
+            try expectEqual(res.status, 0, "写入 4MB stdin 到提前退出的子进程应平稳返回而非崩溃")
+        }
+
+        // 54c. parseLastPercentage 拒绝以 "<N>% <单词>" 开头的独立文件名行，保留真实 7zz 进度行
+        try expectEqual(Shell.parseLastPercentage(in: Data(" 50% off.pdf".utf8)), nil, "独立文件名 ' 50% off.pdf' 不应被误判为进度")
+        try expectEqual(Shell.parseLastPercentage(in: Data(" 50% discount.txt".utf8)), nil, "独立文件名 ' 50% discount.txt' 不应被误判为进度")
+        try expectEqual(
+            Shell.parseLastPercentage(in: Data("99% 1 - file\r\n 50% discount.txt".utf8)),
+            99,
+            "末尾独立文件名行被跳过后应准确回退到前一段真实进度 99%"
+        )
+        try expectEqual(Shell.parseLastPercentage(in: Data(" 12% 34% 56% ".utf8)), 56, "连续进度令牌应返回末尾 56%")
+        try expectEqual(Shell.parseLastPercentage(in: Data("  88%   : 0% : temp".utf8)), 88, "带冒号子进度的主进度应返回 88%")
+    }
+
+    // MARK: - 55. GarbledNameFixer 欧文/排版符号零误判与 UTF-8/Shift-JIS-MacRoman 修复
+
+    private static func testGarbledNameFixerEuropeanZeroFPAndMultilingualMojibake() throws {
+        // 55a. 11 个曾误判的真实欧文重音与排版符号文件名绝不能触发修复
+        let safeFilenames = [
+            "São_Paulo_Ação.pdf",
+            "Informação_Coração.docx",
+            "Educação_Pública.pdf",
+            "Relatório_Ações.xlsx",
+            "Cœur_Œuvre.txt",
+            "Créé_à_Paris.docx",
+            "¿Qué_Pasa?.txt",
+            "item1•item2•item3.md",
+            "A≠B≤C≥D.pdf",
+            "café™_résumé©2026.pdf",
+            "ÉÉ_Test.pdf",
+        ]
+        for safeName in safeFilenames {
+            let res = GarbledNameFixer.repairFilename(safeName)
+            try expect(res == nil, "正常文件名「\(safeName)」绝不能误判为乱码，实际=\(res.map { "\($0.0) (\($0.1))" } ?? "nil")")
+        }
+
+        // 55b. UTF-8 欧文重音乱码与韩文 UTF-8 乱码必须在自动与显式 .utf8 模式下准确还原（不得落入 GB18030）
+        for original in ["Café_Résumé.pdf", "보고서_회의록.pdf"] {
+            guard let raw = original.data(using: .utf8),
+                  let garbled = String(data: raw, encoding: .isoLatin1) else {
+                throw AssertionFailure(message: "无法构造 UTF-8->Latin1 测试样本: \(original)")
+            }
+            let autoFixed = GarbledNameFixer.repairFilename(garbled)
+            try expectEqual(autoFixed?.0, original, "自动模式应准确还原 UTF-8 乱码「\(original)」")
+            try expect(autoFixed?.1.contains("UTF-8") == true, "「\(original)」应识别为 UTF-8 而非 GB18030，实际=\(autoFixed?.1 ?? "nil")")
+            let explicitFixed = GarbledNameFixer.repairFilename(garbled, preferredEncoding: .utf8)
+            try expectEqual(explicitFixed?.0, original, "显式 UTF-8 模式应准确还原「\(original)」")
+        }
+
+        // 55c. Shift-JIS 片假名经 MacRoman 误解码（ÉJÉ^ÉJÉiÉeÉXÉg.md -> カタカナテスト.md）
+        let jpKana = "カタカナテスト.md"
+        guard let sjisData = jpKana.data(using: .shiftJIS, allowLossyConversion: false),
+              let garbledMacRoman = String(data: sjisData, encoding: .macOSRoman) else {
+            throw AssertionFailure(message: "无法构造 Shift-JIS->MacRoman 片假名测试样本")
+        }
+        let autoKana = GarbledNameFixer.repairFilename(garbledMacRoman)
+        try expectEqual(autoKana?.0, jpKana, "自动模式应准确还原 Shift-JIS MacRoman 片假名乱码「\(jpKana)」")
+        try expect(autoKana?.1.contains("Shift-JIS") == true, "应识别为 Shift-JIS，实际=\(autoKana?.1 ?? "nil")")
+        let explicitKana = GarbledNameFixer.repairFilename(garbledMacRoman, preferredEncoding: .shiftJIS)
+        try expectEqual(explicitKana?.0, jpKana, "显式 Shift-JIS 模式应准确还原「\(jpKana)」")
+    }
+
+    // MARK: - 56. MenuModelBuilder 全量黑名单/替身阻断、全量废纸篓与非目录/悬空链接边界
+
+    private static func testMenuModelBuilderFullBlacklistAliasTrashAndEntryGuards() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-menu-adv-\(UUID().uuidString)", isDirectory: true)
+        let normalDir = base.appendingPathComponent("normal", isDirectory: true)
+        let blockedDir = base.appendingPathComponent("blocked", isDirectory: true)
+        let appPkg = base.appendingPathComponent("Sample.app", isDirectory: true)
+        try fm.createDirectory(at: normalDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: blockedDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: appPkg.appendingPathComponent("Contents", isDirectory: true), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+
+        let blockedFile = blockedDir.appendingPathComponent("secret.txt")
+        let plainFile = normalDir.appendingPathComponent("plain.txt")
+        try Data("s".utf8).write(to: blockedFile)
+        try Data("p".utf8).write(to: plainFile)
+
+        // 56a. 第 300/1000 项黑名单文件必须命中（无首尾 256 抽样盲区）
+        var batch1000 = (0..<1000).map { normalDir.appendingPathComponent("f_\($0).txt").path }
+        batch1000[300] = blockedFile.path
+        try expect(
+            MenuModelBuilder.isBlacklisted(selectedPaths: batch1000, targetedPath: nil, blacklistedDirs: [blockedDir.path]),
+            "1000 项选集中位于索引 300 的黑名单项绝不能被抽样漏掉"
+        )
+
+        // 56b. 指向黑名单目录的访达替身在 selectedPaths 和 targetedPath 下均应阻断
+        let aliasToBlocked = base.appendingPathComponent("BlockedAlias")
+        if let bm = try? blockedDir.bookmarkData(options: .suitableForBookmarkFile, includingResourceValuesForKeys: nil, relativeTo: nil) {
+            try URL.writeBookmarkData(bm, to: aliasToBlocked)
+            try expect(
+                MenuModelBuilder.isBlacklisted(selectedPaths: [aliasToBlocked.path], targetedPath: nil, blacklistedDirs: [blockedDir.path]),
+                "选中指向黑名单目录的访达替身应命中黑名单"
+            )
+            try expect(
+                MenuModelBuilder.isBlacklisted(selectedPaths: [], targetedPath: aliasToBlocked.path, blacklistedDirs: [blockedDir.path]),
+                "targetedPath 为指向黑名单目录的访达替身时应命中黑名单"
+            )
+        }
+
+        // 56c. isInTrash 全量检查，第 10/20 项废纸篓路径必须命中
+        var trashBatch = (0..<20).map { normalDir.appendingPathComponent("t_\($0).txt").path }
+        trashBatch[10] = ConfigStore.realHomeDirectory + "/.Trash/deleted.txt"
+        try expect(
+            MenuModelBuilder.isInTrash(selectedPaths: trashBatch, targetedPath: nil),
+            "isInTrash 不得仅检前 8 项，索引 10 的废纸篓文件必须命中"
+        )
+
+        // 56d. 悬空/循环符号链接、失效替身、普通文件与 .app 包的 isDirectoryWritable / canPasteCut / isPrintableFileEntry
+        let danglingSym = base.appendingPathComponent("dangling.txt")
+        let circA = base.appendingPathComponent("circ_a.txt")
+        let circB = base.appendingPathComponent("circ_b.txt")
+        try fm.createSymbolicLink(atPath: danglingSym.path, withDestinationPath: base.appendingPathComponent("does_not_exist.txt").path)
+        try fm.createSymbolicLink(atPath: circA.path, withDestinationPath: circB.path)
+        try fm.createSymbolicLink(atPath: circB.path, withDestinationPath: circA.path)
+
+        let aliasFile = base.appendingPathComponent("PlainFileAlias")
+        let symToAliasFile = base.appendingPathComponent("SymToAliasFile")
+        if let fbm = try? plainFile.bookmarkData(options: .suitableForBookmarkFile, includingResourceValuesForKeys: nil, relativeTo: nil) {
+            try URL.writeBookmarkData(fbm, to: aliasFile)
+            try fm.createSymbolicLink(at: symToAliasFile, withDestinationURL: aliasFile)
+            try expect(!MenuModelBuilder.isPrintableFileEntry(symToAliasFile), "指向访达替身的符号链接不应判为可打印文件")
+        }
+
+        let ephemeralDir = base.appendingPathComponent("ephemeral", isDirectory: true)
+        try fm.createDirectory(at: ephemeralDir, withIntermediateDirectories: true)
+        let brokenAlias = base.appendingPathComponent("BrokenAlias")
+        if let ebm = try? ephemeralDir.bookmarkData(options: .suitableForBookmarkFile, includingResourceValuesForKeys: nil, relativeTo: nil) {
+            try URL.writeBookmarkData(ebm, to: brokenAlias)
+            try fm.removeItem(at: ephemeralDir)
+            try expect(!MenuModelBuilder.isDirectoryWritable(brokenAlias), "失效访达替身不应判为可写目录")
+            try expect(!MenuModelBuilder.canPasteCut(paths: [plainFile.path], into: brokenAlias), "不得允许粘贴到失效访达替身")
+        }
+
+        try expect(!MenuModelBuilder.isDirectoryWritable(plainFile), "普通文件不应判为可写目录")
+        try expect(!MenuModelBuilder.isDirectoryWritable(appPkg), ".app 包目录不应判为可写普通目录")
+        try expect(!MenuModelBuilder.isDirectoryWritable(danglingSym), "悬空符号链接不应判为可写目录")
+        try expect(!MenuModelBuilder.isDirectoryWritable(circA), "循环符号链接不应判为可写目录")
+        try expect(!MenuModelBuilder.canPasteCut(paths: [plainFile.path], into: plainFile), "不得允许粘贴到普通文件")
+        try expect(!MenuModelBuilder.canPasteCut(paths: [plainFile.path], into: appPkg), "不得允许粘贴到 .app 包目录")
+        try expect(!MenuModelBuilder.isPrintableFileEntry(danglingSym), "悬空符号链接不应判为可打印文件")
+        try expect(!MenuModelBuilder.isPrintableFileEntry(circA), "循环符号链接不应判为可打印文件")
+        try expect(MenuModelBuilder.resolvedFolderURL(for: URL(fileURLWithPath: "/tmp")) != nil, "/tmp 符号链接应经 POSIX realpath 正确解析为真实目录")
+        try expect(MenuModelBuilder.isDirectoryWritable(URL(fileURLWithPath: "/tmp")), "/tmp 目录应判定为可写")
+    }
+
+    // MARK: - 57. VersionCompare 预发布数字反对称性与 sanitizedReleaseURL 路径遍历/用户信息拦截
+
+    private static func testVersionCompareAntisymmetryAndReleaseURLTraversal() throws {
+        try expectEqual(VersionCompare.compare("1.2.3-01", "1.2.3-1"), .orderedSame, "数值相等的预发布段 01 与 1 应判定相等")
+        try expectEqual(VersionCompare.compare("1.2.3-1", "1.2.3-01"), .orderedSame, "compare 必须满足反对称性")
+
+        for malicious in [
+            "https://github.com/dzwin/righty/../../evil/repo/releases",
+            "https://evil@github.com/dzwin/righty/releases",
+            "https://user:pass@github.com/dzwin/righty/releases",
+            "https://github.com:8443/dzwin/righty/releases",
+        ] {
+            try expectEqual(
+                VersionCompare.sanitizedReleaseURL(malicious),
+                VersionCompare.fallbackReleasePageURL,
+                "恶意发布页 URL 应被拦截回退: \(malicious)"
+            )
+        }
+        let validURL = "https://github.com/dzwin/righty/releases/tag/v1.0.1"
+        try expectEqual(VersionCompare.sanitizedReleaseURL(validURL), validURL, "官方 HTTPS 发布页 URL 应放行")
+    }
+
+    // MARK: - 58. L10n.commonDirName 与 canonicalCommonDirName 尾斜杠归一化
+
+    private static func testLocalizationTrailingSlashCommonDirs() throws {
+        let desktopSlash = CommonDir(name: "桌面", path: "~/Desktop/")
+        let downloadsMultiSlash = CommonDir(name: "下载", path: "~/Downloads///")
+        let docsSlash = CommonDir(name: "文稿", path: "~/Documents/")
+
+        try expectEqual(L10n.commonDirName(for: desktopSlash, lang: .en), "Desktop", "~/Desktop/ 英文名应本地化为 Desktop")
+        try expectEqual(L10n.commonDirName(for: downloadsMultiSlash, lang: .en), "Downloads", "~/Downloads/// 英文名应本地化为 Downloads")
+        try expectEqual(L10n.commonDirName(for: docsSlash, lang: .en), "Documents", "~/Documents/ 英文名应本地化为 Documents")
+
+        try expectEqual(L10n.canonicalCommonDirName(edited: "Desktop", dir: desktopSlash), "桌面", "~/Desktop/ 编辑为 Desktop 应恢复 canonicalKey")
+        try expectEqual(L10n.canonicalCommonDirName(edited: "Downloads", dir: downloadsMultiSlash), "下载", "~/Downloads/// 编辑为 Downloads 应恢复 canonicalKey")
+        try expectEqual(L10n.canonicalCommonDirName(edited: "Documents", dir: docsSlash), "文稿", "~/Documents/ 编辑为 Documents 应恢复 canonicalKey")
+    }
+
+    // MARK: - 59. 工具链矩阵：bsdtar --null 无 ./ 前缀、unzip -P-密码、cwebp -metadata all
+
+    private static func testToolchainTarNullUnzipDashPasswordAndCwebpMetadata() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("righty-toolchain-adv-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { Shell.removePathForcefully(base) }
+
+        // 59a. bsdtar --null -T - 打包 @at.txt / -dash.txt / @real.zip 时不得写入多余 "./" 前缀且不触发 @archive 合并
+        let atFile = base.appendingPathComponent("@at.txt")
+        let dashFile = base.appendingPathComponent("-dash.txt")
+        let atRealZip = base.appendingPathComponent("@real.zip")
+        try Data("at".utf8).write(to: atFile)
+        try Data("dash".utf8).write(to: dashFile)
+        try expectEqual(Shell.run("/usr/bin/zip", ["-q", atRealZip.path, "@at.txt"], workingDirectory: base, timeout: 10).status, 0, "构造 @real.zip 应成功")
+
+        let tarOut = base.appendingPathComponent("clean.tar.gz")
+        let nulNames = Data(["@at.txt", "-dash.txt", "@real.zip"].joined(separator: "\0").utf8) + Data([0])
+        let tarRes = Shell.run("/usr/bin/bsdtar", ["-czf", tarOut.path, "-C", base.path, "--null", "-T", "-"], timeout: 15, stdinData: nulNames)
+        try expectEqual(tarRes.status, 0, "bsdtar --null -T - 打包应成功: \(tarRes.output)")
+        let listRes = Shell.run("/usr/bin/bsdtar", ["-tf", tarOut.path], timeout: 10)
+        try expectEqual(listRes.status, 0, "读取 tar.gz 目录应成功")
+        let entries = listRes.output.split(separator: "\n").map(String.init)
+        try expect(entries.contains("@at.txt") && entries.contains("-dash.txt") && entries.contains("@real.zip"), "tar.gz 应保留原始文件名，实际=\(entries)")
+        try expect(!entries.contains(where: { $0.hasPrefix("./") }), "bsdtar --null -T - 产物绝不能带多余 ./ 前缀，实际=\(entries)")
+
+        // 59b. /usr/bin/unzip -P-secret 单参数支持以 '-' 开头的密码
+        let dashPwdZip = base.appendingPathComponent("dash_pwd.zip")
+        try expectEqual(
+            Shell.run("/usr/bin/zip", ["-q", "-P-secret", dashPwdZip.path, "--", "-dash.txt"], workingDirectory: base, timeout: 10).status,
+            0,
+            "zip -P-secret 加密应成功"
+        )
+        let uzDest = base.appendingPathComponent("uz_out", isDirectory: true)
+        try fm.createDirectory(at: uzDest, withIntermediateDirectories: true)
+        let uzRes = Shell.run("/usr/bin/unzip", ["-P-secret", "-o", dashPwdZip.path, "-d", uzDest.path], timeout: 10)
+        try expectEqual(uzRes.status, 0, "unzip -P-secret 解压以 '-' 开头密码应成功: \(uzRes.output)")
+        try expect(fm.fileExists(atPath: uzDest.appendingPathComponent("-dash.txt").path), "解压后应存在 -dash.txt")
+
+        // 59c. 若已安装 cwebp：-metadata all 应保留竖拍 JPEG 的 EXIF orientation == 6
+        if let cwebp = ToolboxCatalog.findCWEBPTool() {
+            guard let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+                  let ctx = CGContext(
+                      data: nil,
+                      width: 64,
+                      height: 32,
+                      bitsPerComponent: 8,
+                      bytesPerRow: 0,
+                      space: srgb,
+                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+                  ) else {
+                throw AssertionFailure(message: "无法创建测试 JPEG CGContext")
+            }
+            ctx.setFillColor(CGColor(red: 0.2, green: 0.6, blue: 0.9, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 32))
+            let jpgURL = base.appendingPathComponent("portrait_orient6.jpg")
+            guard let cg = ctx.makeImage(),
+                  let dest = CGImageDestinationCreateWithURL(jpgURL as CFURL, "public.jpeg" as CFString, 1, nil) else {
+                throw AssertionFailure(message: "无法创建测试 JPEG 输出")
+            }
+            let props: [CFString: Any] = [
+                kCGImagePropertyOrientation: 6,
+                kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFOrientation: 6],
+            ]
+            CGImageDestinationAddImage(dest, cg, props as CFDictionary)
+            try expect(CGImageDestinationFinalize(dest), "写入带 EXIF orientation=6 的 JPEG 应成功")
+
+            let webpURL = base.appendingPathComponent("portrait_orient6.webp")
+            let webpRes = Shell.run(cwebp, ["-q", "88", "-metadata", "all", jpgURL.path, "-quiet", "-o", webpURL.path], timeout: 20)
+            try expectEqual(webpRes.status, 0, "cwebp -metadata all 转换应成功: \(webpRes.output)")
+            guard let webpSrc = CGImageSourceCreateWithURL(webpURL as CFURL, nil),
+                  let outProps = CGImageSourceCopyPropertiesAtIndex(webpSrc, 0, nil) as? [CFString: Any] else {
+                throw AssertionFailure(message: "无法读取输出 WebP 属性")
+            }
+            let outOrientation = (outProps[kCGImagePropertyOrientation] as? Int)
+                ?? ((outProps[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFOrientation] as? Int)
+            try expectEqual(outOrientation, 6, "cwebp -metadata all 必须保留 EXIF orientation == 6")
+        }
     }
 }

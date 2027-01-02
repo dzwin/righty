@@ -27,6 +27,18 @@ struct ContentView: View {
         }
         .frame(minWidth: 980, minHeight: 640)
         .ignoresSafeArea(.container, edges: .top)
+        .onAppear {
+            if let target = model.requestedSection {
+                section = target
+                model.requestedSection = nil
+            }
+        }
+        .onChange(of: model.requestedSection) { _, target in
+            guard let target else { return }
+            NotificationCenter.default.post(name: .rightyCommitInlineEdits, object: nil)
+            section = target
+            model.requestedSection = nil
+        }
         .background {
             // Cmd+1..7 切换侧边栏分类
             HStack {
